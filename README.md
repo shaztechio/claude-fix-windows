@@ -23,7 +23,7 @@ The planned design uses only native Windows components (**PowerShell** + lightwe
 | **Claude Code pairing** | Shell wrappers setting `CLAUDE_CONFIG_DIR` | `.cmd` / `.ps1` shims in `%USERPROFILE%\.claude-fix\bin` setting `CLAUDE_CONFIG_DIR` and invoking the Claude Code CLI directly (avoiding WindowsApps alias shadowing) |
 | **OAuth / `claude://` router** | Helper `.app` registered via Launch Services | Compiled `claude-router.exe` registered via a custom ProgID (`Capabilities\URLAssociations` + `RegisteredApplications`) for Windows Default Apps, plus `HKCU\Software\Classes\claude\shell\open\command` fallback (no admin required) |
 | **Profile picker dialog** | `osascript` dialog | Native WinForms picker compiled into `claude-router.exe` via inbox `.NET Framework 4.x` `csc.exe` |
-| **Clean uninstall** | Built-in launcher/handler removal | Unregistering ProgID/HKCU keys, removing shims/shortcuts, and restoring default `claude://` handling without touching official Claude binaries |
+| **Clean uninstall** | Built-in launcher/handler removal | Standalone `uninstall.ps1` (supports `-WhatIf`, `-PurgeData`, `-RemoveSpike`, `-OpenDefaultApps`, `-ForceRestore`) restoring overwritten registry settings from `registry-backup.json`, removing shims/shortcuts/PATH entry, and leaving official Claude binaries untouched |
 
 ---
 
@@ -115,6 +115,7 @@ Claude Desktop's MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps
 ├── launchers\               # Per-profile C# WinExe launchers + custom .ico files
 ├── bin\                     # Paired Claude Code .cmd / .ps1 shims (CLAUDE_CONFIG_DIR)
 ├── config.json              # Profile definitions and optional executable overrides
+├── registry-backup.json     # Snapshot of pre-existing registry keys/values for clean restore on uninstall
 └── state.json               # Last-used profile state
 
 %APPDATA%\Claude-Profiles\
@@ -123,10 +124,89 @@ Claude Desktop's MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps
 
 ---
 
+## Phase 0 Diagnostic Spike
+
+Before finalizing profile isolation defaults, run [scripts/spike-isolation.ps1](scripts/spike-isolation.ps1) on a Windows 10/11 machine with Claude Desktop installed. It safely inspects your environment without modifying your real profile and tests two throwaway profiles inside `%TEMP%\claude-fix-spike`:
+
+```powershell
+# 1. Read-only environment, discovery, and claude:// registry inspection
+.\scripts\spike-isolation.ps1 -Mode Inspect
+
+# 2. Test two throwaway profiles with --user-data-dir only
+.\scripts\spike-isolation.ps1 -Mode LaunchTest
+
+# 3. Close the spike window(s), then test per-profile LOCALAPPDATA + claude:// second-instance forwarding
+.\scripts\spike-isolation.ps1 -Mode LaunchTest -IsolateLocalAppData -TestSecondInstance
+
+# 4. After closing both spike windows, remove temporary files
+.\scripts\spike-isolation.ps1 -Mode Cleanup
+```
+
+- Use `-Target Alias`, `-Target MsixDirect`, or `-Target Legacy` to compare launch targets explicitly (defaults to `Auto`).
+- Each `Inspect` / `LaunchTest` run writes a Markdown summary to `%TEMP%\claude-fix-spike\report.md`.
+
+---
+
+## Uninstalling
+
+Run the standalone zero-dependency [uninstall.ps1](uninstall.ps1) script from Windows PowerShell 5.1 or PowerShell 7+:
+
+```powershell
+# Preview all actions without modifying anything
+.\uninstall.ps1 -WhatIf
+
+# Uninstall and restore overwritten registry settings (keeps profile data)
+.\uninstall.ps1
+
+# Also delete profile data and the Phase 0 spike directory, and open Default Apps if needed
+.\uninstall.ps1 -PurgeData -RemoveSpike -OpenDefaultApps
+```
+
+### Flags
+
+| Flag | Description |
+| :--- | :--- |
+| `-WhatIf` | Preview registry, shortcut, `PATH`, and folder changes without applying them |
+| `-PurgeData` | Delete `%APPDATA%\Claude-Profiles` and any custom `userDataDir` / `localAppDataDir` recorded in `config.json` (preserved by default) |
+| `-RemoveSpike` | Remove `%TEMP%\claude-fix-spike` if present |
+| `-OpenDefaultApps` | Open `ms-settings:defaultapps` when Windows `UserChoice` / `UserChoiceLatest` still points to `ClaudeFix.Router` |
+| `-ForceRestore` | Restore backed-up `Classes\claude` entries even if another application overwrote `Classes\claude\shell\open\command` after install |
+| `-SkipRegistry` | Skip registry unregister and restore steps |
+| `-SkipShortcuts` | Skip removing Start Menu / Desktop shortcuts |
+| `-SkipUserPath` | Skip removing `%USERPROFILE%\.claude-fix\bin` from User `PATH` |
+
+### Safety & Registry Restore Behavior
+
+- **Verbatim restore:** Reads `%USERPROFILE%\.claude-fix\registry-backup.json` and `config.json` **before** removing `%USERPROFILE%\.claude-fix`. Restores pre-existing overwritten keys/values verbatim, deletes unbacked-up values added after install, and removes keys marked `existed: false`.
+- **Third-party handler protection:** If `HKCU\Software\Classes\claude\shell\open\command` now points to another app (not `claude-router.exe`), `uninstall.ps1` leaves it untouched unless `-ForceRestore` is passed. If no backup file exists, it only removes `HKCU\Software\Classes\claude` when it points to `claude-router.exe`.
+- **ProgID & Windows Default Apps:** Always removes exclusively owned `HKCU\Software\Classes\ClaudeFix.Router` and `HKCU\Software\ClaudeFix` keys (and removes `RegisteredApplications\ClaudeFix` if not backed up as pre-existing). Because Windows protects `UserChoice` / `UserChoiceLatest` hashes, it warns if `ClaudeFix.Router` is still selected in Default Apps and prints steps to re-select Claude Desktop (or opens `ms-settings:defaultapps` with `-OpenDefaultApps`).
+- **Scoped cleanup & lock guards:** Removes only Start Menu / Desktop `.lnk` shortcuts targeting `%USERPROFILE%\.claude-fix`, cleans `%USERPROFILE%\.claude-fix\bin` from User `PATH`, preserves profile data unless `-PurgeData` is passed, and skips deleting any directory still referenced by a running `Claude.exe` or `claude-router.exe` process.
+
+---
+
+## Development & Testing
+
+All commits and PRs are validated on `windows-latest` via [.github/workflows/ci.yml](.github/workflows/ci.yml) (inbox `csc.exe` check, `PSScriptAnalyzer`, PowerShell 5.1 & 7+ syntax parsing, and Pester v5 tests).
+
+Run the same checks locally on Windows:
+
+```powershell
+# Lint PowerShell scripts and modules
+Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+
+# Run Pester v5 tests (uses isolated temp directories and a temporary HKCU subkey)
+Invoke-Pester -Path ./tests/PowerShell
+```
+
+See [AGENTS.md](AGENTS.md) for contributor and coding-agent rules—all changes go through a **Pull Request** using [Conventional Commits](https://www.conventionalcommits.org/) for commit and PR titles.
+
+---
+
 ## Roadmap
 
 See [PLAN.md](PLAN.md) for detailed architecture, CLI commands, and phase breakdown.
 
+- [x] Add standalone zero-dependency uninstaller (`uninstall.ps1`) with registry backup/restore and Pester tests
 - [ ] Verify `--user-data-dir` + `LOCALAPPDATA` isolation and Cowork compatibility on current Windows MSIX and standalone Claude Desktop builds
 - [ ] Build `csc.exe`-compiled C# WinExe profile launcher & `claude-router.exe` with WinForms picker and safe Win32 argument escaping
 - [ ] Implement per-user ProgID / Default Apps registration and clean uninstall/restore

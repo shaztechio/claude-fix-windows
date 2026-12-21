@@ -20,8 +20,8 @@ Expose a single PowerShell entrypoint (`claude-fix`, shimmed in `%USERPROFILE%\.
   Copies or registers the user's existing default Claude Desktop profile so nothing is lost on adoption.
 - `claude-fix doctor`
   Diagnoses `Claude.exe` type (MSIX vs. legacy), `csc.exe` availability, `UserChoice` vs. `HKCU\Software\Classes\claude`, `%USERPROFILE%\.claude-fix\bin` on `PATH`, and `WindowsApps\Claude.exe` shadowing of the `claude` CLI.
-- `claude-fix remove <Name> [--purge-data]` / `claude-fix clean [--purge-data]`
-  Removes launchers, shortcuts, shims, and registry entries (restoring default `claude://` handling) while preserving profile data unless `--purge-data` is passed.
+- `claude-fix remove <Name> [--purge-data]` / `claude-fix clean [--purge-data]` / `uninstall.ps1`
+  Removes launchers, shortcuts, shims, and registry entries (restoring any backed-up registry settings from `registry-backup.json`) while preserving profile data unless `--purge-data` / `-PurgeData` is passed.
 
 ---
 
@@ -31,6 +31,7 @@ Expose a single PowerShell entrypoint (`claude-fix`, shimmed in `%USERPROFILE%\.
 claude-fix-windows/
 ├── claude-fix.ps1                     # Main CLI dispatcher
 ├── install.ps1                        # Per-user installer (sets up ~/.claude-fix & PATH)
+├── uninstall.ps1                      # Standalone zero-dependency uninstaller (with registry backup restore)
 ├── PSScriptAnalyzerSettings.psd1      # PSScriptAnalyzer rules for CI & local linting
 ├── scripts/
 │   └── spike-isolation.ps1            # Phase 0 diagnostic script for real Windows MSIX testing
@@ -70,7 +71,7 @@ claude-fix-windows/
 1. **Shared launch semantics between Launcher & Router:** Both `Launcher/Program.cs` and `Router/Program.cs` compile against `Shared/ProcessLauncher.cs`. Whatever `--user-data-dir` and `LOCALAPPDATA` isolation mode a profile was launched with **must** be reproduced identically when `claude-router.exe` spawns the secondary process, or Electron's `requestSingleInstanceLock()` will not route `second-instance` to the existing window.
 2. **Safe Win32 argument escaping on .NET Framework 4.8:** Since `.NET Framework 4.8` lacks `ProcessStartInfo.ArgumentList`, `ProcessLauncher.cs` implements `CommandLineToArgvW`-compliant quoting/escaping and `Router/Program.cs` validates that `%1` begins with `claude://` before forwarding.
 3. **Fast, accurate running-profile detection:** `ProfileDetector.cs` avoids WMI polling across renderer children. Primary check: non-destructive lock probe on each profile's Electron `lockfile` (or launcher-held named mutex / Win32 process check filtered to processes without `--type=`).
-4. **Durable `claude://` ownership:** Register `ClaudeFix.Router` ProgID + `Capabilities\URLAssociations\claude` + `HKCU\Software\RegisteredApplications` so Windows 10/11 **Default apps** recognizes it cleanly even under `UserChoice` hash / `UCPD.sys` protection, with `HKCU\Software\Classes\claude` maintained as fallback for non-`UserChoice` setups.
+4. **Durable `claude://` ownership & reversible registration:** Register `ClaudeFix.Router` ProgID + `Capabilities\URLAssociations\claude` + `HKCU\Software\RegisteredApplications` so Windows 10/11 **Default apps** recognizes it cleanly even under `UserChoice` hash / `UCPD.sys` protection, with `HKCU\Software\Classes\claude` maintained as fallback for non-`UserChoice` setups. Snapshot any pre-existing overwritten registry keys/values once into `%USERPROFILE%\.claude-fix\registry-backup.json` and restore them verbatim on unregister/uninstall (without clobbering a newer third-party handler unless `-ForceRestore` is passed).
 5. **Cross-shell compilation:** Always invoke `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe` directly so builds work identically on Windows PowerShell 5.1 and PowerShell 7+.
 
 ---
@@ -98,12 +99,12 @@ claude-fix-windows/
 ### Phase 3 — `claude://` OAuth Router & Registry Integration
 - Implement `Shared/ProfileDetector.cs` (running-profile detection without WMI).
 - Implement `Router/Program.cs` and `Router/PickerForm.cs` (strict `claude://` validation, auto-route if 1 active, clean DPI-aware WinForms dialog with keyboard shortcuts `1–9` / `Enter` / `Esc` and last-used preselection when 0 or ≥2 active).
-- Implement `Registry.psm1` (ProgID + `Capabilities\URLAssociations` + `RegisteredApplications`, `HKCU\Software\Classes\claude`, `UserChoice` inspection, clean unregister/restore).
+- Implement `Registry.psm1` (snapshots pre-existing keys/values once into `registry-backup.json`, ProgID + `Capabilities\URLAssociations` + `RegisteredApplications`, `HKCU\Software\Classes\claude`, `UserChoice` inspection, clean restore/unregister on `oauth-router off`).
 - Wire `claude-fix oauth-router on|off|status`.
 
 ### Phase 4 — Claude Code Pairing, Installer & Verification
 - Implement `Shims.psm1` (`claude-<slug>.cmd` and `claude-<slug>.ps1` in `%USERPROFILE%\.claude-fix\bin` that resolve the real Claude Code CLI rather than `WindowsApps\Claude.exe`) and `claude-fix config-dir`.
-- Implement `claude-fix clean [--purge-data]` and `install.ps1`.
+- Implement `claude-fix clean [--purge-data]` and `install.ps1` (standalone `uninstall.ps1` + Pester tests implemented).
 - Add `.github/workflows/release.yml` (tagged GitHub Release workflow compiling pre-built WinExe binaries + SHA256 checksums on `windows-latest`, while keeping `install.ps1` zero-dependency local `csc.exe` compilation as a first-class path).
 - Update [README.md](README.md) with install/usage docs and a Windows manual smoke-test checklist.
 
