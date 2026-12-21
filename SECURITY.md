@@ -31,12 +31,12 @@ No critical remote-code-execution vulnerabilities were identified in the committ
 
 ---
 
-## Hardening Backlog (Findings to Address)
+## Hardening Backlog (Resolved)
 
 ### Medium Severity
 
 #### SEC-01 — Arbitrary directory deletion & Windows PowerShell 5.1 junction traversal under `Remove-Item -Recurse -Force`
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`Test-SafeDeletionPath` & iterative non-traversing junction unlinking in `Remove-DirectorySafely` across `uninstall.ps1` and `scripts/spike-isolation.ps1`, plus Pester tests)
 - **Locations:** [`uninstall.ps1`](uninstall.ps1) (`Get-ConfiguredProfilePath`, lines 141–174; `InstallRoot`, `ProfilesRoot`, `customProfileDirs`, and `SpikeRoot` removal, lines 859–917), [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (`Invoke-Cleanup`, line 748)
 - **Risk:**
   1. **Unbounded deletion targets from `config.json` and CLI parameters:** Under `-PurgeData`, `Get-ConfiguredProfilePath` reads `userDataDir` and `localAppDataDir` from `config.json` and passes them directly to `Remove-Item -LiteralPath $dataDir -Recurse -Force`. If a tampered or misconfigured `config.json` (or future `import-default`) points a profile to `%APPDATA%\Claude`, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, `.`, or a drive root (`C:\`), `-PurgeData` would recursively delete that directory tree. `-InstallRoot`, `-ProfilesRoot`, and `-SpikeRoot` similarly lack root/system-folder guards.
@@ -46,7 +46,7 @@ No critical remote-code-execution vulnerabilities were identified in the committ
   - Before recursive deletion, enumerate and detach any child directory reparse points (`Attributes -band [System.IO.FileAttributes]::ReparsePoint`) via `[System.IO.Directory]::Delete($reparseDir, $false)` so Windows PowerShell 5.1 never follows junctions.
 
 #### SEC-02 — `registry-backup.json` allows arbitrary `HKCU:\Software\*` writes and subtree deletions
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`Test-AllowedRegistryBackupKeyPath` and `Test-AllowedRegistryBackupValueEntry` allowlist enforced in `Restore-BackedUpRegistry`, plus Pester tests)
 - **Locations:** [`uninstall.ps1`](uninstall.ps1) (`Test-SafeRelativeRegistryPath`, lines 208–224; `Restore-BackedUpRegistry`, lines 363–498)
 - **Risk:** `Test-SafeRelativeRegistryPath` confines operations to `HKCU:\Software`, but does not restrict *which* subkeys under `HKCU:\Software` can be written or deleted:
   - A tampered or malformed `registry-backup.json` containing `relativePath: "Microsoft\\Windows\\CurrentVersion\\Run"` (`existed: true`) could write autorun persistence during uninstall.
@@ -56,7 +56,7 @@ No critical remote-code-execution vulnerabilities were identified in the committ
   - `values` entries: allow only the key patterns above, plus `relativePath -ieq 'RegisteredApplications'` strictly when `name -ieq 'ClaudeFix'`.
 
 #### SEC-03 — Incomplete Win32 `CommandLineToArgvW` escaping in `Start-ClaudeSpikeProcess`
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`ConvertTo-Win32CommandLineArgument` with `2n`/`2n+1` backslash rules and control-char rejection in `scripts/spike-isolation.ps1`, verified against Win32 `shell32.dll!CommandLineToArgvW` in Pester)
 - **Locations:** [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (`Start-ClaudeSpikeProcess`, lines 361–365)
 - **Risk:** `$UserDataDir.Replace('"', '\"')` and `$ExtraArgument.Replace('"', '\"')` do not double backslashes preceding `"` or trailing backslashes at the end of a quoted path. Under Win32 `CommandLineToArgvW` rules (used by Chromium/Electron), a trailing `\` inside `"..."` escapes the closing quote (`\"`), breaking argument boundaries and permitting Electron flag injection (e.g., `--gpu-launcher=...`). Current exploitability in `spike-isolation.ps1` is low (`ExtraArgument` is only passed a static test literal at line 712), but reusing this pattern in Phase 1–3 launchers would violate Core Engineering Invariant #2.
 - **Remediation:** Implement strict `CommandLineToArgvW` quoting (`2n + 1` backslashes before `"`, `2n` backslashes before the closing quote) in PowerShell helpers as well as C# `ProcessLauncher.cs`.
@@ -66,13 +66,13 @@ No critical remote-code-execution vulnerabilities were identified in the committ
 ### Low Severity
 
 #### SEC-04 — User `PATH` update converts `REG_EXPAND_SZ` to expanded `REG_SZ`
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`Remove-ClaudeFixUserPath` reads `HKCU\Environment` with `DoNotExpandEnvironmentNames`, preserves `RegistryValueKind`, matches both raw and expanded paths, and broadcasts `WM_SETTINGCHANGE`)
 - **Locations:** [`uninstall.ps1`](uninstall.ps1) (`Remove-ClaudeFixUserPath`, lines 758–774)
 - **Risk:** `[System.Environment]::GetEnvironmentVariable('Path', 'User')` expands `%USERPROFILE%` / `%LOCALAPPDATA%` tokens, and `[System.Environment]::SetEnvironmentVariable('Path', ..., 'User')` writes `HKCU\Environment\Path` back as `REG_SZ` instead of `REG_EXPAND_SZ`, freezing dynamic environment variable references across the user's `PATH`.
 - **Remediation:** Read `HKCU\Environment` with `[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames`, compare both raw and expanded normalized segments, preserve the existing `RegistryValueKind` (`ExpandString`), and broadcast `WM_SETTINGCHANGE`.
 
 #### SEC-05 — Wildcard injection & edge cases in running-process and protocol-ownership checks
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`Test-PathBoundaryMatch` with regex escaping + path boundaries, launcher executable matching under `$InstallRoot`, fail-closed CIM handling with `-Force` override, and argv[0]-parsed `Test-IsClaudeFixRouterCommand`)
 - **Locations:** [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (lines 656–657, 738–741), [`uninstall.ps1`](uninstall.ps1) (`Unregister-ClaudeFixProtocol`, line 534; `Get-RunningClaudeProcessMatch`, lines 625–660)
 - **Risk:**
   - `spike-isolation.ps1` uses `$_.CommandLine -like ('*' + $RootPath + '*')` without `[WildcardPattern]::Escape($RootPath)`. Paths containing `[` or `]` (valid in Windows folder names) are treated as wildcard character classes, potentially missing active processes before `Remove-Item -Recurse -Force`.
@@ -84,13 +84,13 @@ No critical remote-code-execution vulnerabilities were identified in the committ
 - **Remediation:** Escape wildcards or match with path-boundary checks (`"` / `\` / end-of-string), include processes whose `ExecutablePath` starts with `$InstallRoot\`, fail closed (skip deletion unless `-Force` is passed) when process enumeration fails, and tighten `claude-router.exe` path matching.
 
 #### SEC-06 — Unhandled type/enum exceptions on malformed `registry-backup.json` values abort uninstall mid-run
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`ConvertTo-ValidatedRegistryKind` allowlist + guarded `ConvertTo-RegistryClrValue` / `Set-HkcuRegistryValue` with warnings and skip tracking, plus Pester tests)
 - **Locations:** [`uninstall.ps1`](uninstall.ps1) (`ConvertTo-RegistryClrValue` and `Set-HkcuRegistryValue`, lines 235–307)
 - **Risk:** With `$ErrorActionPreference = 'Stop'`, an unknown `kind` string (`[Enum]::Parse`), `kind = "None"`/`"Unknown"`, malformed Base64 for `Binary`, or integer overflow for `DWord` throws an uncaught exception partway through `Restore-BackedUpRegistry`, aborting uninstall before shortcuts, `PATH`, and `InstallRoot` are cleaned up.
 - **Remediation:** Validate `kind` against `@('String', 'ExpandString', 'DWord', 'QWord', 'MultiString', 'Binary')` and wrap per-value restore operations in `try/catch` with `Write-Warning`.
 
 #### SEC-07 — GitHub Actions workflow token permissions & module install flags
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (Added root `permissions: contents: read`, SHA-pinned `actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683`, and removed `-SkipPublisherCheck` in `.github/workflows/ci.yml`)
 - **Locations:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (lines 6–35, 81–83)
 - **Risk:**
   - Missing top-level `permissions:` block (`GITHUB_TOKEN` defaults to read/write unless restricted in repository/organization settings).
@@ -99,7 +99,7 @@ No critical remote-code-execution vulnerabilities were identified in the committ
 - **Remediation:** Add `permissions: contents: read` at the workflow root, remove `-SkipPublisherCheck` from `PSScriptAnalyzer` installation, and pin third-party/GitHub Actions by full commit SHA (mandatory for `release.yml`).
 
 #### SEC-08 — Local Windows username disclosure if `%TEMP%\claude-fix-spike\report.md` is shared publicly
-- **Status:** `[ ]` Open
+- **Status:** `[x]` Resolved (`Format-RedactedReportLine` redacts `$env:USERPROFILE` / `Users\<username>` in saved `report.md` lines + privacy notice header, verified by Pester tests)
 - **Locations:** [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (lines 553, 587, 725)
 - **Risk:** `Invoke-Inspect` properly avoids logging full `Win32_Process.CommandLine` strings (preventing live `claude://oauth/callback?code=...` tokens from leaking into `report.md`), but writes expanded `%USERPROFILE%` paths (`C:\Users\<username>\...`) into a report users may paste into public GitHub issues.
 - **Remediation:** Redact `$env:USERPROFILE` (and `$env:USERNAME`) to `%USERPROFILE%` in `Add-ReportLine` / `Write-SpikeReport`, or add a prominent privacy notice at the top of `report.md`.
