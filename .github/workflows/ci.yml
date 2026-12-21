@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  validate-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check inbox .NET Framework 4.x csc.exe
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path -LiteralPath $csc)) {
+            throw "csc.exe not found at $csc"
+          }
+          $ver = (Get-Item -LiteralPath $csc).VersionInfo.FileVersion
+          Write-Host "Found csc.exe: $csc (FileVersion $ver)"
+
+      - name: Lint PowerShell with PSScriptAnalyzer
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          if ($results) {
+            $results | Format-Table -AutoSize
+            throw "PSScriptAnalyzer reported $($results.Count) issue(s)."
+          }
+          Write-Host "PSScriptAnalyzer passed with 0 issues."
+
+      - name: Verify PowerShell 5.1 & 7 syntax parsing
+        run: |
+          $parseCheck = @'
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path . -Recurse -Include '*.ps1','*.psm1' -File
+          $errors = @()
+          foreach ($file in $files) {
+            $tokens = $null
+            $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+              foreach ($err in $parseErrors) {
+                $errors += "$($file.FullName):$($err.Extent.StartLineNumber): $($err.Message)"
+              }
+            }
+          }
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
+          Write-Host "Parsed $($files.Count) PowerShell file(s) with 0 syntax errors under PS $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))."
+          '@
+
+          Write-Host "--- Checking PowerShell 7+ (pwsh) ---"
+          pwsh -NoProfile -NonInteractive -Command $parseCheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "--- Checking Windows PowerShell 5.1 (powershell.exe) ---"
+          powershell.exe -NoProfile -NonInteractive -Command $parseCheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Pester tests (when present)
+        run: |
+          $testFiles = Get-ChildItem -Path './tests/PowerShell' -Filter '*.Tests.ps1' -Recurse -ErrorAction SilentlyContinue
+          if (-not $testFiles) {
+            Write-Host "No Pester tests present yet; skipping."
+            exit 0
+          }
+          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version -ge [version]'5.0.0' })) {
+            Install-Module -Name Pester -MinimumVersion 5.0.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          Import-Module Pester -MinimumVersion 5.0.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests/PowerShell'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config
+
+      - name: Compile & run C# tests (when present)
+        run: |
+          $csTests = Get-ChildItem -Path './tests/CSharp' -Filter '*.cs' -Recurse -ErrorAction SilentlyContinue
+          if (-not $csTests) {
+            Write-Host "No C# tests present yet; skipping."
+            exit 0
+          }
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sharedCs = Get-ChildItem -Path './src/CSharp/Shared' -Filter '*.cs' -Recurse -ErrorAction SilentlyContinue
+          $sources = @($sharedCs.FullName) + @($csTests.FullName)
+          $outExe = Join-Path $env:RUNNER_TEMP 'claude-fix-tests.exe'
+          & $csc /nologo /target:exe /out:$outExe /r:System.Runtime.Serialization.dll /r:System.Xml.dll $sources
+          if ($LASTEXITCODE -ne 0) {
+            throw "C# test compilation failed with exit code $LASTEXITCODE."
+          }
+          & $outExe
+          if ($LASTEXITCODE -ne 0) {
+            throw "C# tests failed with exit code $LASTEXITCODE."
+          }

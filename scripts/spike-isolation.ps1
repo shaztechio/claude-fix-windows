@@ -1,0 +1,727 @@
+﻿<#
+.SYNOPSIS
+    Phase 0 diagnostic spike for claude-fix-windows multi-profile isolation on Windows 10/11.
+
+.DESCRIPTION
+    Safely inspects Claude Desktop installation type (MSIX Alias, MSIX package, Legacy),
+    csc.exe availability, claude:// registry ownership (including UserChoice / UserChoiceLatest),
+    default data paths, and running processes. Optionally launches two throwaway isolated
+    profiles inside -SpikeRoot to verify --user-data-dir, LOCALAPPDATA isolation, Electron
+    lockfile behavior, and second-instance forwarding without touching your real profile.
+
+.PARAMETER Mode
+    Inspect (read-only), LaunchTest (runs two throwaway profiles in -SpikeRoot), or Cleanup.
+
+.PARAMETER Target
+    Which Claude.exe target to launch during LaunchTest: Auto, Alias, MsixDirect, or Legacy.
+
+.PARAMETER IsolateLocalAppData
+    When running LaunchTest, override LOCALAPPDATA per throwaway profile on the child process.
+
+.PARAMETER TestSecondInstance
+    When running LaunchTest, launch a third process for ProfileA with a claude:// test URI
+    and measure whether it exits quickly (handing off via Electron second-instance).
+
+.PARAMETER SpikeRoot
+    Temporary directory for throwaway profiles and the generated report.md.
+
+.PARAMETER WaitSeconds
+    Seconds to wait after launching each throwaway profile.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Inspect', 'LaunchTest', 'Cleanup')]
+    [string]$Mode = 'Inspect',
+
+    [ValidateSet('Auto', 'Alias', 'MsixDirect', 'Legacy')]
+    [string]$Target = 'Auto',
+
+    [switch]$IsolateLocalAppData,
+
+    [switch]$TestSecondInstance,
+
+    [string]$SpikeRoot = (Join-Path $env:TEMP 'claude-fix-spike'),
+
+    [int]$WaitSeconds = 8
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$script:ReportLines = New-Object 'System.Collections.Generic.List[string]'
+
+function Add-ReportLine {
+    param(
+        [AllowEmptyString()]
+        [string]$Line = ''
+    )
+    $script:ReportLines.Add($Line) | Out-Null
+    Write-Host $Line
+}
+
+function Write-SpikeReport {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    $parent = Split-Path -Path $Path -Parent
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $script:ReportLines | Set-Content -LiteralPath $Path -Encoding UTF8
+    Write-Host ''
+    Write-Host ("Report saved to: {0}" -f $Path) -ForegroundColor Green
+}
+
+function Get-RegistryValueSafe {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Name
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) {
+            return [pscustomobject]@{
+                Exists = $false
+                Value  = $null
+                Error  = $null
+            }
+        }
+        $key = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $valueNames = $key.GetValueNames()
+        if ($Name -eq '(Default)') {
+            $val = $key.GetValue('')
+            return [pscustomobject]@{
+                Exists = ($null -ne $val)
+                Value  = $val
+                Error  = $null
+            }
+        }
+        if ($valueNames -contains $Name) {
+            return [pscustomobject]@{
+                Exists = $true
+                Value  = $key.GetValue($Name)
+                Error  = $null
+            }
+        }
+        return [pscustomobject]@{
+            Exists = $false
+            Value  = $null
+            Error  = $null
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            Exists = $false
+            Value  = $null
+            Error  = $_.Exception.Message
+        }
+    }
+}
+
+function Get-ClaudeDiscoveryInfo {
+    $aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\Claude.exe'
+    $aliasInfo = [pscustomobject]@{
+        Exists     = $false
+        Path       = $aliasPath
+        Attributes = $null
+        LinkType   = $null
+        Error      = $null
+    }
+    try {
+        if (Test-Path -LiteralPath $aliasPath) {
+            $item = Get-Item -LiteralPath $aliasPath -Force -ErrorAction Stop
+            $aliasInfo.Exists = $true
+            $aliasInfo.Attributes = $item.Attributes.ToString()
+            if ($item.PSObject.Properties['LinkType']) {
+                $aliasInfo.LinkType = $item.LinkType
+            }
+        }
+    }
+    catch {
+        $aliasInfo.Error = $_.Exception.Message
+    }
+
+    $msixList = New-Object 'System.Collections.Generic.List[object]'
+    try {
+        $pkgs = @(Get-AppxPackage -Name '*Claude*' -ErrorAction Stop | Sort-Object -Property @{
+                Expression = {
+                    try { [version]$_.Version } catch { [version]'0.0.0.0' }
+                }
+            } -Descending)
+        foreach ($pkg in $pkgs) {
+            $exePath = Join-Path $pkg.InstallLocation 'app\Claude.exe'
+            $exeExists = $false
+            $exeReadable = $false
+            $exeError = $null
+            try {
+                $exeExists = Test-Path -LiteralPath $exePath -ErrorAction Stop
+                if ($exeExists) {
+                    $null = Get-Item -LiteralPath $exePath -ErrorAction Stop
+                    $exeReadable = $true
+                }
+            }
+            catch {
+                $exeError = $_.Exception.Message
+            }
+            $msixList.Add([pscustomobject]@{
+                Name              = $pkg.Name
+                Version           = $pkg.Version
+                PackageFamilyName = $pkg.PackageFamilyName
+                InstallLocation   = $pkg.InstallLocation
+                ExePath           = $exePath
+                ExeExists         = $exeExists
+                ExeReadable       = $exeReadable
+                ExeError          = $exeError
+            }) | Out-Null
+        }
+    }
+    catch {
+        $msixList.Add([pscustomobject]@{
+            Error = $_.Exception.Message
+        }) | Out-Null
+    }
+
+    $legacyList = New-Object 'System.Collections.Generic.List[object]'
+    $legacyRoot = Join-Path $env:LOCALAPPDATA 'AnthropicClaude'
+    if (Test-Path -LiteralPath $legacyRoot) {
+        try {
+            $appDirs = @(Get-ChildItem -LiteralPath $legacyRoot -Directory -Filter 'app-*' -ErrorAction Stop | Sort-Object -Property @{
+                    Expression = {
+                        $verText = $_.Name -replace '^app-', ''
+                        try { [version]$verText } catch { [version]'0.0.0.0' }
+                    }
+                } -Descending)
+            foreach ($dir in $appDirs) {
+                $exePath = Join-Path $dir.FullName 'Claude.exe'
+                if (Test-Path -LiteralPath $exePath) {
+                    $legacyList.Add([pscustomobject]@{
+                        Folder  = $dir.Name
+                        ExePath = $exePath
+                    }) | Out-Null
+                }
+            }
+        }
+        catch {
+            $legacyList.Add([pscustomobject]@{
+                Error = $_.Exception.Message
+            }) | Out-Null
+        }
+    }
+
+    return [pscustomobject]@{
+        Alias  = $aliasInfo
+        Msix   = $msixList.ToArray()
+        Legacy = $legacyList.ToArray()
+    }
+}
+
+function Resolve-SpikeTarget {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RequestedTarget,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Discovery
+    )
+    $aliasCandidate = $null
+    if ($Discovery.Alias.Exists) {
+        $aliasCandidate = [pscustomobject]@{
+            Kind = 'Alias'
+            Path = $Discovery.Alias.Path
+        }
+    }
+
+    $msixCandidate = $null
+    foreach ($pkg in $Discovery.Msix) {
+        if ($pkg.PSObject.Properties['ExePath'] -and $pkg.ExeExists) {
+            $msixCandidate = [pscustomobject]@{
+                Kind = 'MsixDirect'
+                Path = $pkg.ExePath
+            }
+            break
+        }
+    }
+
+    $legacyCandidate = $null
+    foreach ($leg in $Discovery.Legacy) {
+        if ($leg.PSObject.Properties['ExePath']) {
+            $legacyCandidate = [pscustomobject]@{
+                Kind = 'Legacy'
+                Path = $leg.ExePath
+            }
+            break
+        }
+    }
+
+    switch ($RequestedTarget) {
+        'Alias' { return $aliasCandidate }
+        'MsixDirect' { return $msixCandidate }
+        'Legacy' { return $legacyCandidate }
+        default {
+            if ($null -ne $aliasCandidate) { return $aliasCandidate }
+            if ($null -ne $msixCandidate) { return $msixCandidate }
+            if ($null -ne $legacyCandidate) { return $legacyCandidate }
+            return $null
+        }
+    }
+}
+
+function Get-ClaudeProcessInfo {
+    $results = New-Object 'System.Collections.Generic.List[object]'
+    try {
+        $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Claude.exe'" -ErrorAction Stop)
+        foreach ($p in $procs) {
+            $cmdLine = [string]$p.CommandLine
+            $isChild = ($cmdLine -match '--type=')
+            $userDataDir = $null
+            if ($cmdLine -match '--user-data-dir=(?:"([^"]+)"|(\S+))') {
+                if ($Matches[1]) {
+                    $userDataDir = $Matches[1]
+                }
+                else {
+                    $userDataDir = $Matches[2]
+                }
+            }
+            $results.Add([pscustomobject]@{
+                ProcessId       = $p.ProcessId
+                ParentProcessId = $p.ParentProcessId
+                IsChild         = $isChild
+                UserDataDir     = $userDataDir
+                CommandLine     = $cmdLine
+            }) | Out-Null
+        }
+    }
+    catch {
+        $results.Add([pscustomobject]@{
+            Error = $_.Exception.Message
+        }) | Out-Null
+    }
+    return $results.ToArray()
+}
+
+function Test-ExclusiveLock {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath
+    )
+    if (-not (Test-Path -LiteralPath $FilePath)) {
+        return [pscustomobject]@{
+            Exists = $false
+            Locked = $false
+            Detail = 'missing'
+        }
+    }
+    try {
+        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $fs.Close()
+        return [pscustomobject]@{
+            Exists = $true
+            Locked = $false
+            Detail = 'unlocked (stale or unused)'
+        }
+    }
+    catch [System.IO.IOException] {
+        return [pscustomobject]@{
+            Exists = $true
+            Locked = $true
+            Detail = 'locked by running process'
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            Exists = $true
+            Locked = $false
+            Detail = ('error: ' + $_.Exception.Message)
+        }
+    }
+}
+
+function Start-ClaudeSpikeProcess {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExecutablePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$UserDataDir,
+
+        [string]$LocalAppDataOverride = '',
+
+        [string]$ExtraArgument = ''
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExecutablePath
+    $psi.UseShellExecute = $false
+    $argsBuilder = '--user-data-dir="{0}"' -f $UserDataDir.Replace('"', '\"')
+    if (-not [string]::IsNullOrEmpty($ExtraArgument)) {
+        $argsBuilder = '{0} "{1}"' -f $argsBuilder, $ExtraArgument.Replace('"', '\"')
+    }
+    $psi.Arguments = $argsBuilder
+
+    if (-not [string]::IsNullOrEmpty($LocalAppDataOverride)) {
+        if (-not (Test-Path -LiteralPath $LocalAppDataOverride)) {
+            New-Item -ItemType Directory -Path $LocalAppDataOverride -Force | Out-Null
+        }
+        $psi.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppDataOverride
+    }
+
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        return [pscustomobject]@{
+            Success   = $true
+            Process   = $proc
+            ProcessId = $proc.Id
+            Arguments = $psi.Arguments
+            Error     = $null
+        }
+    }
+    catch {
+        $detail = $_.Exception.Message
+        $win32 = $null
+        if ($_.Exception -is [System.ComponentModel.Win32Exception]) {
+            $win32 = $_.Exception.NativeErrorCode
+            $detail = '{0} (NativeErrorCode={1})' -f $detail, $win32
+        }
+        elseif ($null -ne $_.Exception.InnerException -and $_.Exception.InnerException -is [System.ComponentModel.Win32Exception]) {
+            $win32 = $_.Exception.InnerException.NativeErrorCode
+            $detail = '{0} (NativeErrorCode={1})' -f $detail, $win32
+        }
+        return [pscustomobject]@{
+            Success   = $false
+            Process   = $null
+            ProcessId = $null
+            Arguments = $psi.Arguments
+            Error     = $detail
+        }
+    }
+}
+
+function Get-DirectorySnapshot {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return @()
+    }
+    try {
+        return @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop | Select-Object -ExpandProperty Name | Sort-Object)
+    }
+    catch {
+        return @()
+    }
+}
+
+function Invoke-Inspect {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Discovery
+    )
+    Add-ReportLine '# claude-fix-windows Phase 0 Spike Report'
+    Add-ReportLine ''
+    Add-ReportLine ('- **Generated:** {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
+    Add-ReportLine ('- **Mode:** `{0}` | **Target:** `{1}` | **IsolateLocalAppData:** `{2}` | **TestSecondInstance:** `{3}`' -f $Mode, $Target, [bool]$IsolateLocalAppData, [bool]$TestSecondInstance)
+    Add-ReportLine ''
+
+    Add-ReportLine '## 1. System & Toolchain'
+    $osCaption = [System.Environment]::OSVersion.VersionString
+    try {
+        $osInfo = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        $osCaption = '{0} {1} (Build {2})' -f $osInfo.Caption, $osInfo.Version, $osInfo.BuildNumber
+    }
+    catch {
+        Add-ReportLine ('- **Win32_OperatingSystem note:** {0}' -f $_.Exception.Message)
+    }
+    Add-ReportLine ('- **OS:** {0}' -f $osCaption)
+    Add-ReportLine ('- **PowerShell:** {0} ({1})' -f $PSVersionTable.PSVersion.ToString(), $PSVersionTable.PSEdition)
+
+    $cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (Test-Path -LiteralPath $cscPath) {
+        $cscVer = (Get-Item -LiteralPath $cscPath).VersionInfo.FileVersion
+        Add-ReportLine ('- **csc.exe:** Found (`{0}`, FileVersion `{1}`)' -f $cscPath, $cscVer)
+    }
+    else {
+        Add-ReportLine ('- **csc.exe:** NOT FOUND at `{0}`' -f $cscPath)
+    }
+    Add-ReportLine ''
+
+    Add-ReportLine '## 2. Claude Desktop Discovery'
+    if ($Discovery.Alias.Exists) {
+        Add-ReportLine ('- **App Execution Alias:** Found at `{0}` (Attributes: `{1}`, LinkType: `{2}`)' -f $Discovery.Alias.Path, $Discovery.Alias.Attributes, $Discovery.Alias.LinkType)
+    }
+    elseif ($Discovery.Alias.Error) {
+        Add-ReportLine ('- **App Execution Alias:** Error checking `{0}`: {1}' -f $Discovery.Alias.Path, $Discovery.Alias.Error)
+    }
+    else {
+        Add-ReportLine ('- **App Execution Alias:** Not found (`{0}`)' -f $Discovery.Alias.Path)
+    }
+
+    if ($Discovery.Msix.Count -eq 0) {
+        Add-ReportLine '- **MSIX Packages:** None found'
+    }
+    else {
+        Add-ReportLine '- **MSIX Packages:**'
+        foreach ($pkg in $Discovery.Msix) {
+            if ($pkg.PSObject.Properties['Error']) {
+                Add-ReportLine ('  - Error querying Appx packages: {0}' -f $pkg.Error)
+            }
+            else {
+                $errSuffix = ''
+                if ($pkg.ExeError) { $errSuffix = (', Error: {0}' -f $pkg.ExeError) }
+                Add-ReportLine ('  - `{0}` v`{1}` (`{2}`)' -f $pkg.Name, $pkg.Version, $pkg.PackageFamilyName)
+                Add-ReportLine ('    - InstallLocation: `{0}`' -f $pkg.InstallLocation)
+                Add-ReportLine ('    - `app\Claude.exe`: Exists=`{0}`, Readable=`{1}`{2}' -f $pkg.ExeExists, $pkg.ExeReadable, $errSuffix)
+            }
+        }
+    }
+
+    if ($Discovery.Legacy.Count -eq 0) {
+        Add-ReportLine '- **Legacy Installs:** None found under `%LOCALAPPDATA%\AnthropicClaude`'
+    }
+    else {
+        Add-ReportLine '- **Legacy Installs:**'
+        foreach ($leg in $Discovery.Legacy) {
+            if ($leg.PSObject.Properties['Error']) {
+                Add-ReportLine ('  - Error scanning legacy path: {0}' -f $leg.Error)
+            }
+            else {
+                Add-ReportLine ('  - `{0}`: `{1}`' -f $leg.Folder, $leg.ExePath)
+            }
+        }
+    }
+
+    $claudeCmds = @(Get-Command claude -All -ErrorAction SilentlyContinue)
+    if ($claudeCmds.Count -eq 0) {
+        Add-ReportLine '- **`claude` on PATH:** Not found'
+    }
+    else {
+        Add-ReportLine '- **`claude` on PATH (order matters — WindowsApps alias shadowing check):**'
+        foreach ($cmd in $claudeCmds) {
+            Add-ReportLine ('  - `{0}` (`{1}`)' -f $cmd.Source, $cmd.CommandType)
+        }
+    }
+    Add-ReportLine ''
+
+    Add-ReportLine '## 3. `claude://` Registry State (Read-Only)'
+    $regChecks = @(
+        @{ Path = 'HKCU:\Software\Classes\claude'; Name = '(Default)'; Label = 'HKCU\Software\Classes\claude (Default)' },
+        @{ Path = 'HKCU:\Software\Classes\claude'; Name = 'URL Protocol'; Label = 'HKCU\Software\Classes\claude [URL Protocol]' },
+        @{ Path = 'HKCU:\Software\Classes\claude\shell\open\command'; Name = '(Default)'; Label = 'HKCU\Software\Classes\claude\shell\open\command' },
+        @{ Path = 'HKLM:\Software\Classes\claude\shell\open\command'; Name = '(Default)'; Label = 'HKLM\Software\Classes\claude\shell\open\command' },
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\claude\UserChoice'; Name = 'ProgId'; Label = 'UserChoice ProgId' },
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\claude\UserChoice'; Name = 'Hash'; Label = 'UserChoice Hash present' },
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\claude\UserChoiceLatest\ProgId'; Name = 'ProgId'; Label = 'UserChoiceLatest\ProgId (Win11 24H2+)' }
+    )
+    foreach ($rc in $regChecks) {
+        $res = Get-RegistryValueSafe -Path $rc.Path -Name $rc.Name
+        if ($res.Error) {
+            Add-ReportLine ('- **{0}:** Error ({1})' -f $rc.Label, $res.Error)
+        }
+        elseif (-not $res.Exists) {
+            Add-ReportLine ('- **{0}:** `<not set>`' -f $rc.Label)
+        }
+        elseif ($rc.Name -eq 'Hash') {
+            Add-ReportLine ('- **{0}:** `yes`' -f $rc.Label)
+        }
+        else {
+            Add-ReportLine ('- **{0}:** `{1}`' -f $rc.Label, $res.Value)
+        }
+    }
+    Add-ReportLine ''
+
+    Add-ReportLine '## 4. Existing Default Data Paths (Read-Only)'
+    $roamingClaude = Join-Path $env:APPDATA 'Claude'
+    $localClaudeData = Join-Path $env:LOCALAPPDATA 'Claude-Data'
+    Add-ReportLine ('- `%APPDATA%\Claude`: Exists=`{0}`' -f (Test-Path -LiteralPath $roamingClaude))
+    Add-ReportLine ('- `%LOCALAPPDATA%\Claude-Data`: Exists=`{0}`' -f (Test-Path -LiteralPath $localClaudeData))
+    $pkgRoamingMatches = @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter '*Claude*' -ErrorAction SilentlyContinue)
+    if ($pkgRoamingMatches.Count -eq 0) {
+        Add-ReportLine '- `%LOCALAPPDATA%\Packages\*Claude*`: None found'
+    }
+    else {
+        foreach ($pm in $pkgRoamingMatches) {
+            $cachePath = Join-Path $pm.FullName 'LocalCache\Roaming\Claude'
+            Add-ReportLine ('- `{0}\LocalCache\Roaming\Claude`: Exists=`{1}`' -f $pm.Name, (Test-Path -LiteralPath $cachePath))
+        }
+    }
+    Add-ReportLine ''
+
+    Add-ReportLine '## 5. Running Claude Processes'
+    $procs = Get-ClaudeProcessInfo
+    $procError = $procs | Where-Object { $_.PSObject.Properties['Error'] } | Select-Object -First 1
+    if ($procError) {
+        Add-ReportLine ('- Error querying `Win32_Process`: {0}' -f $procError.Error)
+    }
+    else {
+        $mainProcs = @($procs | Where-Object { -not $_.IsChild })
+        $childProcs = @($procs | Where-Object { $_.IsChild })
+        Add-ReportLine ('- Main browser processes: **{0}** | Child processes (`--type=`): **{1}**' -f $mainProcs.Count, $childProcs.Count)
+        foreach ($mp in $mainProcs) {
+            $udd = if ($mp.UserDataDir) { $mp.UserDataDir } else { '<default>' }
+            Add-ReportLine ('  - PID `{0}`: `--user-data-dir={1}`' -f $mp.ProcessId, $udd)
+        }
+    }
+    Add-ReportLine ''
+}
+
+function Invoke-LaunchTest {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Discovery
+    )
+    Add-ReportLine '## 6. LaunchTest Results'
+    $resolved = Resolve-SpikeTarget -RequestedTarget $Target -Discovery $Discovery
+    if ($null -eq $resolved) {
+        Add-ReportLine ('- **FAILED:** Could not locate any Claude.exe target for `-Target {0}`.' -f $Target)
+        return
+    }
+    Add-ReportLine ('- **Selected target:** `{0}` (`{1}`)' -f $resolved.Kind, $resolved.Path)
+
+    $profileA = Join-Path $SpikeRoot 'ProfileA'
+    $profileB = Join-Path $SpikeRoot 'ProfileB'
+    New-Item -ItemType Directory -Path $profileA -Force | Out-Null
+    New-Item -ItemType Directory -Path $profileB -Force | Out-Null
+
+    $localA = ''
+    $localB = ''
+    if ($IsolateLocalAppData) {
+        $localA = Join-Path $SpikeRoot 'LocalAppDataA'
+        $localB = Join-Path $SpikeRoot 'LocalAppDataB'
+        New-Item -ItemType Directory -Path $localA -Force | Out-Null
+        New-Item -ItemType Directory -Path $localB -Force | Out-Null
+    }
+
+    $realClaudeDataPath = Join-Path $env:LOCALAPPDATA 'Claude-Data'
+    $beforeRealData = Get-DirectorySnapshot -Path $realClaudeDataPath
+
+    Add-ReportLine ('- Launching **ProfileA** (`{0}`)...' -f $profileA)
+    $launchA = Start-ClaudeSpikeProcess -ExecutablePath $resolved.Path -UserDataDir $profileA -LocalAppDataOverride $localA
+    if (-not $launchA.Success) {
+        Add-ReportLine ('  - **ProfileA launch FAILED:** {0}' -f $launchA.Error)
+        return
+    }
+    Add-ReportLine ('  - Spawned PID `{0}` with args: `{1}`' -f $launchA.ProcessId, $launchA.Arguments)
+    Start-Sleep -Seconds $WaitSeconds
+
+    Add-ReportLine ('- Launching **ProfileB** (`{0}`)...' -f $profileB)
+    $launchB = Start-ClaudeSpikeProcess -ExecutablePath $resolved.Path -UserDataDir $profileB -LocalAppDataOverride $localB
+    if (-not $launchB.Success) {
+        Add-ReportLine ('  - **ProfileB launch FAILED:** {0}' -f $launchB.Error)
+        return
+    }
+    Add-ReportLine ('  - Spawned PID `{0}` with args: `{1}`' -f $launchB.ProcessId, $launchB.Arguments)
+    Start-Sleep -Seconds $WaitSeconds
+
+    $allProcs = Get-ClaudeProcessInfo
+    $mainProcs = @($allProcs | Where-Object { -not $_.PSObject.Properties['Error'] -and -not $_.IsChild })
+    $matchA = @($mainProcs | Where-Object { $_.CommandLine -like ('*' + $profileA + '*') })
+    $matchB = @($mainProcs | Where-Object { $_.CommandLine -like ('*' + $profileB + '*') })
+
+    Add-ReportLine ''
+    Add-ReportLine '### Running Spike Instances'
+    foreach ($entry in @(
+            @{ Label = 'ProfileA'; Matches = $matchA; Dir = $profileA; LocalDir = $localA },
+            @{ Label = 'ProfileB'; Matches = $matchB; Dir = $profileB; LocalDir = $localB }
+        )) {
+        Add-ReportLine ('- **{0}** (`{1}`): matching main processes = **{2}**' -f $entry.Label, $entry.Dir, $entry.Matches.Count)
+        foreach ($m in $entry.Matches) {
+            $title = '<n/a>'
+            $hwnd = '<n/a>'
+            try {
+                $gp = Get-Process -Id $m.ProcessId -ErrorAction Stop
+                $title = $gp.MainWindowTitle
+                $hwnd = $gp.MainWindowHandle
+            }
+            catch {
+                $title = '<exited>'
+            }
+            Add-ReportLine ('  - PID `{0}`, MainWindowHandle=`{1}`, Title=`{2}`' -f $m.ProcessId, $hwnd, $title)
+        }
+        $lockfileCheck = Test-ExclusiveLock -FilePath (Join-Path $entry.Dir 'lockfile')
+        $singletonCheck = Test-ExclusiveLock -FilePath (Join-Path $entry.Dir 'SingletonLock')
+        Add-ReportLine ('  - `lockfile`: Exists=`{0}`, Locked=`{1}` ({2})' -f $lockfileCheck.Exists, $lockfileCheck.Locked, $lockfileCheck.Detail)
+        Add-ReportLine ('  - `SingletonLock`: Exists=`{0}`, Locked=`{1}` ({2})' -f $singletonCheck.Exists, $singletonCheck.Locked, $singletonCheck.Detail)
+        if ($entry.LocalDir) {
+            $isoDataPath = Join-Path $entry.LocalDir 'Claude-Data'
+            $isoEntries = Get-DirectorySnapshot -Path $isoDataPath
+            Add-ReportLine ('  - Isolated `LocalAppData\Claude-Data`: Exists=`{0}`, Entries=[{1}]' -f (Test-Path -LiteralPath $isoDataPath), ($isoEntries -join ', '))
+        }
+    }
+
+    $afterRealData = Get-DirectorySnapshot -Path $realClaudeDataPath
+    $newRealEntries = @($afterRealData | Where-Object { $beforeRealData -notcontains $_ })
+    if ($newRealEntries.Count -gt 0) {
+        Add-ReportLine ('- **WARNING:** New entries appeared in real `%LOCALAPPDATA%\Claude-Data`: {0}' -f ($newRealEntries -join ', '))
+    }
+    else {
+        Add-ReportLine '- Real `%LOCALAPPDATA%\Claude-Data`: no new top-level entries detected.'
+    }
+
+    $isolated = ($matchA.Count -ge 1 -and $matchB.Count -ge 1)
+    Add-ReportLine ''
+    if ($isolated) {
+        Add-ReportLine '- **Isolation Verdict:** PASS — two distinct main `Claude.exe` instances remained running for ProfileA and ProfileB.'
+    }
+    else {
+        Add-ReportLine '- **Isolation Verdict:** FAIL/INCONCLUSIVE — expected at least 1 main process for each of ProfileA and ProfileB. Try re-running with `-IsolateLocalAppData` or a different `-Target`.'
+    }
+
+    if ($TestSecondInstance) {
+        Add-ReportLine ''
+        Add-ReportLine '### Second-Instance Forwarding Test (`claude://`)'
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $launch3 = Start-ClaudeSpikeProcess -ExecutablePath $resolved.Path -UserDataDir $profileA -LocalAppDataOverride $localA -ExtraArgument 'claude://claude-fix-spike-test'
+        if (-not $launch3.Success) {
+            Add-ReportLine ('- **Third launch FAILED:** {0}' -f $launch3.Error)
+        }
+        else {
+            $exited = $launch3.Process.WaitForExit(10000)
+            $sw.Stop()
+            if ($exited) {
+                Add-ReportLine ('- Secondary process (PID `{0}`) exited in **{1} ms** with ExitCode `{2}` (expected quick exit after handing off `second-instance` to ProfileA).' -f $launch3.ProcessId, $sw.ElapsedMilliseconds, $launch3.Process.ExitCode)
+            }
+            else {
+                Add-ReportLine ('- Secondary process (PID `{0}`) did NOT exit within 10s (may have launched a new instance instead of handing off).' -f $launch3.ProcessId)
+            }
+            Add-ReportLine '- **Manual check:** Please note in your reply whether **ProfileA** came to the foreground while **ProfileB** stayed untouched.'
+        }
+    }
+    Add-ReportLine ''
+}
+
+function Invoke-Cleanup {
+    Write-Host ("Checking for running Claude.exe processes referencing: {0}" -f $SpikeRoot)
+    $procs = Get-ClaudeProcessInfo
+    $refs = @($procs | Where-Object {
+            -not $_.PSObject.Properties['Error'] -and
+            $_.CommandLine -like ('*' + $SpikeRoot + '*')
+        })
+    if ($refs.Count -gt 0) {
+        Write-Host ("Found {0} running Claude.exe process(es) using {1}." -f $refs.Count, $SpikeRoot) -ForegroundColor Yellow
+        Write-Host 'Please close both spike Claude Desktop windows first, then re-run -Mode Cleanup.' -ForegroundColor Yellow
+        return
+    }
+    if (Test-Path -LiteralPath $SpikeRoot) {
+        Remove-Item -LiteralPath $SpikeRoot -Recurse -Force
+        Write-Host ("Removed spike directory: {0}" -f $SpikeRoot) -ForegroundColor Green
+    }
+    else {
+        Write-Host ("Spike directory does not exist: {0}" -f $SpikeRoot)
+    }
+}
+
+if ($Mode -eq 'Cleanup') {
+    Invoke-Cleanup
+    exit 0
+}
+
+$discovery = Get-ClaudeDiscoveryInfo
+Invoke-Inspect -Discovery $discovery
+if ($Mode -eq 'LaunchTest') {
+    Invoke-LaunchTest -Discovery $discovery
+}
+
+$reportPath = Join-Path $SpikeRoot 'report.md'
+Write-SpikeReport -Path $reportPath

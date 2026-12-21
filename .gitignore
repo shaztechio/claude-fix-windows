@@ -1,0 +1,17 @@
+# Build artifacts
+*.exe
+*.pdb
+*.dll
+bin/
+obj/
+dist/
+
+# Local test & spike outputs
+TestResults/
+*.trx
+.claude-fix/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
