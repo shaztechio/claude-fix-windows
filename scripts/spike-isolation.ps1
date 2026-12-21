@@ -30,8 +30,11 @@
 
 .PARAMETER WaitSeconds
     Seconds to wait after launching each throwaway profile.
+
+.PARAMETER Force
+    When running Cleanup, delete -SpikeRoot even if CIM/WMI running-process enumeration fails.
 #>
-[CmdletBinding()]
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [ValidateSet('Inspect', 'LaunchTest', 'Cleanup')]
     [string]$Mode = 'Inspect',
@@ -45,7 +48,9 @@ param(
 
     [string]$SpikeRoot = (Join-Path $env:TEMP 'claude-fix-spike'),
 
-    [int]$WaitSeconds = 8
+    [int]$WaitSeconds = 8,
+
+    [switch]$Force
 )
 
 Set-StrictMode -Version Latest
@@ -53,12 +58,63 @@ $ErrorActionPreference = 'Stop'
 
 $script:ReportLines = New-Object 'System.Collections.Generic.List[string]'
 
+function Format-NormalizedPath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return ''
+    }
+    $trimmed = $Path.Trim()
+    if ($trimmed -match '^[A-Za-z]:[\\/]$') {
+        return ($trimmed.Substring(0, 2) + '\')
+    }
+    return $trimmed.Replace('/', '\').TrimEnd('\')
+}
+
+function Format-RedactedReportLine {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Line = '',
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$UserProfile = $env:USERPROFILE,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$UserName = $env:USERNAME
+    )
+    if ([string]::IsNullOrEmpty($Line)) {
+        return ''
+    }
+    $redacted = $Line
+    if (-not [string]::IsNullOrWhiteSpace($UserProfile)) {
+        $normProfile = $UserProfile.TrimEnd('\', '/')
+        if (-not [string]::IsNullOrWhiteSpace($normProfile)) {
+            $escapedProfile = [regex]::Escape($normProfile)
+            $redacted = [regex]::Replace($redacted, '(?i)' + $escapedProfile, '%USERPROFILE%')
+            $slashProfile = [regex]::Escape($normProfile.Replace('\', '/'))
+            $redacted = [regex]::Replace($redacted, '(?i)' + $slashProfile, '%USERPROFILE%')
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($UserName) -and $UserName.Length -ge 2) {
+        $escapedUser = [regex]::Escape($UserName)
+        $redacted = [regex]::Replace($redacted, '(?i)(?<=[\\/]Users[\\/])' + $escapedUser + '(?=$|[\\/''"\s`])', '<redacted-user>')
+    }
+    return $redacted
+}
+
 function Add-ReportLine {
     param(
         [AllowEmptyString()]
         [string]$Line = ''
     )
-    $script:ReportLines.Add($Line) | Out-Null
+    $redactedLine = Format-RedactedReportLine -Line $Line
+    $script:ReportLines.Add($redactedLine) | Out-Null
     Write-Host $Line
 }
 
@@ -74,6 +130,227 @@ function Write-SpikeReport {
     $script:ReportLines | Set-Content -LiteralPath $Path -Encoding UTF8
     Write-Host ''
     Write-Host ("Report saved to: {0}" -f $Path) -ForegroundColor Green
+}
+
+function Test-PathBoundaryMatch {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Text,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$TargetPath
+    )
+    if ([string]::IsNullOrWhiteSpace($Text) -or [string]::IsNullOrWhiteSpace($TargetPath)) {
+        return $false
+    }
+    $normTarget = Format-NormalizedPath -Path $TargetPath
+    if ([string]::IsNullOrWhiteSpace($normTarget)) {
+        return $false
+    }
+    $escaped = [regex]::Escape($normTarget)
+    $pattern = '(?i)(?:^|[\s"''=])' + $escaped + '(?:$|[\s"''\\/])'
+    return ($Text -match $pattern)
+}
+
+function Test-SafeDeletionPath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $false
+    }
+    $trimmed = $Path.Trim()
+    $isDriveRooted = ($trimmed -match '^[A-Za-z]:[\\/]')
+    $isUncRooted = ($trimmed -match '^\\\\[^\\/]+[\\/][^\\/]+')
+    if (-not $isDriveRooted -and -not $isUncRooted) {
+        return $false
+    }
+    if ($trimmed -match '(^|[\\/])\.\.([\\/]|$)') {
+        return $false
+    }
+
+    $full = $null
+    $pathRoot = $null
+    try {
+        $full = [System.IO.Path]::GetFullPath($trimmed)
+        $pathRoot = [System.IO.Path]::GetPathRoot($full)
+    }
+    catch {
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($full) -or [string]::IsNullOrWhiteSpace($pathRoot)) {
+        return $false
+    }
+
+    $normFull = Format-NormalizedPath -Path $full
+    $normRoot = Format-NormalizedPath -Path $pathRoot
+    if ([string]::Equals($normFull, $normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    $remainder = $normFull.Substring($normRoot.Length).Trim('\', '/')
+    $segments = @($remainder -split '[\\/]' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($segments.Count -lt 2) {
+        return $false
+    }
+
+    $protectedCandidates = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($envName in @(
+            'SystemDrive',
+            'WINDIR',
+            'SystemRoot',
+            'ProgramFiles',
+            'ProgramFiles(x86)',
+            'ProgramW6432',
+            'ProgramData',
+            'USERPROFILE',
+            'APPDATA',
+            'LOCALAPPDATA',
+            'TEMP',
+            'TMP'
+        )) {
+        $envVal = [System.Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+            $protectedCandidates.Add($envVal) | Out-Null
+        }
+    }
+    foreach ($special in @('Desktop', 'MyDocuments', 'Programs', 'StartMenu', 'Startup')) {
+        try {
+            $folderVal = [System.Environment]::GetFolderPath($special)
+            if (-not [string]::IsNullOrWhiteSpace($folderVal)) {
+                $protectedCandidates.Add($folderVal) | Out-Null
+            }
+        }
+        catch {
+            Write-Verbose ("Could not resolve special folder '{0}': {1}" -f $special, $_.Exception.Message)
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $protectedCandidates.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Packages')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Microsoft')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Out-Null
+    }
+
+    $normFullPrefix = $normFull + '\'
+    foreach ($prot in $protectedCandidates) {
+        try {
+            $normProt = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($prot))
+            if ([string]::Equals($normFull, $normProt, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+            if ($normProt.StartsWith($normFullPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+        }
+        catch {
+            continue
+        }
+    }
+
+    return $true
+}
+
+function Remove-DirectorySafely {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$LiteralPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Reason
+    )
+    if (-not (Test-SafeDeletionPath -Path $LiteralPath)) {
+        Write-Warning ("Refusing to delete unsafe or protected directory path: '{0}'" -f $LiteralPath)
+        return $false
+    }
+    $fullPath = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($LiteralPath))
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($fullPath, $Reason)) {
+        return $false
+    }
+
+    $rootItem = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+    if (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        [System.IO.Directory]::Delete($fullPath, $false)
+        return $true
+    }
+
+    $pendingDirs = New-Object 'System.Collections.Generic.Stack[string]'
+    $pendingDirs.Push($fullPath)
+    while ($pendingDirs.Count -gt 0) {
+        $currentDir = $pendingDirs.Pop()
+        $childDirs = @(Get-ChildItem -LiteralPath $currentDir -Directory -Force -ErrorAction Stop)
+        foreach ($child in $childDirs) {
+            if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                [System.IO.Directory]::Delete($child.FullName, $false)
+            }
+            else {
+                $pendingDirs.Push($child.FullName)
+            }
+        }
+    }
+
+    Remove-Item -LiteralPath $fullPath -Recurse -Force
+    return $true
+}
+
+function ConvertTo-Win32CommandLineArgument {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Argument = '',
+
+        [switch]$AlwaysQuote
+    )
+    if ($null -eq $Argument) {
+        return '""'
+    }
+    if ($Argument.IndexOfAny([char[]]@([char]0, [char]10, [char]13)) -ge 0) {
+        throw 'Command-line argument contains disallowed control characters (NUL, CR, or LF).'
+    }
+    if ($Argument.Length -eq 0) {
+        return '""'
+    }
+    if (-not $AlwaysQuote -and $Argument -notmatch '[\s"]') {
+        return $Argument
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    $null = $sb.Append('"')
+    $backslashes = 0
+    foreach ($ch in $Argument.ToCharArray()) {
+        if ($ch -eq '\') {
+            $backslashes++
+        }
+        elseif ($ch -eq '"') {
+            $null = $sb.Append('\', ($backslashes * 2) + 1)
+            $null = $sb.Append('"')
+            $backslashes = 0
+        }
+        else {
+            if ($backslashes -gt 0) {
+                $null = $sb.Append('\', $backslashes)
+                $backslashes = 0
+            }
+            $null = $sb.Append($ch)
+        }
+    }
+    if ($backslashes -gt 0) {
+        $null = $sb.Append('\', $backslashes * 2)
+    }
+    $null = $sb.Append('"')
+    return $sb.ToString()
 }
 
 function Get-RegistryValueSafe {
@@ -358,9 +635,11 @@ function Start-ClaudeSpikeProcess {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ExecutablePath
     $psi.UseShellExecute = $false
-    $argsBuilder = '--user-data-dir="{0}"' -f $UserDataDir.Replace('"', '\"')
+    $quotedUserDataDir = ConvertTo-Win32CommandLineArgument -Argument $UserDataDir -AlwaysQuote
+    $argsBuilder = '--user-data-dir={0}' -f $quotedUserDataDir
     if (-not [string]::IsNullOrEmpty($ExtraArgument)) {
-        $argsBuilder = '{0} "{1}"' -f $argsBuilder, $ExtraArgument.Replace('"', '\"')
+        $quotedExtra = ConvertTo-Win32CommandLineArgument -Argument $ExtraArgument -AlwaysQuote
+        $argsBuilder = '{0} {1}' -f $argsBuilder, $quotedExtra
     }
     $psi.Arguments = $argsBuilder
 
@@ -444,6 +723,8 @@ function Invoke-Inspect {
         [switch]$RunSecondInstanceTest
     )
     Add-ReportLine '# claude-fix-windows Phase 0 Spike Report'
+    Add-ReportLine ''
+    Add-ReportLine '> **Privacy Note:** Local user profile paths in this saved `report.md` are automatically redacted to `%USERPROFILE%`. Review before sharing publicly.'
     Add-ReportLine ''
     Add-ReportLine ('- **Generated:** {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
     Add-ReportLine ('- **Mode:** `{0}` | **Target:** `{1}` | **IsolateLocalAppData:** `{2}` | **TestSecondInstance:** `{3}`' -f $RunMode, $RequestedTarget, [bool]$UseIsolatedLocalAppData, [bool]$RunSecondInstanceTest)
@@ -653,8 +934,8 @@ function Invoke-LaunchTest {
 
     $allProcs = Get-ClaudeProcessInfo
     $mainProcs = @($allProcs | Where-Object { -not $_.PSObject.Properties['Error'] -and -not $_.IsChild })
-    $matchA = @($mainProcs | Where-Object { $_.CommandLine -like ('*' + $profileA + '*') })
-    $matchB = @($mainProcs | Where-Object { $_.CommandLine -like ('*' + $profileB + '*') })
+    $matchA = @($mainProcs | Where-Object { Test-PathBoundaryMatch -Text $_.CommandLine -TargetPath $profileA })
+    $matchB = @($mainProcs | Where-Object { Test-PathBoundaryMatch -Text $_.CommandLine -TargetPath $profileB })
 
     Add-ReportLine ''
     Add-ReportLine '### Running Spike Instances'
@@ -729,15 +1010,23 @@ function Invoke-LaunchTest {
 }
 
 function Invoke-Cleanup {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
-        [string]$RootPath
+        [string]$RootPath,
+
+        [switch]$Force
     )
     Write-Host ("Checking for running Claude.exe processes referencing: {0}" -f $RootPath)
-    $procs = Get-ClaudeProcessInfo
+    $procs = @(Get-ClaudeProcessInfo)
+    $procErrors = @($procs | Where-Object { $_.PSObject.Properties['Error'] })
+    if ($procErrors.Count -gt 0 -and -not $Force) {
+        Write-Warning ("Could not inspect running Claude.exe processes ({0}). Skipping cleanup (pass -Force to override)." -f $procErrors[0].Error)
+        return
+    }
     $refs = @($procs | Where-Object {
             -not $_.PSObject.Properties['Error'] -and
-            $_.CommandLine -like ('*' + $RootPath + '*')
+            (Test-PathBoundaryMatch -Text $_.CommandLine -TargetPath $RootPath)
         })
     if ($refs.Count -gt 0) {
         Write-Host ("Found {0} running Claude.exe process(es) using {1}." -f $refs.Count, $RootPath) -ForegroundColor Yellow
@@ -745,24 +1034,27 @@ function Invoke-Cleanup {
         return
     }
     if (Test-Path -LiteralPath $RootPath) {
-        Remove-Item -LiteralPath $RootPath -Recurse -Force
-        Write-Host ("Removed spike directory: {0}" -f $RootPath) -ForegroundColor Green
+        if (Remove-DirectorySafely -LiteralPath $RootPath -Reason 'Remove Phase 0 spike directory') {
+            Write-Host ("Removed spike directory: {0}" -f $RootPath) -ForegroundColor Green
+        }
     }
     else {
         Write-Host ("Spike directory does not exist: {0}" -f $RootPath)
     }
 }
 
-if ($Mode -eq 'Cleanup') {
-    Invoke-Cleanup -RootPath $SpikeRoot
-    exit 0
-}
+if ($MyInvocation.InvocationName -ne '.') {
+    if ($Mode -eq 'Cleanup') {
+        Invoke-Cleanup -RootPath $SpikeRoot -Force:$Force
+    }
+    else {
+        $discovery = Get-ClaudeDiscoveryInfo
+        Invoke-Inspect -Discovery $discovery -RunMode $Mode -RequestedTarget $Target -UseIsolatedLocalAppData:$IsolateLocalAppData -RunSecondInstanceTest:$TestSecondInstance
+        if ($Mode -eq 'LaunchTest') {
+            Invoke-LaunchTest -Discovery $discovery -RequestedTarget $Target -RootPath $SpikeRoot -DelaySeconds $WaitSeconds -UseIsolatedLocalAppData:$IsolateLocalAppData -RunSecondInstanceTest:$TestSecondInstance
+        }
 
-$discovery = Get-ClaudeDiscoveryInfo
-Invoke-Inspect -Discovery $discovery -RunMode $Mode -RequestedTarget $Target -UseIsolatedLocalAppData:$IsolateLocalAppData -RunSecondInstanceTest:$TestSecondInstance
-if ($Mode -eq 'LaunchTest') {
-    Invoke-LaunchTest -Discovery $discovery -RequestedTarget $Target -RootPath $SpikeRoot -DelaySeconds $WaitSeconds -UseIsolatedLocalAppData:$IsolateLocalAppData -RunSecondInstanceTest:$TestSecondInstance
+        $reportPath = Join-Path $SpikeRoot 'report.md'
+        Write-SpikeReport -Path $reportPath
+    }
 }
-
-$reportPath = Join-Path $SpikeRoot 'report.md'
-Write-SpikeReport -Path $reportPath

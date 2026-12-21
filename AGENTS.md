@@ -8,6 +8,7 @@ Guidance for coding agents working on `claude-fix-windows`.
 
 - [README.md](README.md) — Specification overview, macOS vs. Windows mapping, router architecture, and Windows-specific challenges/mitigations.
 - [PLAN.md](PLAN.md) — Phased implementation plan, planned repository layout, CLI contract, architectural invariants, and open decisions.
+- [SECURITY.md](SECURITY.md) — Security policy, baseline code security review findings/hardening backlog, and Phase 1–4 security watchpoints.
 
 ## Target Platform & Stack Constraints
 

@@ -30,6 +30,7 @@ Expose a single PowerShell entrypoint (`claude-fix`, shimmed in `%USERPROFILE%\.
 ```text
 claude-fix-windows/
 ├── LICENSE                            # MIT License
+├── SECURITY.md                        # Security policy, review findings & Phase 1-4 watchpoints
 ├── claude-fix.ps1                     # Main CLI dispatcher
 ├── install.ps1                        # Per-user installer (sets up ~/.claude-fix & PATH)
 ├── uninstall.ps1                      # Standalone zero-dependency uninstaller (with registry backup restore)

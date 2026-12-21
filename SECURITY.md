@@ -1,0 +1,115 @@
+# Security Policy & Code Security Review
+
+## Reporting a Vulnerability
+
+If you discover a security vulnerability in `claude-fix-windows`, please report it privately via [GitHub Private Vulnerability Reporting](https://github.com/shaztechio/claude-fix-windows/security/advisories/new) rather than opening a public issue—especially if it involves `claude://` URI handling, Win32 command-line argument escaping, registry modification, or local privilege/data boundaries.
+
+---
+
+## Security Review Baseline (Phase 0 + Uninstaller)
+
+- **Review Date:** 2026-12-21
+- **Reviewed Baseline:** `main` @ `13f452b`
+- **Files Reviewed:**
+  - [`uninstall.ps1`](uninstall.ps1)
+  - [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1)
+  - [`tests/PowerShell/Uninstall.Tests.ps1`](tests/PowerShell/Uninstall.Tests.ps1)
+  - [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+  - [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1)
+
+### Summary & Existing Controls Verified
+
+No critical remote-code-execution vulnerabilities were identified in the committed baseline. The following defensive controls are already in place:
+
+- `Set-StrictMode -Version Latest` and `$ErrorActionPreference = 'Stop'` across PowerShell scripts.
+- Consistent `-LiteralPath` usage on filesystem cmdlets (preventing PowerShell wildcard metacharacter expansion on paths containing `[` or `]`).
+- No `Invoke-Expression` (`iex`) or dynamic code evaluation, and `UseShellExecute = $false` when spawning processes.
+- `HKCU:\` registry root enforcement (`ConvertTo-HkcuSubKeyPath`) and relative-path traversal checks (`Test-SafeRelativeRegistryPath` rejecting `..`, `:`, and leading slashes).
+- Third-party `claude://` handler preservation during uninstall unless `-ForceRestore` is explicitly supplied.
+- Prefix-boundary check (`$rootNorm + '\'`) before removing `.lnk` shortcuts so sibling directories (e.g., `.claude-fix-other`) are never matched.
+- Isolated Pester tests using GUID-namespaced `HKCU:\Software\ClaudeFixPesterTest-*` keys with `AfterEach` teardown and `$TestDrive`.
+
+---
+
+## Hardening Backlog (Resolved)
+
+### Medium Severity
+
+#### SEC-01 — Arbitrary directory deletion & Windows PowerShell 5.1 junction traversal under `Remove-Item -Recurse -Force`
+- **Status:** `[x]` Resolved (`Test-SafeDeletionPath` & iterative non-traversing junction unlinking in `Remove-DirectorySafely` across `uninstall.ps1` and `scripts/spike-isolation.ps1`, plus Pester tests)
+- **Locations:** [`uninstall.ps1`](uninstall.ps1) (`Get-ConfiguredProfilePath`, lines 141–174; `InstallRoot`, `ProfilesRoot`, `customProfileDirs`, and `SpikeRoot` removal, lines 859–917), [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (`Invoke-Cleanup`, line 748)
+- **Risk:**
+  1. **Unbounded deletion targets from `config.json` and CLI parameters:** Under `-PurgeData`, `Get-ConfiguredProfilePath` reads `userDataDir` and `localAppDataDir` from `config.json` and passes them directly to `Remove-Item -LiteralPath $dataDir -Recurse -Force`. If a tampered or misconfigured `config.json` (or future `import-default`) points a profile to `%APPDATA%\Claude`, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, `.`, or a drive root (`C:\`), `-PurgeData` would recursively delete that directory tree. `-InstallRoot`, `-ProfilesRoot`, and `-SpikeRoot` similarly lack root/system-folder guards.
+  2. **Windows PowerShell 5.1 NTFS junction/symlink traversal:** Unlike PowerShell 7+, Windows PowerShell 5.1's `Remove-Item -Recurse -Force` can traverse NTFS directory junctions/reparse points and delete target contents *outside* the intended directory tree.
+- **Remediation:**
+  - Introduce a `Test-SafeDeletionPath` validator that resolves `[System.IO.Path]::GetFullPath($Path)`, requires a rooted path with depth >= 2, and rejects drive roots and protected system/user directories (`$env:USERPROFILE`, `$env:APPDATA`, `$env:LOCALAPPDATA`, `$env:APPDATA\Claude`, `$env:TEMP`, `$env:WINDIR`, `$env:ProgramFiles`, `${env:ProgramFiles(x86)}`, `$env:ProgramData`).
+  - Before recursive deletion, enumerate and detach any child directory reparse points (`Attributes -band [System.IO.FileAttributes]::ReparsePoint`) via `[System.IO.Directory]::Delete($reparseDir, $false)` so Windows PowerShell 5.1 never follows junctions.
+
+#### SEC-02 — `registry-backup.json` allows arbitrary `HKCU:\Software\*` writes and subtree deletions
+- **Status:** `[x]` Resolved (`Test-AllowedRegistryBackupKeyPath` and `Test-AllowedRegistryBackupValueEntry` allowlist enforced in `Restore-BackedUpRegistry`, plus Pester tests)
+- **Locations:** [`uninstall.ps1`](uninstall.ps1) (`Test-SafeRelativeRegistryPath`, lines 208–224; `Restore-BackedUpRegistry`, lines 363–498)
+- **Risk:** `Test-SafeRelativeRegistryPath` confines operations to `HKCU:\Software`, but does not restrict *which* subkeys under `HKCU:\Software` can be written or deleted:
+  - A tampered or malformed `registry-backup.json` containing `relativePath: "Microsoft\\Windows\\CurrentVersion\\Run"` (`existed: true`) could write autorun persistence during uninstall.
+  - An entry with `relativePath: "Microsoft"` or `"RegisteredApplications"` (`existed: false`) would invoke `DeleteSubKeyTree`, deleting shared `HKCU:\Software` trees; or if `RegisteredApplications` were listed under `keys` (`existed: true`), the value-pruning loop (lines 421–426) would delete every other application's `RegisteredApplications` entry.
+- **Remediation:** Enforce an explicit allowlist in `Restore-BackedUpRegistry`:
+  - `keys` entries: allow only `^Classes\\claude($|\\)`, `^Classes\\ClaudeFix\.Router($|\\)`, and `^ClaudeFix($|\\)`.
+  - `values` entries: allow only the key patterns above, plus `relativePath -ieq 'RegisteredApplications'` strictly when `name -ieq 'ClaudeFix'`.
+
+#### SEC-03 — Incomplete Win32 `CommandLineToArgvW` escaping in `Start-ClaudeSpikeProcess`
+- **Status:** `[x]` Resolved (`ConvertTo-Win32CommandLineArgument` with `2n`/`2n+1` backslash rules and control-char rejection in `scripts/spike-isolation.ps1`, verified against Win32 `shell32.dll!CommandLineToArgvW` in Pester)
+- **Locations:** [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (`Start-ClaudeSpikeProcess`, lines 361–365)
+- **Risk:** `$UserDataDir.Replace('"', '\"')` and `$ExtraArgument.Replace('"', '\"')` do not double backslashes preceding `"` or trailing backslashes at the end of a quoted path. Under Win32 `CommandLineToArgvW` rules (used by Chromium/Electron), a trailing `\` inside `"..."` escapes the closing quote (`\"`), breaking argument boundaries and permitting Electron flag injection (e.g., `--gpu-launcher=...`). Current exploitability in `spike-isolation.ps1` is low (`ExtraArgument` is only passed a static test literal at line 712), but reusing this pattern in Phase 1–3 launchers would violate Core Engineering Invariant #2.
+- **Remediation:** Implement strict `CommandLineToArgvW` quoting (`2n + 1` backslashes before `"`, `2n` backslashes before the closing quote) in PowerShell helpers as well as C# `ProcessLauncher.cs`.
+
+---
+
+### Low Severity
+
+#### SEC-04 — User `PATH` update converts `REG_EXPAND_SZ` to expanded `REG_SZ`
+- **Status:** `[x]` Resolved (`Remove-ClaudeFixUserPath` reads `HKCU\Environment` with `DoNotExpandEnvironmentNames`, preserves `RegistryValueKind`, matches both raw and expanded paths, and broadcasts `WM_SETTINGCHANGE`)
+- **Locations:** [`uninstall.ps1`](uninstall.ps1) (`Remove-ClaudeFixUserPath`, lines 758–774)
+- **Risk:** `[System.Environment]::GetEnvironmentVariable('Path', 'User')` expands `%USERPROFILE%` / `%LOCALAPPDATA%` tokens, and `[System.Environment]::SetEnvironmentVariable('Path', ..., 'User')` writes `HKCU\Environment\Path` back as `REG_SZ` instead of `REG_EXPAND_SZ`, freezing dynamic environment variable references across the user's `PATH`.
+- **Remediation:** Read `HKCU\Environment` with `[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames`, compare both raw and expanded normalized segments, preserve the existing `RegistryValueKind` (`ExpandString`), and broadcast `WM_SETTINGCHANGE`.
+
+#### SEC-05 — Wildcard injection & edge cases in running-process and protocol-ownership checks
+- **Status:** `[x]` Resolved (`Test-PathBoundaryMatch` with regex escaping + path boundaries, launcher executable matching under `$InstallRoot`, fail-closed CIM handling with `-Force` override, and argv[0]-parsed `Test-IsClaudeFixRouterCommand`)
+- **Locations:** [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (lines 656–657, 738–741), [`uninstall.ps1`](uninstall.ps1) (`Unregister-ClaudeFixProtocol`, line 534; `Get-RunningClaudeProcessMatch`, lines 625–660)
+- **Risk:**
+  - `spike-isolation.ps1` uses `$_.CommandLine -like ('*' + $RootPath + '*')` without `[WildcardPattern]::Escape($RootPath)`. Paths containing `[` or `]` (valid in Windows folder names) are treated as wildcard character classes, potentially missing active processes before `Remove-Item -Recurse -Force`.
+  - `Get-RunningClaudeProcessMatch` in `uninstall.ps1`:
+    1. Filters only `Claude.exe` and `claude-router.exe` (missing per-profile compiled launcher executables under `launchers\<Profile>.exe`).
+    2. Uses raw `.IndexOf($target)` substring matching (`C:\Profiles\Work` false-matches `C:\Profiles\Work2`).
+    3. Fails open if `Get-CimInstance` throws an exception (logs a warning, returns `@()`, and proceeds with deletion).
+  - Protocol ownership check `([string]$cmdVal) -like '*claude-router.exe*'` matches any `claude-router.exe` location rather than checking against `(Join-Path $InstallRoot 'claude-router.exe')`.
+- **Remediation:** Escape wildcards or match with path-boundary checks (`"` / `\` / end-of-string), include processes whose `ExecutablePath` starts with `$InstallRoot\`, fail closed (skip deletion unless `-Force` is passed) when process enumeration fails, and tighten `claude-router.exe` path matching.
+
+#### SEC-06 — Unhandled type/enum exceptions on malformed `registry-backup.json` values abort uninstall mid-run
+- **Status:** `[x]` Resolved (`ConvertTo-ValidatedRegistryKind` allowlist + guarded `ConvertTo-RegistryClrValue` / `Set-HkcuRegistryValue` with warnings and skip tracking, plus Pester tests)
+- **Locations:** [`uninstall.ps1`](uninstall.ps1) (`ConvertTo-RegistryClrValue` and `Set-HkcuRegistryValue`, lines 235–307)
+- **Risk:** With `$ErrorActionPreference = 'Stop'`, an unknown `kind` string (`[Enum]::Parse`), `kind = "None"`/`"Unknown"`, malformed Base64 for `Binary`, or integer overflow for `DWord` throws an uncaught exception partway through `Restore-BackedUpRegistry`, aborting uninstall before shortcuts, `PATH`, and `InstallRoot` are cleaned up.
+- **Remediation:** Validate `kind` against `@('String', 'ExpandString', 'DWord', 'QWord', 'MultiString', 'Binary')` and wrap per-value restore operations in `try/catch` with `Write-Warning`.
+
+#### SEC-07 — GitHub Actions workflow token permissions & module install flags
+- **Status:** `[x]` Resolved (Added root `permissions: contents: read`, SHA-pinned `actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683`, and removed `-SkipPublisherCheck` in `.github/workflows/ci.yml`)
+- **Locations:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (lines 6–35, 81–83)
+- **Risk:**
+  - Missing top-level `permissions:` block (`GITHUB_TOKEN` defaults to read/write unless restricted in repository/organization settings).
+  - `Install-Module -Name PSScriptAnalyzer ... -SkipPublisherCheck` bypasses Authenticode publisher checks (`PSScriptAnalyzer` is Microsoft-signed and does not require `-SkipPublisherCheck`, and both `PSScriptAnalyzer` and `Pester` v5 are preinstalled on `windows-latest`).
+  - `actions/checkout@v4` uses a mutable major version tag rather than a full commit SHA (especially important to enforce before adding `.github/workflows/release.yml` in Phase 4).
+- **Remediation:** Add `permissions: contents: read` at the workflow root, remove `-SkipPublisherCheck` from `PSScriptAnalyzer` installation, and pin third-party/GitHub Actions by full commit SHA (mandatory for `release.yml`).
+
+#### SEC-08 — Local Windows username disclosure if `%TEMP%\claude-fix-spike\report.md` is shared publicly
+- **Status:** `[x]` Resolved (`Format-RedactedReportLine` redacts `$env:USERPROFILE` / `Users\<username>` in saved `report.md` lines + privacy notice header, verified by Pester tests)
+- **Locations:** [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (lines 553, 587, 725)
+- **Risk:** `Invoke-Inspect` properly avoids logging full `Win32_Process.CommandLine` strings (preventing live `claude://oauth/callback?code=...` tokens from leaking into `report.md`), but writes expanded `%USERPROFILE%` paths (`C:\Users\<username>\...`) into a report users may paste into public GitHub issues.
+- **Remediation:** Redact `$env:USERPROFILE` (and `$env:USERNAME`) to `%USERPROFILE%` in `Add-ReportLine` / `Write-SpikeReport`, or add a prominent privacy notice at the top of `report.md`.
+
+---
+
+## Forward-Looking Security Watchpoints (Phases 1–4)
+
+Track these requirements during implementation of [PLAN.md](PLAN.md) Phases 1–4:
+
+- `[ ]` **SEC-W1 — `claude-router.exe` Electron flag injection (`Phase 3`):** Checking `arg.StartsWith("claude://", StringComparison.OrdinalIgnoreCase)` is necessary but not sufficient alone. Reject control characters (`\0`, `\r`, `\n`) and whitespace, validate via `System.Uri.TryCreate(..., UriKind.Absolute, out uri)` with `uri.Scheme == "claude"`, escape all arguments strictly per `CommandLineToArgvW`, and verify whether Claude Desktop accepts `--` before the URI (`Claude.exe --user-data-dir="..." -- "claude://..."`) so Chromium/Electron never interprets positional arguments as flags (`--gpu-launcher`, `--renderer-cmd-prefix`, `--inspect`).
+- `[ ]` **SEC-W2 — Custom profile/config directory ACLs (`Phase 1 & 2`):** Directories created outside `%USERPROFILE%` on Windows (for example, `C:\ClaudeProfiles\Work`) inherit `Authenticated Users:(OI)(CI)(M)` (Modify permissions for other local accounts on multi-user systems). Warn or restrict directory ACLs to the current user (`SYSTEM`, `Administrators`, current user SID) when creating profile or `CLAUDE_CONFIG_DIR` directories outside `%USERPROFILE%`.
+- `[ ]` **SEC-W3 — `.cmd` / `.ps1` shim injection & `PATH` hijacking (`Phase 4`):** Enforce a strict profile slug regex (`^[a-z0-9][a-z0-9-]{0,62}$`) before generating filenames, C# launcher sources, or shim scripts; never interpolate unescaped profile names into `.cmd` or `.cs` templates; and use `setlocal` plus a full absolute path to the resolved Claude Code CLI entrypoint in `claude-<slug>.cmd` to prevent current-directory binary hijacking.
