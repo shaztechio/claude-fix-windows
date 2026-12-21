@@ -340,6 +340,7 @@ function Test-ExclusiveLock {
 }
 
 function Start-ClaudeSpikeProcess {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
         [string]$ExecutablePath,
@@ -359,6 +360,16 @@ function Start-ClaudeSpikeProcess {
         $argsBuilder = '{0} "{1}"' -f $argsBuilder, $ExtraArgument.Replace('"', '\"')
     }
     $psi.Arguments = $argsBuilder
+
+    if (-not $PSCmdlet.ShouldProcess($ExecutablePath, ('Launch Claude Desktop ({0})' -f $psi.Arguments))) {
+        return [pscustomobject]@{
+            Success   = $false
+            Process   = $null
+            ProcessId = $null
+            Arguments = $psi.Arguments
+            Error     = 'Skipped by ShouldProcess'
+        }
+    }
 
     if (-not [string]::IsNullOrEmpty($LocalAppDataOverride)) {
         if (-not (Test-Path -LiteralPath $LocalAppDataOverride)) {
@@ -417,12 +428,22 @@ function Get-DirectorySnapshot {
 function Invoke-Inspect {
     param(
         [Parameter(Mandatory = $true)]
-        [object]$Discovery
+        [object]$Discovery,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RunMode,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RequestedTarget,
+
+        [switch]$UseIsolatedLocalAppData,
+
+        [switch]$RunSecondInstanceTest
     )
     Add-ReportLine '# claude-fix-windows Phase 0 Spike Report'
     Add-ReportLine ''
     Add-ReportLine ('- **Generated:** {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
-    Add-ReportLine ('- **Mode:** `{0}` | **Target:** `{1}` | **IsolateLocalAppData:** `{2}` | **TestSecondInstance:** `{3}`' -f $Mode, $Target, [bool]$IsolateLocalAppData, [bool]$TestSecondInstance)
+    Add-ReportLine ('- **Mode:** `{0}` | **Target:** `{1}` | **IsolateLocalAppData:** `{2}` | **TestSecondInstance:** `{3}`' -f $RunMode, $RequestedTarget, [bool]$UseIsolatedLocalAppData, [bool]$RunSecondInstanceTest)
     Add-ReportLine ''
 
     Add-ReportLine '## 1. System & Toolchain'
@@ -569,26 +590,39 @@ function Invoke-Inspect {
 function Invoke-LaunchTest {
     param(
         [Parameter(Mandatory = $true)]
-        [object]$Discovery
+        [object]$Discovery,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RequestedTarget,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RootPath,
+
+        [Parameter(Mandatory = $true)]
+        [int]$DelaySeconds,
+
+        [switch]$UseIsolatedLocalAppData,
+
+        [switch]$RunSecondInstanceTest
     )
     Add-ReportLine '## 6. LaunchTest Results'
-    $resolved = Resolve-SpikeTarget -RequestedTarget $Target -Discovery $Discovery
+    $resolved = Resolve-SpikeTarget -RequestedTarget $RequestedTarget -Discovery $Discovery
     if ($null -eq $resolved) {
-        Add-ReportLine ('- **FAILED:** Could not locate any Claude.exe target for `-Target {0}`.' -f $Target)
+        Add-ReportLine ('- **FAILED:** Could not locate any Claude.exe target for `-Target {0}`.' -f $RequestedTarget)
         return
     }
     Add-ReportLine ('- **Selected target:** `{0}` (`{1}`)' -f $resolved.Kind, $resolved.Path)
 
-    $profileA = Join-Path $SpikeRoot 'ProfileA'
-    $profileB = Join-Path $SpikeRoot 'ProfileB'
+    $profileA = Join-Path $RootPath 'ProfileA'
+    $profileB = Join-Path $RootPath 'ProfileB'
     New-Item -ItemType Directory -Path $profileA -Force | Out-Null
     New-Item -ItemType Directory -Path $profileB -Force | Out-Null
 
     $localA = ''
     $localB = ''
-    if ($IsolateLocalAppData) {
-        $localA = Join-Path $SpikeRoot 'LocalAppDataA'
-        $localB = Join-Path $SpikeRoot 'LocalAppDataB'
+    if ($UseIsolatedLocalAppData) {
+        $localA = Join-Path $RootPath 'LocalAppDataA'
+        $localB = Join-Path $RootPath 'LocalAppDataB'
         New-Item -ItemType Directory -Path $localA -Force | Out-Null
         New-Item -ItemType Directory -Path $localB -Force | Out-Null
     }
@@ -603,7 +637,7 @@ function Invoke-LaunchTest {
         return
     }
     Add-ReportLine ('  - Spawned PID `{0}` with args: `{1}`' -f $launchA.ProcessId, $launchA.Arguments)
-    Start-Sleep -Seconds $WaitSeconds
+    Start-Sleep -Seconds $DelaySeconds
 
     Add-ReportLine ('- Launching **ProfileB** (`{0}`)...' -f $profileB)
     $launchB = Start-ClaudeSpikeProcess -ExecutablePath $resolved.Path -UserDataDir $profileB -LocalAppDataOverride $localB
@@ -612,7 +646,7 @@ function Invoke-LaunchTest {
         return
     }
     Add-ReportLine ('  - Spawned PID `{0}` with args: `{1}`' -f $launchB.ProcessId, $launchB.Arguments)
-    Start-Sleep -Seconds $WaitSeconds
+    Start-Sleep -Seconds $DelaySeconds
 
     $allProcs = Get-ClaudeProcessInfo
     $mainProcs = @($allProcs | Where-Object { -not $_.PSObject.Properties['Error'] -and -not $_.IsChild })
@@ -668,7 +702,7 @@ function Invoke-LaunchTest {
         Add-ReportLine '- **Isolation Verdict:** FAIL/INCONCLUSIVE — expected at least 1 main process for each of ProfileA and ProfileB. Try re-running with `-IsolateLocalAppData` or a different `-Target`.'
     }
 
-    if ($TestSecondInstance) {
+    if ($RunSecondInstanceTest) {
         Add-ReportLine ''
         Add-ReportLine '### Second-Instance Forwarding Test (`claude://`)'
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -692,35 +726,39 @@ function Invoke-LaunchTest {
 }
 
 function Invoke-Cleanup {
-    Write-Host ("Checking for running Claude.exe processes referencing: {0}" -f $SpikeRoot)
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RootPath
+    )
+    Write-Host ("Checking for running Claude.exe processes referencing: {0}" -f $RootPath)
     $procs = Get-ClaudeProcessInfo
     $refs = @($procs | Where-Object {
             -not $_.PSObject.Properties['Error'] -and
-            $_.CommandLine -like ('*' + $SpikeRoot + '*')
+            $_.CommandLine -like ('*' + $RootPath + '*')
         })
     if ($refs.Count -gt 0) {
-        Write-Host ("Found {0} running Claude.exe process(es) using {1}." -f $refs.Count, $SpikeRoot) -ForegroundColor Yellow
+        Write-Host ("Found {0} running Claude.exe process(es) using {1}." -f $refs.Count, $RootPath) -ForegroundColor Yellow
         Write-Host 'Please close both spike Claude Desktop windows first, then re-run -Mode Cleanup.' -ForegroundColor Yellow
         return
     }
-    if (Test-Path -LiteralPath $SpikeRoot) {
-        Remove-Item -LiteralPath $SpikeRoot -Recurse -Force
-        Write-Host ("Removed spike directory: {0}" -f $SpikeRoot) -ForegroundColor Green
+    if (Test-Path -LiteralPath $RootPath) {
+        Remove-Item -LiteralPath $RootPath -Recurse -Force
+        Write-Host ("Removed spike directory: {0}" -f $RootPath) -ForegroundColor Green
     }
     else {
-        Write-Host ("Spike directory does not exist: {0}" -f $SpikeRoot)
+        Write-Host ("Spike directory does not exist: {0}" -f $RootPath)
     }
 }
 
 if ($Mode -eq 'Cleanup') {
-    Invoke-Cleanup
+    Invoke-Cleanup -RootPath $SpikeRoot
     exit 0
 }
 
 $discovery = Get-ClaudeDiscoveryInfo
-Invoke-Inspect -Discovery $discovery
+Invoke-Inspect -Discovery $discovery -RunMode $Mode -RequestedTarget $Target -UseIsolatedLocalAppData:$IsolateLocalAppData -RunSecondInstanceTest:$TestSecondInstance
 if ($Mode -eq 'LaunchTest') {
-    Invoke-LaunchTest -Discovery $discovery
+    Invoke-LaunchTest -Discovery $discovery -RequestedTarget $Target -RootPath $SpikeRoot -DelaySeconds $WaitSeconds -UseIsolatedLocalAppData:$IsolateLocalAppData -RunSecondInstanceTest:$TestSecondInstance
 }
 
 $reportPath = Join-Path $SpikeRoot 'report.md'
