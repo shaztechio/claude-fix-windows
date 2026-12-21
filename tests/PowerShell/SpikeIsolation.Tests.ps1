@@ -72,7 +72,7 @@ Describe 'ConvertTo-Win32CommandLineArgument (SEC-03)' {
 }
 
 Describe 'Format-RedactedReportLine (SEC-08)' {
-    It 'Redacts local USERPROFILE paths (case-insensitive, backslash and forward-slash) and standalone Users\<username>' {
+    It 'Redacts local USERPROFILE paths (case-insensitive, backslash and forward-slash) and standalone Users\username segments' {
         $line1 = '- **Command:** `"C:\Users\AliceSmith\.claude-fix\claude-router.exe" "%1"`'
         $red1 = Format-RedactedReportLine -Line $line1 -UserProfile 'C:\Users\alicesmith' -UserName 'AliceSmith'
         $red1 | Should -Be '- **Command:** `"%USERPROFILE%\.claude-fix\claude-router.exe" "%1"`'
