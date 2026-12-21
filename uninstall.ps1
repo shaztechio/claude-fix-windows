@@ -30,6 +30,10 @@
     Restore backed-up Classes\claude entries even if another application
     overwrote Classes\claude\shell\open\command after claude-fix was installed.
 
+.PARAMETER Force
+    Proceed with directory deletion even if running-process enumeration via CIM/WMI
+    fails (by default, deletion fails closed when running processes cannot be verified).
+
 .PARAMETER InstallRoot
     claude-fix installation directory. Defaults to %USERPROFILE%\.claude-fix.
 
@@ -66,6 +70,8 @@ param(
 
     [switch]$ForceRestore,
 
+    [switch]$Force,
+
     [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
 
     [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
@@ -88,6 +94,7 @@ $ErrorActionPreference = 'Stop'
 
 function Format-NormalizedPath {
     param(
+        [AllowNull()]
         [AllowEmptyString()]
         [string]$Path
     )
@@ -95,10 +102,169 @@ function Format-NormalizedPath {
         return ''
     }
     $trimmed = $Path.Trim()
-    if ($trimmed -match '^[A-Za-z]:\\$') {
-        return $trimmed
+    if ($trimmed -match '^[A-Za-z]:[\\/]$') {
+        return ($trimmed.Substring(0, 2) + '\')
     }
-    return $trimmed.TrimEnd('\', '/')
+    return $trimmed.Replace('/', '\').TrimEnd('\')
+}
+
+function Test-SafeDeletionPath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path,
+
+        [string[]]$AdditionalProtectedPaths = @()
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $false
+    }
+    $trimmed = $Path.Trim()
+    $isDriveRooted = ($trimmed -match '^[A-Za-z]:[\\/]')
+    $isUncRooted = ($trimmed -match '^\\\\[^\\/]+[\\/][^\\/]+')
+    if (-not $isDriveRooted -and -not $isUncRooted) {
+        return $false
+    }
+    if ($trimmed -match '(^|[\\/])\.\.([\\/]|$)') {
+        return $false
+    }
+
+    $full = $null
+    $pathRoot = $null
+    try {
+        $full = [System.IO.Path]::GetFullPath($trimmed)
+        $pathRoot = [System.IO.Path]::GetPathRoot($full)
+    }
+    catch {
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($full) -or [string]::IsNullOrWhiteSpace($pathRoot)) {
+        return $false
+    }
+
+    $normFull = Format-NormalizedPath -Path $full
+    $normRoot = Format-NormalizedPath -Path $pathRoot
+    if ([string]::Equals($normFull, $normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    $remainder = $normFull.Substring($normRoot.Length).Trim('\', '/')
+    $segments = @($remainder -split '[\\/]' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($segments.Count -lt 2) {
+        return $false
+    }
+
+    $protectedCandidates = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($envName in @(
+            'SystemDrive',
+            'WINDIR',
+            'SystemRoot',
+            'ProgramFiles',
+            'ProgramFiles(x86)',
+            'ProgramW6432',
+            'ProgramData',
+            'USERPROFILE',
+            'APPDATA',
+            'LOCALAPPDATA',
+            'TEMP',
+            'TMP'
+        )) {
+        $envVal = [System.Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+            $protectedCandidates.Add($envVal) | Out-Null
+        }
+    }
+    foreach ($special in @('Desktop', 'MyDocuments', 'Programs', 'StartMenu', 'Startup')) {
+        try {
+            $folderVal = [System.Environment]::GetFolderPath($special)
+            if (-not [string]::IsNullOrWhiteSpace($folderVal)) {
+                $protectedCandidates.Add($folderVal) | Out-Null
+            }
+        }
+        catch {
+            Write-Verbose ("Could not resolve special folder '{0}': {1}" -f $special, $_.Exception.Message)
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $protectedCandidates.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Packages')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Microsoft')) | Out-Null
+        $protectedCandidates.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Out-Null
+    }
+    foreach ($extra in @($AdditionalProtectedPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($extra)) {
+            $protectedCandidates.Add($extra) | Out-Null
+        }
+    }
+
+    $normFullPrefix = $normFull + '\'
+    foreach ($prot in $protectedCandidates) {
+        try {
+            $normProt = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($prot))
+            if ([string]::Equals($normFull, $normProt, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+            if ($normProt.StartsWith($normFullPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+        }
+        catch {
+            continue
+        }
+    }
+
+    return $true
+}
+
+function Remove-DirectorySafely {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$LiteralPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Reason
+    )
+    if (-not (Test-SafeDeletionPath -Path $LiteralPath)) {
+        Write-Warning ("Refusing to delete unsafe or protected directory path: '{0}'" -f $LiteralPath)
+        return $false
+    }
+    $fullPath = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($LiteralPath))
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($fullPath, $Reason)) {
+        return $false
+    }
+
+    $rootItem = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+    if (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        [System.IO.Directory]::Delete($fullPath, $false)
+        return $true
+    }
+
+    # Detach nested directory reparse points (NTFS junctions/symlinks) without traversing into them (PS 5.1 safety).
+    $pendingDirs = New-Object 'System.Collections.Generic.Stack[string]'
+    $pendingDirs.Push($fullPath)
+    while ($pendingDirs.Count -gt 0) {
+        $currentDir = $pendingDirs.Pop()
+        $childDirs = @(Get-ChildItem -LiteralPath $currentDir -Directory -Force -ErrorAction Stop)
+        foreach ($child in $childDirs) {
+            if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                [System.IO.Directory]::Delete($child.FullName, $false)
+            }
+            else {
+                $pendingDirs.Push($child.FullName)
+            }
+        }
+    }
+
+    Remove-Item -LiteralPath $fullPath -Recurse -Force
+    return $true
 }
 
 function Get-FilteredPathValue {
@@ -116,7 +282,8 @@ function Get-FilteredPathValue {
             Value   = ''
         }
     }
-    $targetNorm = Format-NormalizedPath -Path $EntryToRemove
+    $targetRawNorm = Format-NormalizedPath -Path $EntryToRemove
+    $targetExpNorm = Format-NormalizedPath -Path ([System.Environment]::ExpandEnvironmentVariables($EntryToRemove))
     $segments = $PathValue -split ';'
     $kept = New-Object 'System.Collections.Generic.List[string]'
     $changed = $false
@@ -124,8 +291,14 @@ function Get-FilteredPathValue {
         if ([string]::IsNullOrWhiteSpace($seg)) {
             continue
         }
-        $segNorm = Format-NormalizedPath -Path $seg
-        if ([string]::Equals($segNorm, $targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $segRawNorm = Format-NormalizedPath -Path $seg
+        $segExpNorm = Format-NormalizedPath -Path ([System.Environment]::ExpandEnvironmentVariables($seg))
+        $isMatch = (
+            [string]::Equals($segRawNorm, $targetRawNorm, [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($segRawNorm, $targetExpNorm, [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($segExpNorm, $targetExpNorm, [System.StringComparison]::OrdinalIgnoreCase)
+        )
+        if ($isMatch) {
             $changed = $true
         }
         else {
@@ -160,7 +333,12 @@ function Get-ConfiguredProfilePath {
                     if ($prof.PSObject.Properties[$propName]) {
                         $val = [string]$prof.$propName
                         if (-not [string]::IsNullOrWhiteSpace($val)) {
-                            $dirs.Add($val) | Out-Null
+                            if (Test-SafeDeletionPath -Path $val) {
+                                $dirs.Add($val) | Out-Null
+                            }
+                            else {
+                                Write-Warning ("Ignoring unsafe profile directory '{0}' ({1}) in '{2}'." -f $val, $propName, $ConfigPath)
+                            }
                         }
                     }
                 }
@@ -223,6 +401,39 @@ function Test-SafeRelativeRegistryPath {
     return $true
 }
 
+function Test-AllowedRegistryBackupKeyPath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$RelativePath
+    )
+    if (-not (Test-SafeRelativeRegistryPath -RelativePath $RelativePath)) {
+        return $false
+    }
+    $norm = $RelativePath.Replace('/', '\').TrimEnd('\')
+    return ($norm -match '^(Classes\\claude|Classes\\ClaudeFix\.Router|ClaudeFix)($|\\)')
+}
+
+function Test-AllowedRegistryBackupValueEntry {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$RelativePath,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Name = ''
+    )
+    if (Test-AllowedRegistryBackupKeyPath -RelativePath $RelativePath) {
+        return $true
+    }
+    if (-not (Test-SafeRelativeRegistryPath -RelativePath $RelativePath)) {
+        return $false
+    }
+    $norm = $RelativePath.Replace('/', '\').TrimEnd('\')
+    return ($norm -ieq 'RegisteredApplications' -and $Name -ieq 'ClaudeFix')
+}
+
 function Test-IsClaudeProtocolSubPath {
     param(
         [Parameter(Mandatory = $true)]
@@ -230,6 +441,26 @@ function Test-IsClaudeProtocolSubPath {
     )
     $normalized = $RelativePath.Replace('/', '\').TrimEnd('\')
     return ($normalized -match '^Classes\\claude($|\\)')
+}
+
+function ConvertTo-ValidatedRegistryKind {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$KindText
+    )
+    if ([string]::IsNullOrWhiteSpace($KindText)) {
+        return [Microsoft.Win32.RegistryValueKind]::String
+    }
+    switch ($KindText.Trim().ToLowerInvariant()) {
+        'string' { return [Microsoft.Win32.RegistryValueKind]::String }
+        'expandstring' { return [Microsoft.Win32.RegistryValueKind]::ExpandString }
+        'dword' { return [Microsoft.Win32.RegistryValueKind]::DWord }
+        'qword' { return [Microsoft.Win32.RegistryValueKind]::QWord }
+        'multistring' { return [Microsoft.Win32.RegistryValueKind]::MultiString }
+        'binary' { return [Microsoft.Win32.RegistryValueKind]::Binary }
+        default { return $null }
+    }
 }
 
 function ConvertTo-RegistryClrValue {
@@ -250,10 +481,26 @@ function ConvertTo-RegistryClrValue {
             return [string]$Value
         }
         ([Microsoft.Win32.RegistryValueKind]::DWord) {
-            return [int]$Value
+            if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) {
+                throw 'DWord value cannot be null or empty.'
+            }
+            $parsedInt64 = [System.Convert]::ToInt64($Value, [System.Globalization.CultureInfo]::InvariantCulture)
+            if ($parsedInt64 -lt [int]::MinValue -or $parsedInt64 -gt [uint32]::MaxValue) {
+                throw ("DWord value '{0}' is out of 32-bit range." -f $Value)
+            }
+            if ($parsedInt64 -gt [int]::MaxValue) {
+                return [System.BitConverter]::ToInt32([System.BitConverter]::GetBytes([uint32]$parsedInt64), 0)
+            }
+            return [int]$parsedInt64
         }
         ([Microsoft.Win32.RegistryValueKind]::QWord) {
-            return [long]$Value
+            if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) {
+                throw 'QWord value cannot be null or empty.'
+            }
+            if ($Value -is [ulong]) {
+                return [System.BitConverter]::ToInt64([System.BitConverter]::GetBytes([ulong]$Value), 0)
+            }
+            return [System.Convert]::ToInt64($Value, [System.Globalization.CultureInfo]::InvariantCulture)
         }
         ([Microsoft.Win32.RegistryValueKind]::MultiString) {
             if ($null -eq $Value) { return [string[]]@() }
@@ -264,11 +511,14 @@ function ConvertTo-RegistryClrValue {
             if ($Value -is [string]) {
                 return [System.Convert]::FromBase64String($Value)
             }
-            return [byte[]]@($Value | ForEach-Object { [byte]$_ })
+            $bytes = New-Object 'System.Collections.Generic.List[byte]'
+            foreach ($item in @($Value)) {
+                $bytes.Add([System.Convert]::ToByte($item, [System.Globalization.CultureInfo]::InvariantCulture)) | Out-Null
+            }
+            return $bytes.ToArray()
         }
         default {
-            if ($null -eq $Value) { return '' }
-            return [string]$Value
+            throw ("Unsupported registry value kind '{0}'." -f $Kind)
         }
     }
 }
@@ -282,28 +532,44 @@ function Set-HkcuRegistryValue {
         [AllowEmptyString()]
         [string]$Name = '',
 
+        [AllowNull()]
+        [AllowEmptyString()]
         [string]$Kind = 'String',
 
         [AllowNull()]
         [object]$Value = ''
     )
     $displayName = if ([string]::IsNullOrEmpty($Name)) { '(Default)' } else { $Name }
-    if (-not $PSCmdlet.ShouldProcess(("HKCU:\{0} [{1}]" -f $SubKeyPath, $displayName), ("Restore registry value ({0})" -f $Kind))) {
+    $valueKind = ConvertTo-ValidatedRegistryKind -KindText $Kind
+    if ($null -eq $valueKind) {
+        Write-Warning ("Skipping registry value 'HKCU:\{0} [{1}]': unsupported kind '{2}'." -f $SubKeyPath, $displayName, $Kind)
         return $false
     }
-    $valueKind = [Microsoft.Win32.RegistryValueKind]::String
-    if (-not [string]::IsNullOrWhiteSpace($Kind)) {
-        $valueKind = [Microsoft.Win32.RegistryValueKind]([System.Enum]::Parse([Microsoft.Win32.RegistryValueKind], $Kind, $true))
-    }
-    $clrValue = ConvertTo-RegistryClrValue -Kind $valueKind -Value $Value
-    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKeyPath)
+    $clrValue = $null
     try {
-        $key.SetValue($Name, $clrValue, $valueKind)
+        $clrValue = ConvertTo-RegistryClrValue -Kind $valueKind -Value $Value
     }
-    finally {
-        $key.Dispose()
+    catch {
+        Write-Warning ("Skipping registry value 'HKCU:\{0} [{1}]' ({2}): {3}" -f $SubKeyPath, $displayName, $valueKind, $_.Exception.Message)
+        return $false
     }
-    return $true
+    if (-not $PSCmdlet.ShouldProcess(("HKCU:\{0} [{1}]" -f $SubKeyPath, $displayName), ("Restore registry value ({0})" -f $valueKind))) {
+        return $false
+    }
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKeyPath)
+        try {
+            $key.SetValue($Name, $clrValue, $valueKind)
+        }
+        finally {
+            $key.Dispose()
+        }
+        return $true
+    }
+    catch {
+        Write-Warning ("Failed to write registry value 'HKCU:\{0} [{1}]' ({2}): {3}" -f $SubKeyPath, $displayName, $valueKind, $_.Exception.Message)
+        return $false
+    }
 }
 
 function Remove-HkcuSubKeyTree {
@@ -393,9 +659,9 @@ function Restore-BackedUpRegistry {
         Sort-Object -Property { ([string]$_.relativePath).Length } -Descending)
 
     foreach ($entry in $existingKeys) {
-        $rel = [string]$entry.relativePath
-        if (-not (Test-SafeRelativeRegistryPath -RelativePath $rel)) {
-            Write-Warning ("Skipping unsafe registry backup key path: '{0}'" -f $rel)
+        $rel = if ($entry.PSObject.Properties['relativePath']) { [string]$entry.relativePath } else { '' }
+        if (-not (Test-AllowedRegistryBackupKeyPath -RelativePath $rel)) {
+            Write-Warning ("Skipping disallowed or unsafe registry backup key path: '{0}'" -f $rel)
             $skippedCount++
             continue
         }
@@ -411,6 +677,7 @@ function Restore-BackedUpRegistry {
         }
         $backedUpNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($bv in $backedUpValues) {
+            if ($null -eq $bv) { continue }
             $vName = if ($bv.PSObject.Properties['name'] -and $null -ne $bv.name) { [string]$bv.name } else { '' }
             $backedUpNames.Add($vName) | Out-Null
         }
@@ -429,19 +696,22 @@ function Restore-BackedUpRegistry {
                 $key.Dispose()
             }
             foreach ($bv in $backedUpValues) {
+                if ($null -eq $bv) { continue }
                 $vName = if ($bv.PSObject.Properties['name'] -and $null -ne $bv.name) { [string]$bv.name } else { '' }
                 $vKind = if ($bv.PSObject.Properties['kind'] -and $null -ne $bv.kind) { [string]$bv.kind } else { 'String' }
                 $vVal = if ($bv.PSObject.Properties['value']) { $bv.value } else { '' }
-                $null = Set-HkcuRegistryValue -SubKeyPath $fullSubKey -Name $vName -Kind $vKind -Value $vVal -Confirm:$false
+                if (-not (Set-HkcuRegistryValue -SubKeyPath $fullSubKey -Name $vName -Kind $vKind -Value $vVal -Confirm:$false)) {
+                    $skippedCount++
+                }
             }
             $restoredCount++
         }
     }
 
     foreach ($entry in $missingKeys) {
-        $rel = [string]$entry.relativePath
-        if (-not (Test-SafeRelativeRegistryPath -RelativePath $rel)) {
-            Write-Warning ("Skipping unsafe registry backup key path: '{0}'" -f $rel)
+        $rel = if ($entry.PSObject.Properties['relativePath']) { [string]$entry.relativePath } else { '' }
+        if (-not (Test-AllowedRegistryBackupKeyPath -RelativePath $rel)) {
+            Write-Warning ("Skipping disallowed or unsafe registry backup key path: '{0}'" -f $rel)
             $skippedCount++
             continue
         }
@@ -463,9 +733,10 @@ function Restore-BackedUpRegistry {
 
     foreach ($entry in $backupValues) {
         if ($null -eq $entry) { continue }
-        $rel = [string]$entry.relativePath
-        if (-not (Test-SafeRelativeRegistryPath -RelativePath $rel)) {
-            Write-Warning ("Skipping unsafe registry backup value path: '{0}'" -f $rel)
+        $rel = if ($entry.PSObject.Properties['relativePath']) { [string]$entry.relativePath } else { '' }
+        $vName = if ($entry.PSObject.Properties['name'] -and $null -ne $entry.name) { [string]$entry.name } else { '' }
+        if (-not (Test-AllowedRegistryBackupValueEntry -RelativePath $rel -Name $vName)) {
+            Write-Warning ("Skipping disallowed or unsafe registry backup value entry: '{0}' [{1}]" -f $rel, $vName)
             $skippedCount++
             continue
         }
@@ -475,13 +746,15 @@ function Restore-BackedUpRegistry {
             continue
         }
         $fullSubKey = '{0}\{1}' -f $SoftwareSubKey, $normRel
-        $vName = if ($entry.PSObject.Properties['name'] -and $null -ne $entry.name) { [string]$entry.name } else { '' }
         $existed = ($entry.PSObject.Properties['existed'] -and [bool]$entry.existed)
         if ($existed) {
             $vKind = if ($entry.PSObject.Properties['kind'] -and $null -ne $entry.kind) { [string]$entry.kind } else { 'String' }
             $vVal = if ($entry.PSObject.Properties['value']) { $entry.value } else { '' }
             if (Set-HkcuRegistryValue -SubKeyPath $fullSubKey -Name $vName -Kind $vKind -Value $vVal) {
                 $restoredCount++
+            }
+            elseif (-not $WhatIfPreference) {
+                $skippedCount++
             }
         }
         else {
@@ -497,6 +770,59 @@ function Restore-BackedUpRegistry {
     }
 }
 
+function Get-CommandExecutablePath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$CommandLine
+    )
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) {
+        return ''
+    }
+    $trimmed = $CommandLine.Trim()
+    $rawExe = ''
+    if ($trimmed.StartsWith('"')) {
+        $endQuote = $trimmed.IndexOf('"', 1)
+        if ($endQuote -gt 1) {
+            $rawExe = $trimmed.Substring(1, $endQuote - 1)
+        }
+        else {
+            $rawExe = $trimmed.Trim('"')
+        }
+    }
+    else {
+        $parts = $trimmed -split '\s+', 2
+        $rawExe = $parts[0]
+    }
+    if ([string]::IsNullOrWhiteSpace($rawExe)) {
+        return ''
+    }
+    return (Format-NormalizedPath -Path ([System.Environment]::ExpandEnvironmentVariables($rawExe)))
+}
+
+function Test-IsClaudeFixRouterCommand {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$CommandLine,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$InstallRoot = ''
+    )
+    $exePath = Get-CommandExecutablePath -CommandLine $CommandLine
+    if ([string]::IsNullOrWhiteSpace($exePath)) {
+        return $false
+    }
+    if (-not [string]::IsNullOrWhiteSpace($InstallRoot)) {
+        $expectedRouter = Format-NormalizedPath -Path ([System.Environment]::ExpandEnvironmentVariables((Join-Path $InstallRoot 'claude-router.exe')))
+        if ([string]::Equals($exePath, $expectedRouter, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return ($exePath -match '(?i)(^|[\\/])\.claude-fix[\\/]claude-router\.exe$')
+}
+
 function Unregister-ClaudeFixProtocol {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -505,6 +831,8 @@ function Unregister-ClaudeFixProtocol {
 
         [AllowNull()]
         [object]$Backup = $null,
+
+        [string]$InstallRoot = '',
 
         [switch]$LaunchDefaultApps,
 
@@ -531,7 +859,7 @@ function Unregister-ClaudeFixProtocol {
             $cmdVal = $cmdKey.GetValue('')
             if ($null -ne $cmdVal) {
                 $claudeCmdExists = $true
-                if (([string]$cmdVal) -like '*claude-router.exe*') {
+                if (Test-IsClaudeFixRouterCommand -CommandLine ([string]$cmdVal) -InstallRoot $InstallRoot) {
                     $claudeOwnedByRouter = $true
                 }
             }
@@ -545,7 +873,7 @@ function Unregister-ClaudeFixProtocol {
     if ($null -ne $Backup) {
         if ($Backup.PSObject.Properties['values'] -and $null -ne $Backup.values) {
             foreach ($bv in @($Backup.values)) {
-                if ($null -ne $bv -and ([string]$bv.relativePath).Replace('/', '\') -ieq 'RegisteredApplications' -and [string]$bv.name -ieq 'ClaudeFix') {
+                if ($null -ne $bv -and $bv.PSObject.Properties['relativePath'] -and $bv.PSObject.Properties['name'] -and ([string]$bv.relativePath).Replace('/', '\') -ieq 'RegisteredApplications' -and [string]$bv.name -ieq 'ClaudeFix') {
                     $regAppsBackedUp = $true
                     break
                 }
@@ -622,41 +950,111 @@ function Unregister-ClaudeFixProtocol {
     }
 }
 
+function Test-PathBoundaryMatch {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Text,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$TargetPath
+    )
+    if ([string]::IsNullOrWhiteSpace($Text) -or [string]::IsNullOrWhiteSpace($TargetPath)) {
+        return $false
+    }
+    $normTarget = Format-NormalizedPath -Path $TargetPath
+    if ([string]::IsNullOrWhiteSpace($normTarget)) {
+        return $false
+    }
+    $escaped = [regex]::Escape($normTarget)
+    $pattern = '(?i)(?:^|[\s"''=])' + $escaped + '(?:$|[\s"''\\/])'
+    return ($Text -match $pattern)
+}
+
 function Get-RunningClaudeProcessMatch {
     param(
         [Parameter(Mandatory = $true)]
-        [string[]]$TargetPaths
+        [string[]]$TargetPaths,
+
+        [string]$InstallRoot = '',
+
+        [AllowNull()]
+        [object[]]$ProcessList = $null
     )
     $normalizedTargets = @($TargetPaths | ForEach-Object { Format-NormalizedPath -Path $_ } | Where-Object { $_ })
+    $installNorm = Format-NormalizedPath -Path $InstallRoot
+    $installPrefix = if ([string]::IsNullOrWhiteSpace($installNorm)) { '' } else { $installNorm + '\' }
     $found = New-Object 'System.Collections.Generic.List[object]'
     if ($normalizedTargets.Count -eq 0) {
-        return $found.ToArray()
+        return [pscustomobject]@{
+            QuerySucceeded = $true
+            ErrorMessage   = $null
+            Matches        = $found.ToArray()
+        }
     }
     try {
-        $procs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object {
-                $_.Name -eq 'Claude.exe' -or $_.Name -eq 'claude-router.exe'
-            })
-        foreach ($p in $procs) {
-            $exe = [string]$p.ExecutablePath
-            $cmd = [string]$p.CommandLine
+        $allProcs = if ($null -ne $ProcessList) {
+            @($ProcessList)
+        }
+        else {
+            @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+        }
+        foreach ($p in $allProcs) {
+            if ($null -eq $p) { continue }
+            if ($p.PSObject.Properties['ProcessId'] -and [int]$p.ProcessId -eq $PID) {
+                continue
+            }
+            $pName = if ($p.PSObject.Properties['Name']) { [string]$p.Name } else { '' }
+            $exe = if ($p.PSObject.Properties['ExecutablePath']) { [string]$p.ExecutablePath } else { '' }
+            $cmd = if ($p.PSObject.Properties['CommandLine']) { [string]$p.CommandLine } else { '' }
+            $exeNorm = Format-NormalizedPath -Path $exe
+
+            $isOwnedLauncherExe = (
+                -not [string]::IsNullOrWhiteSpace($installNorm) -and
+                -not [string]::IsNullOrWhiteSpace($exeNorm) -and (
+                    [string]::Equals($exeNorm, $installNorm, [System.StringComparison]::OrdinalIgnoreCase) -or
+                    $exeNorm.StartsWith($installPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                )
+            )
+            $isClaudeOrRouter = ($pName -ieq 'Claude.exe' -or $pName -ieq 'claude-router.exe')
+            if (-not $isClaudeOrRouter -and -not $isOwnedLauncherExe) {
+                continue
+            }
+
             foreach ($target in $normalizedTargets) {
-                $hitExe = (-not [string]::IsNullOrEmpty($exe) -and $exe.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
-                $hitCmd = (-not [string]::IsNullOrEmpty($cmd) -and $cmd.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+                $targetPrefix = $target + '\'
+                $hitExe = (
+                    -not [string]::IsNullOrWhiteSpace($exeNorm) -and (
+                        [string]::Equals($exeNorm, $target, [System.StringComparison]::OrdinalIgnoreCase) -or
+                        $exeNorm.StartsWith($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                    )
+                )
+                $hitCmd = (Test-PathBoundaryMatch -Text $cmd -TargetPath $target)
                 if ($hitExe -or $hitCmd) {
                     $found.Add([pscustomobject]@{
                         ProcessId = $p.ProcessId
-                        Name      = $p.Name
+                        Name      = $pName
                         MatchedOn = $target
                     }) | Out-Null
                     break
                 }
             }
         }
+        return [pscustomobject]@{
+            QuerySucceeded = $true
+            ErrorMessage   = $null
+            Matches        = $found.ToArray()
+        }
     }
     catch {
         Write-Warning ("Could not inspect running processes via CIM: {0}" -f $_.Exception.Message)
+        return [pscustomobject]@{
+            QuerySucceeded = $false
+            ErrorMessage   = $_.Exception.Message
+            Matches        = $found.ToArray()
+        }
     }
-    return $found.ToArray()
 }
 
 function Remove-ClaudeFixShortcut {
@@ -755,21 +1153,81 @@ function Remove-ClaudeFixShortcut {
     return $removed.ToArray()
 }
 
+function Send-EnvironmentSettingChange {
+    try {
+        if (-not ('ClaudeFix.NativeEnvironment' -as [type])) {
+            Add-Type -Namespace 'ClaudeFix' -Name 'NativeEnvironment' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd,
+    uint Msg,
+    System.UIntPtr wParam,
+    string lParam,
+    uint fuFlags,
+    uint uTimeout,
+    out System.UIntPtr lpdwResult);
+'@ -ErrorAction Stop
+        }
+        $result = [System.UIntPtr]::Zero
+        $null = [ClaudeFix.NativeEnvironment]::SendMessageTimeout(
+            [System.IntPtr]0xffff,
+            0x001A,
+            [System.UIntPtr]::Zero,
+            'Environment',
+            0x0002,
+            1000,
+            [ref]$result
+        )
+    }
+    catch {
+        Write-Verbose ("WM_SETTINGCHANGE broadcast skipped: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Remove-ClaudeFixUserPath {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
-        [string]$BinDir
+        [string]$BinDir,
+
+        [string]$EnvironmentSubKeyPath = 'Environment'
     )
-    $current = [System.Environment]::GetEnvironmentVariable('Path', 'User')
-    $filtered = Get-FilteredPathValue -PathValue $current -EntryToRemove $BinDir
-    if (-not $filtered.Changed) {
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($EnvironmentSubKeyPath, $true)
+    if ($null -eq $envKey) {
         return $false
     }
-    if (-not $PSCmdlet.ShouldProcess(("User PATH (remove '{0}')" -f $BinDir), 'Update environment variable')) {
-        return $false
+    try {
+        $actualName = $null
+        foreach ($vn in @($envKey.GetValueNames())) {
+            if ($vn -ieq 'Path') {
+                $actualName = $vn
+                break
+            }
+        }
+        if ($null -eq $actualName) {
+            return $false
+        }
+        $rawCurrent = [string]$envKey.GetValue($actualName, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $existingKind = $envKey.GetValueKind($actualName)
+        $filtered = Get-FilteredPathValue -PathValue $rawCurrent -EntryToRemove $BinDir
+        if (-not $filtered.Changed) {
+            return $false
+        }
+        if (-not $PSCmdlet.ShouldProcess(("User PATH (remove '{0}')" -f $BinDir), 'Update environment variable')) {
+            return $false
+        }
+        $writeKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($existingKind -eq [Microsoft.Win32.RegistryValueKind]::String -or $existingKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            $writeKind = $existingKind
+        }
+        $envKey.SetValue($actualName, $filtered.Value, $writeKind)
     }
-    [System.Environment]::SetEnvironmentVariable('Path', $filtered.Value, 'User')
+    finally {
+        $envKey.Dispose()
+    }
+    if ($EnvironmentSubKeyPath -ieq 'Environment') {
+        Send-EnvironmentSettingChange
+    }
     return $true
 }
 
@@ -783,6 +1241,8 @@ function Invoke-ClaudeFixUninstall {
         [switch]$OpenDefaultApps,
 
         [switch]$ForceRestore,
+
+        [switch]$Force,
 
         [Parameter(Mandatory = $true)]
         [string]$InstallRoot,
@@ -817,6 +1277,7 @@ function Invoke-ClaudeFixUninstall {
         $regResult = Unregister-ClaudeFixProtocol `
             -SoftwareRoot $RegistrySoftwareRoot `
             -Backup $registryBackup `
+            -InstallRoot $InstallRoot `
             -LaunchDefaultApps:$OpenDefaultApps `
             -Force:$ForceRestore
         foreach ($act in @($regResult.Actions)) {
@@ -857,12 +1318,14 @@ function Invoke-ClaudeFixUninstall {
 
     # 4. InstallRoot
     if (Test-Path -LiteralPath $InstallRoot) {
-        $installProcs = @(Get-RunningClaudeProcessMatch -TargetPaths @($InstallRoot))
-        if ($installProcs.Count -gt 0) {
-            Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still reference it. Close them and re-run uninstall.ps1." -f $InstallRoot, $installProcs.Count)
+        $installProcCheck = Get-RunningClaudeProcessMatch -TargetPaths @($InstallRoot) -InstallRoot $InstallRoot
+        if (-not $installProcCheck.QuerySucceeded -and -not $Force) {
+            Write-Warning ("Skipping removal of '{0}' — could not verify running processes ({1}). Re-run with -Force to override." -f $InstallRoot, $installProcCheck.ErrorMessage)
         }
-        elseif ($PSCmdlet.ShouldProcess($InstallRoot, 'Remove claude-fix installation directory')) {
-            Remove-Item -LiteralPath $InstallRoot -Recurse -Force
+        elseif (@($installProcCheck.Matches).Count -gt 0) {
+            Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still reference it. Close them and re-run uninstall.ps1." -f $InstallRoot, @($installProcCheck.Matches).Count)
+        }
+        elseif (Remove-DirectorySafely -LiteralPath $InstallRoot -Reason 'Remove claude-fix installation directory') {
             Write-Host ("[install] Removed '{0}'." -f $InstallRoot)
         }
     }
@@ -887,13 +1350,16 @@ function Invoke-ClaudeFixUninstall {
             if (-not (Test-Path -LiteralPath $dataDir)) {
                 continue
             }
-            $dataProcs = @(Get-RunningClaudeProcessMatch -TargetPaths @($dataDir))
-            if ($dataProcs.Count -gt 0) {
-                Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still use this profile directory." -f $dataDir, $dataProcs.Count)
+            $dataProcCheck = Get-RunningClaudeProcessMatch -TargetPaths @($dataDir) -InstallRoot $InstallRoot
+            if (-not $dataProcCheck.QuerySucceeded -and -not $Force) {
+                Write-Warning ("Skipping removal of '{0}' — could not verify running processes ({1}). Re-run with -Force to override." -f $dataDir, $dataProcCheck.ErrorMessage)
                 continue
             }
-            if ($PSCmdlet.ShouldProcess($dataDir, 'Delete profile data directory (-PurgeData)')) {
-                Remove-Item -LiteralPath $dataDir -Recurse -Force
+            if (@($dataProcCheck.Matches).Count -gt 0) {
+                Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still use this profile directory." -f $dataDir, @($dataProcCheck.Matches).Count)
+                continue
+            }
+            if (Remove-DirectorySafely -LiteralPath $dataDir -Reason 'Delete profile data directory (-PurgeData)') {
                 Write-Host ("[data] Removed '{0}'." -f $dataDir)
             }
         }
@@ -902,12 +1368,14 @@ function Invoke-ClaudeFixUninstall {
     # 6. Optional spike directory cleanup
     if ($RemoveSpike) {
         if (Test-Path -LiteralPath $SpikeRoot) {
-            $spikeProcs = @(Get-RunningClaudeProcessMatch -TargetPaths @($SpikeRoot))
-            if ($spikeProcs.Count -gt 0) {
-                Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still use it." -f $SpikeRoot, $spikeProcs.Count)
+            $spikeProcCheck = Get-RunningClaudeProcessMatch -TargetPaths @($SpikeRoot) -InstallRoot $InstallRoot
+            if (-not $spikeProcCheck.QuerySucceeded -and -not $Force) {
+                Write-Warning ("Skipping removal of '{0}' — could not verify running processes ({1}). Re-run with -Force to override." -f $SpikeRoot, $spikeProcCheck.ErrorMessage)
             }
-            elseif ($PSCmdlet.ShouldProcess($SpikeRoot, 'Remove Phase 0 spike directory (-RemoveSpike)')) {
-                Remove-Item -LiteralPath $SpikeRoot -Recurse -Force
+            elseif (@($spikeProcCheck.Matches).Count -gt 0) {
+                Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still use it." -f $SpikeRoot, @($spikeProcCheck.Matches).Count)
+            }
+            elseif (Remove-DirectorySafely -LiteralPath $SpikeRoot -Reason 'Remove Phase 0 spike directory (-RemoveSpike)') {
                 Write-Host ("[spike] Removed '{0}'." -f $SpikeRoot)
             }
         }
@@ -925,6 +1393,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         -RemoveSpike:$RemoveSpike `
         -OpenDefaultApps:$OpenDefaultApps `
         -ForceRestore:$ForceRestore `
+        -Force:$Force `
         -InstallRoot $InstallRoot `
         -ProfilesRoot $ProfilesRoot `
         -SpikeRoot $SpikeRoot `

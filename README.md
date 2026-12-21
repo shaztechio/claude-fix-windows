@@ -171,6 +171,7 @@ Run the standalone zero-dependency [uninstall.ps1](uninstall.ps1) script from Wi
 | `-RemoveSpike` | Remove `%TEMP%\claude-fix-spike` if present |
 | `-OpenDefaultApps` | Open `ms-settings:defaultapps` when Windows `UserChoice` / `UserChoiceLatest` still points to `ClaudeFix.Router` |
 | `-ForceRestore` | Restore backed-up `Classes\claude` entries even if another application overwrote `Classes\claude\shell\open\command` after install |
+| `-Force` | Proceed with directory deletion even if running-process enumeration via CIM/WMI fails (by default, deletion fails closed) |
 | `-SkipRegistry` | Skip registry unregister and restore steps |
 | `-SkipShortcuts` | Skip removing Start Menu / Desktop shortcuts |
 | `-SkipUserPath` | Skip removing `%USERPROFILE%\.claude-fix\bin` from User `PATH` |
