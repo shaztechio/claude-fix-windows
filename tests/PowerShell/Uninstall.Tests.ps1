@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+# SPDX-License-Identifier: MIT
+
 BeforeAll {
     $script:UninstallScript = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\uninstall.ps1')).Path
     . $script:UninstallScript

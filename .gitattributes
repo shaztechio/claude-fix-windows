@@ -5,6 +5,7 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.cs text eol=lf
+LICENSE text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf

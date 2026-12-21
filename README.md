@@ -219,3 +219,9 @@ See [PLAN.md](PLAN.md) for detailed architecture, CLI commands, and phase breakd
 ## Credits
 
 Inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix) for the original macOS multi-profile architecture and `claude://` OAuth router concept.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Shazron Abdullah (shaztechio).

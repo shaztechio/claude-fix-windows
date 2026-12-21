@@ -1,4 +1,7 @@
-﻿<#
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+# SPDX-License-Identifier: MIT
+
+<#
 .SYNOPSIS
     Zero-dependency uninstaller for claude-fix-windows.
 

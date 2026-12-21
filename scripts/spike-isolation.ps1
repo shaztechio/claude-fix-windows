@@ -1,4 +1,7 @@
-﻿<#
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+# SPDX-License-Identifier: MIT
+
+<#
 .SYNOPSIS
     Phase 0 diagnostic spike for claude-fix-windows multi-profile isolation on Windows 10/11.
 
