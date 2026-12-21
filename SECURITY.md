@@ -10,6 +10,7 @@ If you discover a security vulnerability in `claude-fix-windows`, please report 
 
 - **Review Date:** 2026-12-21
 - **Reviewed Baseline:** `main` @ `13f452b`
+- **Hardening Resolution:** PR [#5](https://github.com/shaztechio/claude-fix-windows/pull/5) (`0833c8f`)
 - **Files Reviewed:**
   - [`uninstall.ps1`](uninstall.ps1)
   - [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1)
