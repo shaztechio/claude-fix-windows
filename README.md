@@ -23,7 +23,7 @@ The planned design uses only native Windows components (**PowerShell** + lightwe
 | **Claude Code pairing** | Shell wrappers setting `CLAUDE_CONFIG_DIR` | `.cmd` / `.ps1` shims in `%USERPROFILE%\.claude-fix\bin` setting `CLAUDE_CONFIG_DIR` and invoking the Claude Code CLI directly (avoiding WindowsApps alias shadowing) |
 | **OAuth / `claude://` router** | Helper `.app` registered via Launch Services | Compiled `claude-router.exe` registered via a custom ProgID (`Capabilities\URLAssociations` + `RegisteredApplications`) for Windows Default Apps, plus `HKCU\Software\Classes\claude\shell\open\command` fallback (no admin required) |
 | **Profile picker dialog** | `osascript` dialog | Native WinForms picker compiled into `claude-router.exe` via inbox `.NET Framework 4.x` `csc.exe` |
-| **Clean uninstall** | Built-in launcher/handler removal | Unregistering ProgID/HKCU keys, removing shims/shortcuts, and restoring default `claude://` handling without touching official Claude binaries |
+| **Clean uninstall** | Built-in launcher/handler removal | Standalone `uninstall.ps1` (supports `-WhatIf`, `-PurgeData`, `-RemoveSpike`, `-OpenDefaultApps`, `-ForceRestore`) restoring overwritten registry settings from `registry-backup.json`, removing shims/shortcuts/PATH entry, and leaving official Claude binaries untouched |
 
 ---
 
@@ -115,6 +115,7 @@ Claude Desktop's MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps
 ├── launchers\               # Per-profile C# WinExe launchers + custom .ico files
 ├── bin\                     # Paired Claude Code .cmd / .ps1 shims (CLAUDE_CONFIG_DIR)
 ├── config.json              # Profile definitions and optional executable overrides
+├── registry-backup.json     # Snapshot of pre-existing registry keys/values for clean restore on uninstall
 └── state.json               # Last-used profile state
 
 %APPDATA%\Claude-Profiles\
@@ -127,6 +128,7 @@ Claude Desktop's MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps
 
 See [PLAN.md](PLAN.md) for detailed architecture, CLI commands, and phase breakdown.
 
+- [x] Add standalone zero-dependency uninstaller (`uninstall.ps1`) with registry backup/restore and Pester tests
 - [ ] Verify `--user-data-dir` + `LOCALAPPDATA` isolation and Cowork compatibility on current Windows MSIX and standalone Claude Desktop builds
 - [ ] Build `csc.exe`-compiled C# WinExe profile launcher & `claude-router.exe` with WinForms picker and safe Win32 argument escaping
 - [ ] Implement per-user ProgID / Default Apps registration and clean uninstall/restore

@@ -23,6 +23,7 @@ Guidance for coding agents working on `claude-fix-windows`.
 4. **Durable `claude://` registration:** Register a named ProgID (`ClaudeFix.Router`) with `Capabilities\URLAssociations\claude` and `HKCU\Software\RegisteredApplications` for Windows Default Apps compatibility under `UserChoice`/`UCPD.sys`, alongside `HKCU\Software\Classes\claude` as fallback.
 5. **Fast running-profile detection:** Avoid slow WMI scans across Electron child processes (`--type=renderer`, `--type=gpu-process`, etc.); prefer lockfile probes, named mutexes, or main-process filtering.
 6. **Avoid WindowsApps alias shadowing:** Generated Claude Code shims (`claude-<slug>.cmd`/`.ps1`) must resolve and invoke the actual Claude Code CLI rather than bare `claude`, which `%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe` can shadow.
+7. **Registry backup & restore:** Any pre-existing registry key or value overwritten by `claude-fix` (such as `HKCU\Software\Classes\claude`) must be snapshotted once into `%USERPROFILE%\.claude-fix\registry-backup.json` prior to modification and restored verbatim on `oauth-router off`, `clean`, or `uninstall.ps1`.
 
 ## Git & Pull Request Workflow
 
