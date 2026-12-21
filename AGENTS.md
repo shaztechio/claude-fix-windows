@@ -32,5 +32,6 @@ Guidance for coding agents working on `claude-fix-windows`.
 
 ## Development & Verification
 
+- Include the MIT license header at the top of every new source/workflow file (`.ps1`/`.psm1`/`.psd1`, `.cs`, `.cmd`/`.bat`, `.github/workflows/*.yml`) using `Copyright (c) 2026 Shazron Abdullah (shaztechio)` and `SPDX-License-Identifier: MIT`. Keep PowerShell headers above `<# .SYNOPSIS ... #>` separated by one blank line (so `Get-Help` remains clean) while preserving UTF-8 BOM and CRLF line endings.
 - Keep line endings consistent via `.gitattributes` (CRLF where needed for `.cmd`/`.ps1`, LF for `.md`/`.yml`).
 - When editing from macOS/Linux, validate C# compilation (`csc.exe`), `PSScriptAnalyzer`, Pester tests, and the C# unit test runner via GitHub Actions `windows-latest` CI (or on a Windows 10/11 machine).
