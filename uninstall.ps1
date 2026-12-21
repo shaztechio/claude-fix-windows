@@ -806,7 +806,7 @@ function Invoke-ClaudeFixUninstall {
     # Read config.json and registry-backup.json BEFORE removing InstallRoot.
     $configPath = Join-Path $InstallRoot 'config.json'
     $backupPath = Join-Path $InstallRoot 'registry-backup.json'
-    $customProfileDirs = Get-ConfiguredProfilePath -ConfigPath $configPath
+    $customProfileDirs = @(Get-ConfiguredProfilePath -ConfigPath $configPath)
     $registryBackup = Get-RegistryBackup -BackupPath $backupPath
 
     # 1. Registry unregister & restore
@@ -816,7 +816,7 @@ function Invoke-ClaudeFixUninstall {
             -Backup $registryBackup `
             -LaunchDefaultApps:$OpenDefaultApps `
             -Force:$ForceRestore
-        foreach ($act in $regResult.Actions) {
+        foreach ($act in @($regResult.Actions)) {
             Write-Host ('[registry] ' + $act)
         }
     }
@@ -826,7 +826,7 @@ function Invoke-ClaudeFixUninstall {
 
     # 2. Shortcuts
     if (-not $SkipShortcuts) {
-        $removedShortcuts = Remove-ClaudeFixShortcut -RootPath $InstallRoot -SearchDirs $ShortcutSearchDirs
+        $removedShortcuts = @(Remove-ClaudeFixShortcut -RootPath $InstallRoot -SearchDirs $ShortcutSearchDirs)
         if ($removedShortcuts.Count -gt 0) {
             Write-Host ("[shortcuts] Removed {0} shortcut/folder item(s)." -f $removedShortcuts.Count)
         }
@@ -854,7 +854,7 @@ function Invoke-ClaudeFixUninstall {
 
     # 4. InstallRoot
     if (Test-Path -LiteralPath $InstallRoot) {
-        $installProcs = Get-RunningClaudeProcessMatch -TargetPaths @($InstallRoot)
+        $installProcs = @(Get-RunningClaudeProcessMatch -TargetPaths @($InstallRoot))
         if ($installProcs.Count -gt 0) {
             Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still reference it. Close them and re-run uninstall.ps1." -f $InstallRoot, $installProcs.Count)
         }
@@ -884,7 +884,7 @@ function Invoke-ClaudeFixUninstall {
             if (-not (Test-Path -LiteralPath $dataDir)) {
                 continue
             }
-            $dataProcs = Get-RunningClaudeProcessMatch -TargetPaths @($dataDir)
+            $dataProcs = @(Get-RunningClaudeProcessMatch -TargetPaths @($dataDir))
             if ($dataProcs.Count -gt 0) {
                 Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still use this profile directory." -f $dataDir, $dataProcs.Count)
                 continue
@@ -899,7 +899,7 @@ function Invoke-ClaudeFixUninstall {
     # 6. Optional spike directory cleanup
     if ($RemoveSpike) {
         if (Test-Path -LiteralPath $SpikeRoot) {
-            $spikeProcs = Get-RunningClaudeProcessMatch -TargetPaths @($SpikeRoot)
+            $spikeProcs = @(Get-RunningClaudeProcessMatch -TargetPaths @($SpikeRoot))
             if ($spikeProcs.Count -gt 0) {
                 Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still use it." -f $SpikeRoot, $spikeProcs.Count)
             }
