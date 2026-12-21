@@ -1,0 +1,35 @@
+# AGENTS.md
+
+Guidance for coding agents working on `claude-fix-windows`.
+
+## Project Overview & Key Docs
+
+`claude-fix-windows` is a zero-dependency Windows multi-profile switcher, Claude Code pairing tool, and `claude://` OAuth/connector link router for Claude Desktop, inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix).
+
+- [README.md](README.md) — Specification overview, macOS vs. Windows mapping, router architecture, and Windows-specific challenges/mitigations.
+- [PLAN.md](PLAN.md) — Phased implementation plan, planned repository layout, CLI contract, architectural invariants, and open decisions.
+
+## Target Platform & Stack Constraints
+
+- **Target OS:** Windows 10/11 (PowerShell 5.1 and PowerShell 7+).
+- **Zero external dependencies:** Use only native Windows PowerShell and inbox `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe`).
+- **Do not** use `Add-Type -OutputAssembly` (removed in PowerShell 7+) or add NuGet / third-party runtime dependencies.
+
+## Core Engineering Invariants
+
+1. **Shared launch semantics:** Both the profile launcher (`src/CSharp/Launcher/Program.cs`) and the OAuth router (`src/CSharp/Router/Program.cs`) must compile against `src/CSharp/Shared/ProcessLauncher.cs` so `--user-data-dir` and `LOCALAPPDATA` match Electron's `requestSingleInstanceLock()` identically.
+2. **Safe argument escaping & URI validation:** `.NET Framework 4.8` lacks `ProcessStartInfo.ArgumentList`; implement strict Win32 `CommandLineToArgvW` escaping in `ProcessLauncher.cs` and validate that `%1` begins with `claude://` in `claude-router.exe`.
+3. **No batch/shell forwarding of OAuth links:** Never route `%1` `claude://` callback URLs through `.cmd`/`.bat` wrappers (avoids console flashes and `cmd.exe` metacharacter injection).
+4. **Durable `claude://` registration:** Register a named ProgID (`ClaudeFix.Router`) with `Capabilities\URLAssociations\claude` and `HKCU\Software\RegisteredApplications` for Windows Default Apps compatibility under `UserChoice`/`UCPD.sys`, alongside `HKCU\Software\Classes\claude` as fallback.
+5. **Fast running-profile detection:** Avoid slow WMI scans across Electron child processes (`--type=renderer`, `--type=gpu-process`, etc.); prefer lockfile probes, named mutexes, or main-process filtering.
+6. **Avoid WindowsApps alias shadowing:** Generated Claude Code shims (`claude-<slug>.cmd`/`.ps1`) must resolve and invoke the actual Claude Code CLI rather than bare `claude`, which `%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe` can shadow.
+
+## Git & Pull Request Workflow
+
+- **All changes via Pull Request:** Never commit or push changes directly to `main`. Create a feature/topic branch and open a Pull Request for every change.
+- **Conventional Commits:** Use [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<optional-scope>): <description>`, e.g., `feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`) for **all** commit titles and Pull Request titles.
+
+## Development & Verification
+
+- Keep line endings consistent via `.gitattributes` (CRLF where needed for `.cmd`/`.ps1`, LF for `.md`/`.yml`).
+- When editing from macOS/Linux, validate C# compilation (`csc.exe`), `PSScriptAnalyzer`, Pester tests, and the C# unit test runner via GitHub Actions `windows-latest` CI (or on a Windows 10/11 machine).
