@@ -461,7 +461,7 @@ function Get-ClaudeAliasDiscovery {
     }
 }
 
-function Get-MsixManifestMetadata {
+function Get-MsixManifestInfo {
     param(
         [Parameter(Mandatory = $true)]
         [string]$InstallLocation
@@ -544,7 +544,7 @@ function Get-ClaudeDiscoveryInfo {
             catch {
                 $exeError = $_.Exception.Message
             }
-            $manifestInfo = Get-MsixManifestMetadata -InstallLocation $pkg.InstallLocation
+            $manifestInfo = Get-MsixManifestInfo -InstallLocation $pkg.InstallLocation
             foreach ($ma in $manifestInfo.DesktopAliases) {
                 if ($manifestAliasNames -notcontains $ma) {
                     $manifestAliasNames.Add($ma) | Out-Null
