@@ -191,7 +191,7 @@ function Test-BinDirOnUserPath {
     return $false
 }
 
-function New-DoctorCheckResult {
+function ConvertTo-DoctorCheckResult {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Name,
@@ -263,21 +263,21 @@ function Invoke-ClaudeFixDoctor {
 
     # 1. Claude Desktop discovery
     if ($null -eq $discovery.Selected) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Desktop' `
                     -Status 'Fail' `
                     -Message 'Could not locate Claude Desktop (checked WindowsApps aliases, MSIX packages, and legacy AnthropicClaude).' `
                     -Remediation 'Install Claude Desktop from Microsoft Store / claude.ai, or set claudeExePath in config.json.')) | Out-Null
     }
     elseif ($discovery.ManualOverride.RequestedPath -and -not $discovery.ManualOverride.Valid) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Desktop' `
                     -Status 'Warn' `
                     -Message ("{0}. Fell back to {1}: {2}" -f $discovery.ManualOverride.Error, $discovery.Selected.Kind, $discovery.Selected.Path) `
                     -Remediation 'Update or clear claudeExePath in config.json.')) | Out-Null
     }
     elseif ($discovery.Selected.Kind -eq 'MsixDirect') {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Desktop' `
                     -Status 'Warn' `
                     -Message ("Resolved via MsixDirect ({0}); App Execution Alias (claude-desktop.exe) was not found." -f $discovery.Selected.Path) `
@@ -285,7 +285,7 @@ function Invoke-ClaudeFixDoctor {
     }
     else {
         $verSuffix = if ($discovery.Selected.Version) { (' (v{0})' -f $discovery.Selected.Version) } else { '' }
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Desktop' `
                     -Status 'Pass' `
                     -Message ("Resolved via {0}{1}: {2}" -f $discovery.Selected.Kind, $verSuffix, $discovery.Selected.Path))) | Out-Null
@@ -294,13 +294,13 @@ function Invoke-ClaudeFixDoctor {
     # 2. Inbox .NET Framework 4.x csc.exe
     $csc = if ($null -ne $CscInfo) { $CscInfo } else { Find-CscExecutable }
     if ($csc.Found) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'C# Compiler (csc.exe)' `
                     -Status 'Pass' `
                     -Message ("Found {0} csc.exe ({1}) at {2}" -f $csc.Architecture, $csc.FileVersion, $csc.Path))) | Out-Null
     }
     else {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'C# Compiler (csc.exe)' `
                     -Status 'Fail' `
                     -Message ("Inbox .NET Framework 4.x csc.exe not found (expected near {0})." -f $csc.Path) `
@@ -310,26 +310,26 @@ function Invoke-ClaudeFixDoctor {
     # 3. claude:// protocol & UserChoice status
     $proto = Get-ClaudeProtocolStatus -RegistrySoftwareRoot $RegistrySoftwareRoot -RouterExePath $paths.RouterExePath
     if ($proto.UserChoiceOwnedByRouter) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'claude:// Protocol' `
                     -Status 'Pass' `
                     -Message ('Owned by ClaudeFix.Router via Windows Default Apps ({0}).' -f $proto.EffectiveStatus))) | Out-Null
     }
     elseif ($proto.UserChoiceLockedToOther -and ($proto.ProgIdRegistered -or $proto.HkcuFallbackPointsToRouter)) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'claude:// Protocol' `
                     -Status 'Warn' `
                     -Message ("Router is registered, but Windows UserChoice is locked to '{0}'." -f $proto.ActiveUserChoice) `
                     -Remediation 'Open Settings > Apps > Default apps > Choose defaults by link type (claude) and select Claude Fix Router.')) | Out-Null
     }
     elseif ($proto.HkcuFallbackPointsToRouter) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'claude:// Protocol' `
                     -Status 'Pass' `
                     -Message 'Handled by claude-router.exe via HKCU\Software\Classes\claude (no conflicting UserChoice).')) | Out-Null
     }
     else {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'claude:// Protocol' `
                     -Status 'Pass' `
                     -Message ("Router not enabled ({0})." -f $proto.EffectiveStatus) `
@@ -339,13 +339,13 @@ function Invoke-ClaudeFixDoctor {
     # 4. User PATH check
     $onPath = Test-BinDirOnUserPath -BinDir $paths.BinDir -UserPathValue $UserPathValue
     if ($onPath) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'User PATH' `
                     -Status 'Pass' `
                     -Message ("Shim directory is on User PATH: {0}" -f $paths.BinDir))) | Out-Null
     }
     else {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'User PATH' `
                     -Status 'Warn' `
                     -Message ("Shim directory is not yet on User PATH: {0}" -f $paths.BinDir) `
@@ -361,20 +361,20 @@ function Invoke-ClaudeFixDoctor {
         else {
             ("WindowsApps alias '{0}' appears as 'claude' on PATH and no standalone Claude Code CLI was found." -f $cliInfo.ShadowingPath)
         }
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Code CLI' `
                     -Status 'Warn' `
                     -Message $msg `
                     -Remediation 'Use generated claude-<slug> shims (which invoke the resolved CLI directly) or disable the WindowsApps Claude.exe alias.')) | Out-Null
     }
     elseif ($cliInfo.Found) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Code CLI' `
                     -Status 'Pass' `
                     -Message ("Resolved Claude Code CLI (no WindowsApps shadowing): {0}" -f $cliInfo.Path))) | Out-Null
     }
     else {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Claude Code CLI' `
                     -Status 'Pass' `
                     -Message 'Claude Code CLI not found on PATH (optional unless pairing CLAUDE_CONFIG_DIR).')) | Out-Null
@@ -382,7 +382,7 @@ function Invoke-ClaudeFixDoctor {
 
     # 6. Configuration & profiles check (including SEC-W2 outside-USERPROFILE notice)
     if ($null -ne $configError) {
-        $checks.Add((New-DoctorCheckResult `
+        $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'Configuration' `
                     -Status 'Fail' `
                     -Message ("Failed to parse '{0}': {1}" -f $paths.ConfigPath, $configError) `
@@ -409,7 +409,7 @@ function Invoke-ClaudeFixDoctor {
         }
 
         if ($outsidePaths.Count -gt 0) {
-            $checks.Add((New-DoctorCheckResult `
+            $checks.Add((ConvertTo-DoctorCheckResult `
                         -Name 'Configuration' `
                         -Status 'Warn' `
                         -Message ("{0} profile(s) configured ({1} running); {2} path(s) are outside %USERPROFILE%: {3}" -f $profileCount, $runningCount, $outsidePaths.Count, ($outsidePaths -join ', ')) `
@@ -417,7 +417,7 @@ function Invoke-ClaudeFixDoctor {
         }
         else {
             $configState = if (Test-Path -LiteralPath $paths.ConfigPath -PathType Leaf) { 'loaded' } else { 'not yet initialized' }
-            $checks.Add((New-DoctorCheckResult `
+            $checks.Add((ConvertTo-DoctorCheckResult `
                         -Name 'Configuration' `
                         -Status 'Pass' `
                         -Message ("Config {0} ({1} profile(s), {2} running)." -f $configState, $profileCount, $runningCount))) | Out-Null

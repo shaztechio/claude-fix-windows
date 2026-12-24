@@ -135,6 +135,7 @@ function Test-PathInsideUserProfile {
 }
 
 function New-ProtectedDirectory {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
         [string]$Path,
@@ -145,14 +146,24 @@ function New-ProtectedDirectory {
     )
     $fullPath = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($Path))
     $created = $false
+    $outsideUserProfile = -not (Test-PathInsideUserProfile -Path $fullPath -UserProfile $UserProfile)
+    $aclRestricted = $false
+    $aclWarning = $null
+
+    if (-not $PSCmdlet.ShouldProcess($fullPath, 'Create directory and apply protection')) {
+        return [pscustomobject]@{
+            Path               = $fullPath
+            Created            = $false
+            OutsideUserProfile = $outsideUserProfile
+            AclRestricted      = $false
+            Warning            = $null
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $fullPath)) {
         New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
         $created = $true
     }
-
-    $outsideUserProfile = -not (Test-PathInsideUserProfile -Path $fullPath -UserProfile $UserProfile)
-    $aclRestricted = $false
-    $aclWarning = $null
 
     if ($outsideUserProfile -or $ForceAcl) {
         try {
@@ -295,7 +306,7 @@ function ConvertTo-NormalizedProfileObject {
     }
 }
 
-function New-DefaultClaudeFixConfig {
+function Get-DefaultClaudeFixConfig {
     param(
         [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
     )
@@ -314,17 +325,17 @@ function Get-ClaudeFixConfig {
         [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
     )
     if (-not (Test-Path -LiteralPath $ConfigPath)) {
-        return (New-DefaultClaudeFixConfig -ProfilesRoot $ProfilesRoot)
+        return (Get-DefaultClaudeFixConfig -ProfilesRoot $ProfilesRoot)
     }
 
     $raw = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace($raw)) {
-        return (New-DefaultClaudeFixConfig -ProfilesRoot $ProfilesRoot)
+        return (Get-DefaultClaudeFixConfig -ProfilesRoot $ProfilesRoot)
     }
 
     $parsed = $raw | ConvertFrom-Json -ErrorAction Stop
     if ($null -eq $parsed) {
-        return (New-DefaultClaudeFixConfig -ProfilesRoot $ProfilesRoot)
+        return (Get-DefaultClaudeFixConfig -ProfilesRoot $ProfilesRoot)
     }
 
     $schemaVersion = if ($parsed.PSObject.Properties['schemaVersion'] -and $null -ne $parsed.schemaVersion) {
@@ -509,6 +520,7 @@ function Add-ClaudeFixProfile {
 }
 
 function Remove-ClaudeFixProfile {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
         [object]$Config,
@@ -520,6 +532,9 @@ function Remove-ClaudeFixProfile {
     if ($null -eq $target) {
         return $null
     }
+    if (-not $PSCmdlet.ShouldProcess([string]$target.slug, 'Remove profile from configuration')) {
+        return $null
+    }
     $kept = @($Config.profiles | Where-Object {
             $null -ne $_ -and -not [string]::Equals([string]$_.slug, [string]$target.slug, [System.StringComparison]::OrdinalIgnoreCase)
         })
@@ -528,6 +543,7 @@ function Remove-ClaudeFixProfile {
 }
 
 function Set-ClaudeFixProfileConfigDir {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
         [object]$Config,
@@ -542,6 +558,9 @@ function Set-ClaudeFixProfileConfigDir {
     $target = Get-ClaudeFixProfile -Config $Config -NameOrSlug $NameOrSlug
     if ($null -eq $target) {
         throw ("Profile '{0}' not found." -f $NameOrSlug)
+    }
+    if (-not $PSCmdlet.ShouldProcess([string]$target.slug, 'Update profile CLAUDE_CONFIG_DIR')) {
+        return $target
     }
     if ([string]::IsNullOrWhiteSpace($ClaudeConfigDir) -or [string]::Equals($ClaudeConfigDir.Trim(), 'default', [System.StringComparison]::OrdinalIgnoreCase)) {
         $target.claudeConfigDir = $null
@@ -596,6 +615,7 @@ function Save-ClaudeFixState {
 }
 
 function Update-ClaudeFixLastUsedProfile {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
         [string]$Slug,
@@ -606,6 +626,9 @@ function Update-ClaudeFixLastUsedProfile {
         throw ("Invalid profile slug '{0}'." -f $Slug)
     }
     $state = Get-ClaudeFixState -StatePath $StatePath
+    if (-not $PSCmdlet.ShouldProcess($StatePath, ('Update lastUsedProfile to {0}' -f $Slug))) {
+        return $state
+    }
     $state.lastUsedProfile = $Slug
     $state.lastUpdatedAt = (Get-Date).ToUniversalTime().ToString('o')
     Save-ClaudeFixState -State $state -StatePath $StatePath
@@ -621,7 +644,7 @@ Export-ModuleMember -Function @(
     'Get-DefaultProfileColor',
     'Test-PathInsideUserProfile',
     'New-ProtectedDirectory',
-    'New-DefaultClaudeFixConfig',
+    'Get-DefaultClaudeFixConfig',
     'Get-ClaudeFixConfig',
     'Save-ClaudeFixConfig',
     'Get-ClaudeFixProfile',
