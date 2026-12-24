@@ -401,30 +401,128 @@ function Get-RegistryValueSafe {
     }
 }
 
-function Get-ClaudeDiscoveryInfo {
-    $aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\Claude.exe'
-    $aliasInfo = [pscustomobject]@{
-        Exists     = $false
-        Path       = $aliasPath
-        Attributes = $null
-        LinkType   = $null
-        Error      = $null
+function Get-ClaudeAliasDiscovery {
+    param(
+        [string]$WindowsAppsDir = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
+
+        [string[]]$CandidateNames = @('claude-desktop.exe', 'Claude.exe')
+    )
+    $checked = New-Object 'System.Collections.Generic.List[object]'
+    $selected = $null
+
+    foreach ($name in $CandidateNames) {
+        $aliasPath = Join-Path $WindowsAppsDir $name
+        $entry = [pscustomobject]@{
+            Name       = $name
+            Exists     = $false
+            Path       = $aliasPath
+            Attributes = $null
+            LinkType   = $null
+            Error      = $null
+        }
+        try {
+            if (Test-Path -LiteralPath $aliasPath) {
+                $item = Get-Item -LiteralPath $aliasPath -Force -ErrorAction Stop
+                $entry.Exists = $true
+                $entry.Attributes = $item.Attributes.ToString()
+                if ($item.PSObject.Properties['LinkType']) {
+                    $entry.LinkType = $item.LinkType
+                }
+            }
+        }
+        catch {
+            $entry.Error = $_.Exception.Message
+        }
+        $checked.Add($entry) | Out-Null
+        if ($null -eq $selected -and $entry.Exists) {
+            $selected = $entry
+        }
     }
-    try {
-        if (Test-Path -LiteralPath $aliasPath) {
-            $item = Get-Item -LiteralPath $aliasPath -Force -ErrorAction Stop
-            $aliasInfo.Exists = $true
-            $aliasInfo.Attributes = $item.Attributes.ToString()
-            if ($item.PSObject.Properties['LinkType']) {
-                $aliasInfo.LinkType = $item.LinkType
+
+    if ($null -eq $selected) {
+        $selected = if ($checked.Count -gt 0) {
+            $checked[0]
+        }
+        else {
+            [pscustomobject]@{
+                Name       = 'claude-desktop.exe'
+                Exists     = $false
+                Path       = (Join-Path $WindowsAppsDir 'claude-desktop.exe')
+                Attributes = $null
+                LinkType   = $null
+                Error      = $null
             }
         }
     }
-    catch {
-        $aliasInfo.Error = $_.Exception.Message
+
+    return [pscustomobject]@{
+        Selected = $selected
+        Checked  = $checked.ToArray()
+    }
+}
+
+function Get-MsixManifestMetadata {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallLocation
+    )
+    $manifestPath = Join-Path $InstallLocation 'AppxManifest.xml'
+    $aliases = New-Object 'System.Collections.Generic.List[string]'
+    $protocolParams = $null
+    $manifestError = $null
+
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+        return [pscustomobject]@{
+            ManifestPath   = $manifestPath
+            Exists         = $false
+            DesktopAliases = @()
+            ProtocolParams = $null
+            Error          = $null
+        }
     }
 
+    try {
+        [xml]$xml = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 -ErrorAction Stop
+        $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+        $ns.AddNamespace('uap3', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/3')
+        $ns.AddNamespace('uap5', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/5')
+
+        $aliasNodes = $xml.SelectNodes('//uap5:Extension[@Category="windows.appExecutionAlias"]//uap5:ExecutionAlias', $ns)
+        if ($null -ne $aliasNodes) {
+            foreach ($node in $aliasNodes) {
+                $extNode = $node.ParentNode.ParentNode
+                $execAttr = if ($null -ne $extNode) { $extNode.GetAttribute('Executable') } else { '' }
+                $aliasVal = $node.GetAttribute('Alias')
+                if (-not [string]::IsNullOrWhiteSpace($aliasVal) -and $execAttr -ieq 'app\Claude.exe') {
+                    $aliases.Add($aliasVal) | Out-Null
+                }
+            }
+        }
+
+        $protoNode = $xml.SelectSingleNode('//uap3:Protocol[@Name="claude"]', $ns)
+        if ($null -ne $protoNode) {
+            $protocolParams = $protoNode.GetAttribute('Parameters')
+        }
+    }
+    catch {
+        $manifestError = $_.Exception.Message
+    }
+
+    return [pscustomobject]@{
+        ManifestPath   = $manifestPath
+        Exists         = $true
+        DesktopAliases = $aliases.ToArray()
+        ProtocolParams = $protocolParams
+        Error          = $manifestError
+    }
+}
+
+function Get-ClaudeDiscoveryInfo {
+    param(
+        [string]$WindowsAppsDir = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+    )
     $msixList = New-Object 'System.Collections.Generic.List[object]'
+    $manifestAliasNames = New-Object 'System.Collections.Generic.List[string]'
     try {
         $pkgs = @(Get-AppxPackage -Name '*Claude*' -ErrorAction Stop | Sort-Object -Property @{
                 Expression = {
@@ -446,6 +544,12 @@ function Get-ClaudeDiscoveryInfo {
             catch {
                 $exeError = $_.Exception.Message
             }
+            $manifestInfo = Get-MsixManifestMetadata -InstallLocation $pkg.InstallLocation
+            foreach ($ma in $manifestInfo.DesktopAliases) {
+                if ($manifestAliasNames -notcontains $ma) {
+                    $manifestAliasNames.Add($ma) | Out-Null
+                }
+            }
             $msixList.Add([pscustomobject]@{
                 Name              = $pkg.Name
                 Version           = $pkg.Version
@@ -455,6 +559,9 @@ function Get-ClaudeDiscoveryInfo {
                 ExeExists         = $exeExists
                 ExeReadable       = $exeReadable
                 ExeError          = $exeError
+                DesktopAliases    = $manifestInfo.DesktopAliases
+                ProtocolParams    = $manifestInfo.ProtocolParams
+                ManifestError     = $manifestInfo.Error
             }) | Out-Null
         }
     }
@@ -463,6 +570,15 @@ function Get-ClaudeDiscoveryInfo {
             Error = $_.Exception.Message
         }) | Out-Null
     }
+
+    $aliasCandidates = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($name in @($manifestAliasNames) + @('claude-desktop.exe', 'Claude.exe')) {
+        if (-not [string]::IsNullOrWhiteSpace($name) -and ($aliasCandidates -notcontains $name)) {
+            $aliasCandidates.Add($name) | Out-Null
+        }
+    }
+    $aliasDiscovery = Get-ClaudeAliasDiscovery -WindowsAppsDir $WindowsAppsDir -CandidateNames $aliasCandidates.ToArray()
+    $aliasInfo = $aliasDiscovery.Selected
 
     $legacyList = New-Object 'System.Collections.Generic.List[object]'
     $legacyRoot = Join-Path $env:LOCALAPPDATA 'AnthropicClaude'
@@ -492,9 +608,10 @@ function Get-ClaudeDiscoveryInfo {
     }
 
     return [pscustomobject]@{
-        Alias  = $aliasInfo
-        Msix   = $msixList.ToArray()
-        Legacy = $legacyList.ToArray()
+        Alias   = $aliasInfo
+        Aliases = $aliasDiscovery.Checked
+        Msix    = $msixList.ToArray()
+        Legacy  = $legacyList.ToArray()
     }
 }
 
@@ -549,11 +666,32 @@ function Resolve-SpikeTarget {
     }
 }
 
+function Test-IsClaudeDesktopExecutablePath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$ExecutablePath
+    )
+    if ([string]::IsNullOrWhiteSpace($ExecutablePath)) {
+        return $true
+    }
+    $norm = Format-NormalizedPath -Path $ExecutablePath
+    if ($norm -match '(?i)[\\/]claude-code[\\/]') {
+        return $false
+    }
+    if ($norm -match '(?i)[\\/]Anthropic\.ClaudeCode') {
+        return $false
+    }
+    return $true
+}
+
 function Get-ClaudeProcessInfo {
     $results = New-Object 'System.Collections.Generic.List[object]'
     try {
-        $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Claude.exe'" -ErrorAction Stop)
+        $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Claude.exe' OR Name = 'claude-desktop.exe'" -ErrorAction Stop)
         foreach ($p in $procs) {
+            $exePath = [string]$p.ExecutablePath
+            $isDesktop = Test-IsClaudeDesktopExecutablePath -ExecutablePath $exePath
             $cmdLine = [string]$p.CommandLine
             $isChild = ($cmdLine -match '--type=')
             $userDataDir = $null
@@ -568,6 +706,8 @@ function Get-ClaudeProcessInfo {
             $results.Add([pscustomobject]@{
                 ProcessId       = $p.ProcessId
                 ParentProcessId = $p.ParentProcessId
+                ExecutablePath  = $exePath
+                IsDesktop       = $isDesktop
                 IsChild         = $isChild
                 UserDataDir     = $userDataDir
                 CommandLine     = $cmdLine
@@ -639,7 +779,12 @@ function Start-ClaudeSpikeProcess {
     $argsBuilder = '--user-data-dir={0}' -f $quotedUserDataDir
     if (-not [string]::IsNullOrEmpty($ExtraArgument)) {
         $quotedExtra = ConvertTo-Win32CommandLineArgument -Argument $ExtraArgument -AlwaysQuote
-        $argsBuilder = '{0} {1}' -f $argsBuilder, $quotedExtra
+        if ($ExtraArgument.StartsWith('claude://', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $argsBuilder = '{0} -- {1}' -f $argsBuilder, $quotedExtra
+        }
+        else {
+            $argsBuilder = '{0} {1}' -f $argsBuilder, $quotedExtra
+        }
     }
     $psi.Arguments = $argsBuilder
 
@@ -760,7 +905,13 @@ function Invoke-Inspect {
         Add-ReportLine ('- **App Execution Alias:** Error checking `{0}`: {1}' -f $Discovery.Alias.Path, $Discovery.Alias.Error)
     }
     else {
-        Add-ReportLine ('- **App Execution Alias:** Not found (`{0}`)' -f $Discovery.Alias.Path)
+        $checkedPaths = if ($Discovery.PSObject.Properties['Aliases'] -and $Discovery.Aliases.Count -gt 0) {
+            ($Discovery.Aliases | ForEach-Object { '`{0}`' -f $_.Path }) -join ', '
+        }
+        else {
+            '`{0}`' -f $Discovery.Alias.Path
+        }
+        Add-ReportLine ('- **App Execution Alias:** Not found (checked {0})' -f $checkedPaths)
     }
 
     if ($Discovery.Msix.Count -eq 0) {
@@ -778,6 +929,12 @@ function Invoke-Inspect {
                 Add-ReportLine ('  - `{0}` v`{1}` (`{2}`)' -f $pkg.Name, $pkg.Version, $pkg.PackageFamilyName)
                 Add-ReportLine ('    - InstallLocation: `{0}`' -f $pkg.InstallLocation)
                 Add-ReportLine ('    - `app\Claude.exe`: Exists=`{0}`, Readable=`{1}`{2}' -f $pkg.ExeExists, $pkg.ExeReadable, $errSuffix)
+                if ($pkg.PSObject.Properties['DesktopAliases'] -and $pkg.DesktopAliases.Count -gt 0) {
+                    Add-ReportLine ('    - Manifest AppExecutionAlias (`app\Claude.exe`): `{0}`' -f ($pkg.DesktopAliases -join '`, `'))
+                }
+                if ($pkg.PSObject.Properties['ProtocolParams'] -and -not [string]::IsNullOrWhiteSpace($pkg.ProtocolParams)) {
+                    Add-ReportLine ('    - Manifest `claude://` Parameters: `{0}`' -f $pkg.ProtocolParams)
+                }
             }
         }
     }
@@ -860,9 +1017,11 @@ function Invoke-Inspect {
         Add-ReportLine ('- Error querying `Win32_Process`: {0}' -f $procError.Error)
     }
     else {
-        $mainProcs = @($procs | Where-Object { -not $_.IsChild })
-        $childProcs = @($procs | Where-Object { $_.IsChild })
-        Add-ReportLine ('- Main browser processes: **{0}** | Child processes (`--type=`): **{1}**' -f $mainProcs.Count, $childProcs.Count)
+        $desktopProcs = @($procs | Where-Object { $_.IsDesktop })
+        $cliProcs = @($procs | Where-Object { -not $_.IsDesktop })
+        $mainProcs = @($desktopProcs | Where-Object { -not $_.IsChild })
+        $childProcs = @($desktopProcs | Where-Object { $_.IsChild })
+        Add-ReportLine ('- Desktop main browser processes: **{0}** | Desktop child processes (`--type=`): **{1}** | Claude Code CLI processes (`claude.exe`): **{2}**' -f $mainProcs.Count, $childProcs.Count, $cliProcs.Count)
         foreach ($mp in $mainProcs) {
             $udd = if ($mp.UserDataDir) { $mp.UserDataDir } else { '<default>' }
             Add-ReportLine ('  - PID `{0}`: `--user-data-dir={1}`' -f $mp.ProcessId, $udd)
@@ -933,7 +1092,7 @@ function Invoke-LaunchTest {
     Start-Sleep -Seconds $DelaySeconds
 
     $allProcs = Get-ClaudeProcessInfo
-    $mainProcs = @($allProcs | Where-Object { -not $_.PSObject.Properties['Error'] -and -not $_.IsChild })
+    $mainProcs = @($allProcs | Where-Object { -not $_.PSObject.Properties['Error'] -and $_.IsDesktop -and -not $_.IsChild })
     $matchA = @($mainProcs | Where-Object { Test-PathBoundaryMatch -Text $_.CommandLine -TargetPath $profileA })
     $matchB = @($mainProcs | Where-Object { Test-PathBoundaryMatch -Text $_.CommandLine -TargetPath $profileB })
 

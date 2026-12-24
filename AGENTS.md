@@ -19,16 +19,16 @@ Guidance for coding agents working on `claude-fix-windows`.
 ## Core Engineering Invariants
 
 1. **Shared launch semantics:** Both the profile launcher (`src/CSharp/Launcher/Program.cs`) and the OAuth router (`src/CSharp/Router/Program.cs`) must compile against `src/CSharp/Shared/ProcessLauncher.cs` so `--user-data-dir` and `LOCALAPPDATA` match Electron's `requestSingleInstanceLock()` identically.
-2. **Safe argument escaping & URI validation:** `.NET Framework 4.8` lacks `ProcessStartInfo.ArgumentList`; implement strict Win32 `CommandLineToArgvW` escaping in `ProcessLauncher.cs` and validate that `%1` begins with `claude://` in `claude-router.exe`.
+2. **Safe argument escaping & URI validation:** `.NET Framework 4.8` lacks `ProcessStartInfo.ArgumentList`; implement strict Win32 `CommandLineToArgvW` escaping in `ProcessLauncher.cs`, validate that `%1` is a safe `claude://` URI (no control chars/whitespace) in `claude-router.exe`, and pass `--` before the URI (`--user-data-dir="..." -- "claude://..."`).
 3. **No batch/shell forwarding of OAuth links:** Never route `%1` `claude://` callback URLs through `.cmd`/`.bat` wrappers (avoids console flashes and `cmd.exe` metacharacter injection).
 4. **Durable `claude://` registration:** Register a named ProgID (`ClaudeFix.Router`) with `Capabilities\URLAssociations\claude` and `HKCU\Software\RegisteredApplications` for Windows Default Apps compatibility under `UserChoice`/`UCPD.sys`, alongside `HKCU\Software\Classes\claude` as fallback.
-5. **Fast running-profile detection:** Avoid slow WMI scans across Electron child processes (`--type=renderer`, `--type=gpu-process`, etc.); prefer lockfile probes, named mutexes, or main-process filtering.
-6. **Avoid WindowsApps alias shadowing:** Generated Claude Code shims (`claude-<slug>.cmd`/`.ps1`) must resolve and invoke the actual Claude Code CLI rather than bare `claude`, which `%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe` can shadow.
+5. **Fast running-profile detection:** Avoid slow WMI scans across Electron child processes (`--type=renderer`, `--type=gpu-process`, etc.); prefer non-destructive Electron `lockfile` probes, and when inspecting processes filter by `ExecutablePath` to exclude bundled `claude-code\...\claude.exe` and WinGet `Anthropic.ClaudeCode` CLI binaries.
+6. **Avoid WindowsApps alias shadowing:** Current MSIX builds declare `claude-desktop.exe` (older builds used `Claude.exe`); discovery should check manifest aliases / `claude-desktop.exe` before `Claude.exe`, and generated Claude Code shims (`claude-<slug>.cmd`/`.ps1`) must resolve and invoke the actual Claude Code CLI rather than bare `claude`.
 7. **Registry backup & restore:** Any pre-existing registry key or value overwritten by `claude-fix` (such as `HKCU\Software\Classes\claude`) must be snapshotted once into `%USERPROFILE%\.claude-fix\registry-backup.json` prior to modification and restored verbatim on `oauth-router off`, `clean`, or `uninstall.ps1`.
 
 ## Git & Pull Request Workflow
 
-- **All changes via Pull Request:** Never commit or push changes directly to `main`. Create a feature/topic branch and open a Pull Request for every change.
+- **Always use a Pull Request:** Every change—features, fixes, docs, chores, and each implementation phase—**must** go through a Pull Request. Never commit or push changes directly to `main`. Create a dedicated feature/topic branch for each unit of work and open a Pull Request.
 - **Conventional Commits:** Use [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<optional-scope>): <description>`, e.g., `feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`) for **all** commit titles and Pull Request titles.
 
 ## Development & Verification

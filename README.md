@@ -49,7 +49,7 @@ When invoked with the callback URL as `%1`, `claude-router.exe`:
 The router launches Claude Desktop with the target profile's `--user-data-dir` (and isolated `LOCALAPPDATA` if enabled for that profile) plus the callback URL:
 
 ```cmd
-"C:\Path\To\Claude.exe" --user-data-dir="%APPDATA%\Claude-Profiles\Work" "claude://oauth/callback?..."
+"C:\Path\To\claude-desktop.exe" --user-data-dir="%APPDATA%\Claude-Profiles\Work" -- "claude://oauth/callback?..."
 ```
 
 Arguments are passed from C# using strict Win32 command-line escaping (never through `.cmd`/`.bat` parsing). Because Electron's `requestSingleInstanceLock()` is keyed to the user data directory, the brief secondary process hands the `claude://` URL to that specific profile window via Electron's `second-instance` event and exits. Other running profiles remain untouched.
@@ -61,8 +61,8 @@ Arguments are passed from C# using strict Win32 command-line escaping (never thr
 ### 1. Locating & Launching `Claude.exe` (MSIX vs. Standalone/Legacy)
 Modern Claude Desktop on Windows ships as an **MSIX / Microsoft Store package** (required for Cowork), stored inside `C:\Program Files\WindowsApps\`. Discovery should follow this priority order rather than hardcoding paths:
 
-1. **MSIX App Execution Alias** (preferred for preserving MSIX package identity while forwarding arguments):
-   `%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe`
+1. **MSIX App Execution Alias** (preferred for preserving MSIX package identity and Cowork while forwarding arguments):
+   `%LOCALAPPDATA%\Microsoft\WindowsApps\claude-desktop.exe` (current MSIX builds; falls back to `Claude.exe` on older builds, or aliases declared in `AppxManifest.xml`)
 2. **MSIX package lookup** (sorted by version descending; note `C:\Program Files\WindowsApps` ACLs and potential loss of MSIX package identity if invoked directly):
    ```powershell
    $pkg = Get-AppxPackage *Claude* | Sort-Object Version -Descending | Select-Object -First 1
@@ -72,7 +72,7 @@ Modern Claude Desktop on Windows ships as an **MSIX / Microsoft Store package** 
    `%LOCALAPPDATA%\AnthropicClaude\app-*\Claude.exe`
 4. **Manual path override** in `config.json`.
 
-> **Note on `Claude-Data` migration:** MSIX builds `v2.42304.x` broke `--user-data-dir` by redirecting storage to `%LOCALAPPDATA%\Claude-Data\<package-family>`. Reports across `v3.1623.0+` indicate lock collisions can still occur on MSIX builds, so per-profile `LOCALAPPDATA` scoping will be tested and supported alongside `--user-data-dir`.
+> **Note on `Claude-Data` migration:** Earlier MSIX builds (`v2.42304.x` / `v3.1623.0`) redirected storage to `%LOCALAPPDATA%\Claude-Data\<package-family>`. Phase 0 testing on current MSIX builds (`v19.56994.1.0`) confirmed that passing `--user-data-dir` via `claude-desktop.exe` stays in the chosen folder (`stay_chosen_folder`) with Cowork active and no `LOCALAPPDATA` override needed; per-profile `--isolate-localappdata` remains available as an opt-in fallback for older builds.
 
 ### 2. `claude://` Protocol Ownership & Windows `UserChoice`
 Electron calls `app.setAsDefaultProtocolClient('claude')` on startup, and the MSIX manifest also declares `claude://`. On Windows 10/11, once `HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\claude\UserChoice` is set (protected by a cryptographic hash and `UCPD.sys` on Windows 11 24H2+), rewriting `HKCU\Software\Classes\claude` alone has no effect.
@@ -91,9 +91,9 @@ Raw `.bat` or `.ps1` wrappers flash a console window on every launch and expose 
 - **AV / EDR note:** Locally compiled unsigned executables may trigger Windows Defender or enterprise EDR heuristics; builds should remain small, transparent, and reproducible, with optional code signing.
 
 ### 4. Running-Profile Detection
-Scanning every `Claude.exe` process via WMI on each deep link is slow and cluttered by Electron helper processes (`--type=renderer`, `--type=gpu-process`, `--type=utility`, etc.).
+Scanning every `Claude.exe` process via WMI on each deep link is slow and cluttered by Electron helper processes (`--type=renderer`, `--type=gpu-process`, `--type=utility`, etc.) as well as bundled Claude Code subprocesses (`claude-code\...\claude.exe`) and standalone Claude Code CLI processes (`claude.exe`).
 
-- **Mitigation:** Match only main Electron browser processes, or probe per-profile Electron `lockfile` / launcher-held named mutexes for fast, deterministic detection.
+- **Mitigation:** Probe per-profile Electron `<userDataDir>\lockfile` (exclusively locked by the running profile on Windows) as the fast, deterministic primary check, and filter any process inspection by `ExecutablePath` to exclude `claude-code` / CLI binaries.
 
 ### 5. Taskbar Grouping (`AppUserModelID`)
 Separate Start Menu and Desktop shortcuts with custom `.ico` icons work out of the box, but Electron/MSIX may override shortcut `AppUserModelID` values at runtime and group all windows under one taskbar button.
@@ -208,7 +208,7 @@ See [AGENTS.md](AGENTS.md) for contributor and coding-agent rules—all changes 
 See [PLAN.md](PLAN.md) for detailed architecture, CLI commands, and phase breakdown.
 
 - [x] Add standalone zero-dependency uninstaller (`uninstall.ps1`) with registry backup/restore and Pester tests
-- [ ] Verify `--user-data-dir` + `LOCALAPPDATA` isolation and Cowork compatibility on current Windows MSIX and standalone Claude Desktop builds
+- [x] Verify `--user-data-dir` + `LOCALAPPDATA` isolation, `claude-desktop.exe` alias, `lockfile`, `-- "claude://..."` forwarding, and Cowork compatibility on Windows 11 MSIX (`19.56994.1.0`)
 - [ ] Build `csc.exe`-compiled C# WinExe profile launcher & `claude-router.exe` with WinForms picker and safe Win32 argument escaping
 - [ ] Implement per-user ProgID / Default Apps registration and clean uninstall/restore
 - [ ] Add Start Menu / Desktop shortcut + custom `.ico` generation
