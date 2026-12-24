@@ -83,9 +83,9 @@ claude-fix-windows/
 ### Phase 0 — Repo Setup, CI & Windows MSIX Isolation Spike
 - Add `.gitattributes` (enforce CRLF for `.cmd`/`.ps1` where appropriate, LF for `.md`/`.yml`) and `.gitignore`.
 - Create `scripts/spike-isolation.ps1`: a standalone diagnostic script to run on a Windows 10/11 machine with Claude Desktop installed to confirm:
-  1. Which launch target works with arguments (`%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe` vs. `InstallLocation\app\Claude.exe` vs. legacy `%LOCALAPPDATA%\AnthropicClaude\app-*\Claude.exe`).
+  1. Which launch target works with arguments (`%LOCALAPPDATA%\Microsoft\WindowsApps\claude-desktop.exe` / `Claude.exe` vs. `InstallLocation\app\Claude.exe` vs. legacy `%LOCALAPPDATA%\AnthropicClaude\app-*\Claude.exe`).
   2. Whether `--user-data-dir` alone isolates two windows on the user's installed Claude Desktop version, or whether per-profile `LOCALAPPDATA` override is required (and whether Cowork stays functional).
-  3. Whether forwarding a `claude://` URL via a secondary process triggers `second-instance` in the target window.
+  3. Whether forwarding a `claude://` URL via a secondary process (`-- "claude://..."`) triggers `second-instance` in the target window.
 - Set up `.github/workflows/ci.yml` on `windows-latest` so every commit is validated with real `csc.exe`, Pester, and PSScriptAnalyzer even when developing from macOS.
 
 ### Phase 1 — Core PowerShell Engine & CLI Skeleton
@@ -114,6 +114,10 @@ claude-fix-windows/
 
 ## 5. Decisions
 
-1. **Windows testing access:** Confirmed — run `scripts/spike-isolation.ps1` on a Windows 10/11 machine against an actual Claude Desktop build before locking in Phase 1–3 isolation defaults, alongside `windows-latest` GitHub Actions CI.
+1. **Windows testing access & Phase 0 spike results (Verified on Windows 11 Build 26300, Claude MSIX `19.56994.1.0`):**
+   - Current MSIX builds declare App Execution Alias `claude-desktop.exe` (not `Claude.exe`) in `AppxManifest.xml`, and register `claude://` with `Parameters="-- \"%1\""`.
+   - Launching `claude-desktop.exe --user-data-dir="<dir>"` cleanly isolates multiple profiles simultaneously alongside the default profile (`[user-data-move] stay_chosen_folder`), preserves MSIX package identity & Cowork (`[WarmLifecycle:cowork] Initialized`), and leaves `%LOCALAPPDATA%\Claude-Data` untouched—no `LOCALAPPDATA` override required.
+   - Electron holds an exclusive OS lock on `<userDataDir>\lockfile` (`SingletonLock` is absent on Windows), confirming non-destructive lockfile probes for `ProfileDetector.cs`. Process-based fallbacks must exclude bundled `claude-code\...\claude.exe` and WinGet `Anthropic.ClaudeCode` CLI binaries.
+   - Forwarding `--user-data-dir="<dir>" -- "claude://..."` via `claude-desktop.exe` triggers `second-instance` exclusively in the targeted profile window and exits cleanly (`ExitCode=0`).
 2. **Distribution format:** Support **both** local zero-dependency PowerShell installation (`install.ps1` compiling C# via inbox `csc.exe`) and a GitHub Release workflow (`.github/workflows/release.yml`) publishing pre-built binaries + SHA256 checksums.
-3. **Profile isolation default:** `isolateLocalAppData` defaults to `auto` (enabled for MSIX installs, disabled for legacy installs) with a per-profile override flag (`--isolate-localappdata` / `--no-isolate-localappdata`).
+3. **Profile isolation default:** `isolateLocalAppData` defaults to `false` (relying on `--user-data-dir` alone, which preserves MSIX/Cowork health on current builds), with a per-profile opt-in `--isolate-localappdata` flag for older MSIX builds (`v2.42304.x` / `v3.1623.0`) that redirect to `%LOCALAPPDATA%\Claude-Data`.

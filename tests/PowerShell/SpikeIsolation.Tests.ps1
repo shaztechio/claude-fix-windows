@@ -82,3 +82,77 @@ Describe 'Format-RedactedReportLine (SEC-08)' {
         $red2 | Should -Be 'Path %USERPROFILE%/AppData/Local and D:\Users\<redacted-user>\Other'
     }
 }
+
+Describe 'Get-ClaudeAliasDiscovery and Resolve-SpikeTarget' {
+    It 'Prefers claude-desktop.exe when both claude-desktop.exe and Claude.exe exist' {
+        $appsDir = Join-Path $TestDrive 'WinAppsBoth'
+        New-Item -ItemType Directory -Path $appsDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $appsDir 'claude-desktop.exe') -Value ''
+        Set-Content -LiteralPath (Join-Path $appsDir 'Claude.exe') -Value ''
+
+        $result = Get-ClaudeAliasDiscovery -WindowsAppsDir $appsDir
+        $result.Selected.Exists | Should -BeTrue
+        $result.Selected.Name | Should -Be 'claude-desktop.exe'
+        $result.Selected.Path | Should -Be (Join-Path $appsDir 'claude-desktop.exe')
+    }
+
+    It 'Falls back to Claude.exe when claude-desktop.exe is absent' {
+        $appsDir = Join-Path $TestDrive 'WinAppsLegacyAlias'
+        New-Item -ItemType Directory -Path $appsDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $appsDir 'Claude.exe') -Value ''
+
+        $result = Get-ClaudeAliasDiscovery -WindowsAppsDir $appsDir
+        $result.Selected.Exists | Should -BeTrue
+        $result.Selected.Name | Should -Be 'Claude.exe'
+        $result.Selected.Path | Should -Be (Join-Path $appsDir 'Claude.exe')
+    }
+
+    It 'Returns Exists = false when no alias binary exists' {
+        $appsDir = Join-Path $TestDrive 'WinAppsEmpty'
+        New-Item -ItemType Directory -Path $appsDir -Force | Out-Null
+
+        $result = Get-ClaudeAliasDiscovery -WindowsAppsDir $appsDir
+        $result.Selected.Exists | Should -BeFalse
+        $result.Checked.Count | Should -Be 2
+    }
+
+    It 'Selects claude-desktop.exe alias for Auto and Alias targets' {
+        $aliasPath = Join-Path $TestDrive 'claude-desktop.exe'
+        $discovery = [pscustomobject]@{
+            Alias  = [pscustomobject]@{ Exists = $true; Path = $aliasPath }
+            Msix   = @([pscustomobject]@{ ExePath = 'C:\Program Files\WindowsApps\Claude\app\Claude.exe'; ExeExists = $true })
+            Legacy = @()
+        }
+
+        $autoTarget = Resolve-SpikeTarget -RequestedTarget 'Auto' -Discovery $discovery
+        $autoTarget.Kind | Should -Be 'Alias'
+        $autoTarget.Path | Should -Be $aliasPath
+
+        $aliasTarget = Resolve-SpikeTarget -RequestedTarget 'Alias' -Discovery $discovery
+        $aliasTarget.Kind | Should -Be 'Alias'
+        $aliasTarget.Path | Should -Be $aliasPath
+    }
+}
+
+Describe 'Start-ClaudeSpikeProcess argument formatting' {
+    It 'Inserts -- delimiter before claude:// deep-link URIs (SEC-W1)' {
+        $res = Start-ClaudeSpikeProcess `
+            -ExecutablePath 'C:\WindowsApps\claude-desktop.exe' `
+            -UserDataDir 'C:\Temp\ProfileA' `
+            -ExtraArgument 'claude://claude-fix-spike-test' `
+            -WhatIf
+
+        $res.Success | Should -BeFalse
+        $res.Arguments | Should -Be '--user-data-dir="C:\Temp\ProfileA" -- "claude://claude-fix-spike-test"'
+    }
+}
+
+Describe 'Test-IsClaudeDesktopExecutablePath' {
+    It 'Distinguishes Claude Desktop binaries from Claude Code CLI binaries' {
+        Test-IsClaudeDesktopExecutablePath -ExecutablePath 'C:\Program Files\WindowsApps\Claude_19.56994.1.0_x64__pzs8sxrjxfjjc\app\claude.exe' | Should -BeTrue
+        Test-IsClaudeDesktopExecutablePath -ExecutablePath 'C:\Users\Test\AppData\Local\Microsoft\WindowsApps\claude-desktop.exe' | Should -BeTrue
+        Test-IsClaudeDesktopExecutablePath -ExecutablePath 'C:\Users\Test\AppData\Local\AnthropicClaude\app-1.0.0\Claude.exe' | Should -BeTrue
+        Test-IsClaudeDesktopExecutablePath -ExecutablePath 'C:\Users\Test\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\claude-code\2.1.355\abc\claude.exe' | Should -BeFalse
+        Test-IsClaudeDesktopExecutablePath -ExecutablePath 'C:\Users\Test\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\claude.exe' | Should -BeFalse
+    }
+}
