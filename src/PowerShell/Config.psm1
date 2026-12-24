@@ -224,7 +224,7 @@ function Write-Utf8FileAtomic {
     try {
         [System.IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
         if (Test-Path -LiteralPath $fullPath) {
-            [System.IO.File]::Replace($tmpPath, $fullPath, $null)
+            [System.IO.File]::Replace($tmpPath, $fullPath, [NullString]::Value)
         }
         else {
             [System.IO.File]::Move($tmpPath, $fullPath)
