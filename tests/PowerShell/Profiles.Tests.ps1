@@ -1,0 +1,226 @@
+# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+# SPDX-License-Identifier: MIT
+
+BeforeAll {
+    $script:RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+    $script:CSharpRoot = Join-Path $script:RepoRoot 'src\CSharp'
+    $script:CliScript = Join-Path $script:RepoRoot 'claude-fix.ps1'
+
+    Import-Module (Join-Path $script:RepoRoot 'src\PowerShell\Config.psm1') -Force
+    Import-Module (Join-Path $script:RepoRoot 'src\PowerShell\Compiler.psm1') -Force
+    Import-Module (Join-Path $script:RepoRoot 'src\PowerShell\Profiles.psm1') -Force
+    . $script:CliScript
+}
+
+Describe 'Find-DefaultClaudeDataDir priority' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive ('def-' + [guid]::NewGuid().ToString('N'))
+        $script:LocalApp = Join-Path $script:Root 'Local'
+        $script:RoamingApp = Join-Path $script:Root 'Roaming'
+        New-Item -ItemType Directory -Path $script:LocalApp, $script:RoamingApp -Force | Out-Null
+    }
+
+    It 'Prefers Claude-Data over MSIX LocalCache and skips migrated LocalCache folders' {
+        $legacyDir = Join-Path $script:RoamingApp 'Claude'
+        New-Item -ItemType Directory -Path $legacyDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $legacyDir 'Preferences') -Value '{}'
+
+        $migratedLocalCache = Join-Path $script:LocalApp 'Packages\Claude_abc\LocalCache\Roaming\Claude'
+        New-Item -ItemType Directory -Path $migratedLocalCache -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $migratedLocalCache '.user-data-left.claude_abc') -Value ''
+
+        # Migrated LocalCache (without real state files) must be ignored in favor of LegacyAppData
+        $resLegacy = Find-DefaultClaudeDataDir -LocalAppData $script:LocalApp -AppData $script:RoamingApp
+        $resLegacy.Found | Should -BeTrue
+        $resLegacy.Kind | Should -Be 'LegacyAppData'
+        $resLegacy.Path | Should -Be $legacyDir
+
+        # Real LocalCache takes precedence over LegacyAppData
+        Set-Content -LiteralPath (Join-Path $migratedLocalCache 'Local State') -Value '{}'
+        $resCache = Find-DefaultClaudeDataDir -LocalAppData $script:LocalApp -AppData $script:RoamingApp
+        $resCache.Kind | Should -Be 'MsixLocalCache'
+        $resCache.Path | Should -Be $migratedLocalCache
+
+        # Current MSIX Claude-Data takes top precedence
+        $claudeData = Join-Path $script:LocalApp 'Claude-Data\claude_pzs8sxrjxfjjc'
+        New-Item -ItemType Directory -Path $claudeData -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $claudeData 'Local State') -Value '{}'
+        $resData = Find-DefaultClaudeDataDir -LocalAppData $script:LocalApp -AppData $script:RoamingApp
+        $resData.Kind | Should -Be 'MsixClaudeData'
+        $resData.Path | Should -Be $claudeData
+    }
+}
+
+Describe 'Managed profile lifecycle (create, compiled WinExe launch, remove, import-default)' {
+    BeforeEach {
+        $script:WorkRoot = Join-Path $TestDrive ('prof-' + [guid]::NewGuid().ToString('N'))
+        $script:InstallRoot = Join-Path $script:WorkRoot '.claude-fix'
+        $script:ProfilesRoot = Join-Path $script:WorkRoot 'Claude-Profiles'
+        $script:StartMenu = Join-Path $script:WorkRoot 'StartMenu'
+        $script:Desktop = Join-Path $script:WorkRoot 'Desktop'
+        New-Item -ItemType Directory -Path $script:InstallRoot, $script:ProfilesRoot, $script:StartMenu, $script:Desktop -Force | Out-Null
+    }
+
+    It 'Creates profile, compiles WinExe launcher, executes it against a mock Claude.exe, and removes cleanly' {
+        $cliCfgDir = Join-Path $script:WorkRoot 'claude-code-work'
+        $created = New-ClaudeFixManagedProfile `
+            -Name 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -ClaudeConfigDir $cliCfgDir `
+            -Color '#4A90D9' `
+            -IsolateLocalAppData `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $created.Created | Should -BeTrue
+        $prof = $created.Profile
+        Test-Path -LiteralPath $prof.launcherExePath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $prof.iconPath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $prof.userDataDir -PathType Container | Should -BeTrue
+        Test-Path -LiteralPath $prof.localAppDataDir -PathType Container | Should -BeTrue
+        Test-Path -LiteralPath $created.Artifacts.Shortcuts.StartMenuShortcut -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $created.Artifacts.Shortcuts.DesktopShortcut -PathType Leaf | Should -BeTrue
+
+        # Compile a lightweight mock Claude.exe that records argv + env vars to a probe file
+        $probeFile = Join-Path $script:WorkRoot 'probe.txt'
+        $mockCs = Join-Path $script:WorkRoot 'MockClaude.cs'
+        $mockExe = Join-Path $script:WorkRoot 'MockClaude.exe'
+        @'
+using System;
+using System.IO;
+class MockClaude {
+    static int Main(string[] args) {
+        string probe = Environment.GetEnvironmentVariable("CLAUDE_FIX_PROBE_FILE");
+        if (!string.IsNullOrEmpty(probe)) {
+            File.WriteAllLines(probe, new string[] {
+                "ARGS=" + string.Join("|", args),
+                "CLAUDE_CONFIG_DIR=" + (Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? ""),
+                "LOCALAPPDATA=" + (Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "")
+            });
+        }
+        return 0;
+    }
+}
+'@ | Set-Content -LiteralPath $mockCs -Encoding UTF8
+        $null = Invoke-CscCompile -SourceFiles @($mockCs) -OutputPath $mockExe -Target exe
+
+        # Point config.json at MockClaude.exe and run the compiled claude-work.exe WinExe
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $cfg.claudeExePath = $mockExe
+        Save-ClaudeFixConfig -Config $cfg -ConfigPath $paths.ConfigPath
+
+        $env:CLAUDE_FIX_PROBE_FILE = $probeFile
+        try {
+            $launchProc = Start-Process -FilePath $prof.launcherExePath -ArgumentList @('--no-reassert', '--silent', '--', 'claude://oauth/callback?code=abc&state=123') -PassThru -Wait
+            $launchProc.ExitCode | Should -Be 0
+        }
+        finally {
+            Remove-Item Env:CLAUDE_FIX_PROBE_FILE -ErrorAction SilentlyContinue
+        }
+
+        Test-Path -LiteralPath $probeFile -PathType Leaf | Should -BeTrue
+        $probeLines = Get-Content -LiteralPath $probeFile
+        $probeLines[0] | Should -Be ('ARGS=--user-data-dir=' + $prof.userDataDir + '|--|claude://oauth/callback?code=abc&state=123')
+        $probeLines[1] | Should -Be ('CLAUDE_CONFIG_DIR=' + $cliCfgDir)
+        $probeLines[2] | Should -Be ('LOCALAPPDATA=' + $prof.localAppDataDir)
+
+        # Verify launcher updated state.json
+        $state = Get-ClaudeFixState -StatePath $paths.StatePath
+        $state.lastUsedProfile | Should -Be 'work'
+
+        # Verify remove refuses --purge-data when lockfile is held
+        $lockPath = Join-Path $prof.userDataDir 'lockfile'
+        Set-Content -LiteralPath $lockPath -Value ''
+        $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            { Remove-ClaudeFixManagedProfile -NameOrSlug 'Work' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -PurgeData -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop } | Should -Throw
+        }
+        finally {
+            $fs.Close()
+        }
+
+        # Remove with --purge-data once unlocked
+        $rem = Remove-ClaudeFixManagedProfile `
+            -NameOrSlug 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -PurgeData `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop
+
+        $rem.Removed | Should -BeTrue
+        $rem.PurgedData | Should -BeTrue
+        Test-Path -LiteralPath $prof.launcherExePath | Should -BeFalse
+        Test-Path -LiteralPath $prof.iconPath | Should -BeFalse
+        Test-Path -LiteralPath $prof.userDataDir | Should -BeFalse
+        (Get-ClaudeFixState -StatePath $paths.StatePath).lastUsedProfile | Should -BeNullOrEmpty
+    }
+
+    It 'Imports an existing default profile without modifying the source and skips lockfile' {
+        $srcDir = Join-Path $script:WorkRoot 'DefaultClaudeData'
+        New-Item -ItemType Directory -Path (Join-Path $srcDir 'Local Storage') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $srcDir 'Preferences') -Value '{"theme":"dark"}'
+        Set-Content -LiteralPath (Join-Path $srcDir 'Local Storage\session.txt') -Value 'data'
+        Set-Content -LiteralPath (Join-Path $srcDir 'lockfile') -Value ''
+
+        # Verify locked default profile refuses import
+        $fs = [System.IO.File]::Open((Join-Path $srcDir 'lockfile'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            { Import-ClaudeFixDefaultProfile -Name 'Personal' -SourceDataDir $srcDir -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot -UserProfile $script:WorkRoot } | Should -Throw
+        }
+        finally {
+            $fs.Close()
+        }
+
+        $imp = Import-ClaudeFixDefaultProfile `
+            -Name 'Personal' `
+            -SourceDataDir $srcDir `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -NoDesktop `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $imp.Imported | Should -BeTrue
+        $imp.FilesCopied | Should -Be 2
+        Test-Path -LiteralPath (Join-Path $imp.Profile.userDataDir 'Preferences') -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $imp.Profile.userDataDir 'Local Storage\session.txt') -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $imp.Profile.userDataDir 'lockfile') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $srcDir 'Preferences') -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $imp.Profile.launcherExePath -PathType Leaf | Should -BeTrue
+    }
+
+    It 'Runs CLI create and remove end-to-end with isolated paths' {
+        $createCode = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'Alpha', 'Beta',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $createCode | Should -Be 0
+
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        @($cfg.profiles).Count | Should -Be 2
+
+        # Remove Alpha without --purge-data: data dir preserved
+        $alphaDir = (Get-ClaudeFixProfile -Config $cfg -NameOrSlug 'Alpha').userDataDir
+        $remCode = Invoke-ClaudeFixCli -SubCommand 'remove' -SubArgs @(
+            'Alpha',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $remCode | Should -Be 0
+        Test-Path -LiteralPath $alphaDir -PathType Container | Should -BeTrue
+    }
+}
