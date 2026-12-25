@@ -1,6 +1,6 @@
 # Implementation Plan: claude-fix-windows
 
-Phased implementation plan for `claude-fix-windows`, modeled after [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix)'s CLI ergonomics while accounting for Windows MSIX, `UserChoice`, and `.NET Framework 4.x` constraints. See [README.md](README.md) for the specification overview and Windows-specific challenges.
+Phased implementation plan for `claude-fix-windows`, modeled after [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix)'s CLI ergonomics while accounting for Windows MSIX, `UserChoice`, and `.NET Framework 4.x` constraints. See [DEVELOPMENT.md](DEVELOPMENT.md) for the architecture overview and Windows-specific challenges.
 
 ---
 
