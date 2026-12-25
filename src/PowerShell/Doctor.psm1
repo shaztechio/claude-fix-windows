@@ -161,11 +161,14 @@ function Test-BinDirOnUserPath {
         [string]$BinDir,
 
         [AllowNull()]
-        [string]$UserPathValue = $null
+        [AllowEmptyString()]
+        [string]$UserPathValue
     )
-    $rawPath = $UserPathValue
-    if ($null -eq $rawPath) {
-        $rawPath = Get-HkcuStringValueSafe -SubKeyPath 'Environment' -ValueName 'Path'
+    $rawPath = if ($PSBoundParameters.ContainsKey('UserPathValue')) {
+        $UserPathValue
+    }
+    else {
+        Get-HkcuStringValueSafe -SubKeyPath 'Environment' -ValueName 'Path'
     }
     if ([string]::IsNullOrWhiteSpace($rawPath)) {
         return $false
@@ -337,7 +340,12 @@ function Invoke-ClaudeFixDoctor {
     }
 
     # 4. User PATH check
-    $onPath = Test-BinDirOnUserPath -BinDir $paths.BinDir -UserPathValue $UserPathValue
+    $onPath = if ($PSBoundParameters.ContainsKey('UserPathValue')) {
+        Test-BinDirOnUserPath -BinDir $paths.BinDir -UserPathValue $UserPathValue
+    }
+    else {
+        Test-BinDirOnUserPath -BinDir $paths.BinDir
+    }
     if ($onPath) {
         $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'User PATH' `

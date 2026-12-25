@@ -125,4 +125,13 @@ Describe 'Get-ClaudeProtocolStatus and Invoke-ClaudeFixDoctor' {
         $unknownCode = Invoke-ClaudeFixCli -SubCommand 'not-a-real-cmd' -RegistrySoftwareRoot $script:RegSoftwareRoot
         $unknownCode | Should -Be 2
     }
+
+    It 'Executes claude-fix.ps1 directly with zero-argument commands under strict mode' {
+        $pwshExe = (Get-Process -Id $PID).Path
+        & $pwshExe -NoProfile -NonInteractive -File $script:CliScript list
+        $LASTEXITCODE | Should -Be 0
+
+        & $pwshExe -NoProfile -NonInteractive -File $script:CliScript status
+        $LASTEXITCODE | Should -Be 0
+    }
 }

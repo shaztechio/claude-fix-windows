@@ -471,7 +471,10 @@ function Restore-ClaudeFixRegistry {
                 Write-Warning 'HKCU\Software\Classes\claude\shell\open\command points to another application (not claude-router.exe). Skipping restore of Classes\claude* (pass --force-restore to override).'
             }
 
-            $backupKeys = if ($backup.PSObject.Properties['keys'] -and $null -ne $backup.keys) { @($backup.keys) } else { @() }
+            $backupKeys = @()
+            if ($backup.PSObject.Properties['keys'] -and $null -ne $backup.keys) {
+                $backupKeys = @($backup.keys)
+            }
             $existingKeys = @($backupKeys | Where-Object { $null -ne $_ -and $_.PSObject.Properties['existed'] -and [bool]$_.existed } |
                 Sort-Object -Property { ([string]$_.relativePath).Length })
             $missingKeys = @($backupKeys | Where-Object { $null -ne $_ -and (-not $_.PSObject.Properties['existed'] -or -not [bool]$_.existed) } |
@@ -490,7 +493,10 @@ function Restore-ClaudeFixRegistry {
                     continue
                 }
                 $fullSubKey = '{0}\{1}' -f $softwareSubKey, $normRel
-                $backedUpValues = if ($entry.PSObject.Properties['values'] -and $null -ne $entry.values) { @($entry.values) } else { @() }
+                $backedUpValues = @()
+                if ($entry.PSObject.Properties['values'] -and $null -ne $entry.values) {
+                    $backedUpValues = @($entry.values)
+                }
                 $backedUpNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
                 foreach ($bv in $backedUpValues) {
                     if ($null -eq $bv) { continue }
@@ -551,7 +557,10 @@ function Restore-ClaudeFixRegistry {
                 }
             }
 
-            $backupValues = if ($backup.PSObject.Properties['values'] -and $null -ne $backup.values) { @($backup.values) } else { @() }
+            $backupValues = @()
+            if ($backup.PSObject.Properties['values'] -and $null -ne $backup.values) {
+                $backupValues = @($backup.values)
+            }
             foreach ($entry in $backupValues) {
                 if ($null -eq $entry) { continue }
                 $rel = if ($entry.PSObject.Properties['relativePath']) { [string]$entry.relativePath } else { '' }
