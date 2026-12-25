@@ -317,26 +317,36 @@ function Invoke-BuildProfileArtifact {
 
         [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop')),
 
+        [string]$CustomIconPath = '',
+
+        [string]$IconLabel = '',
+
+        [switch]$KeepExistingIcon,
+
         [switch]$NoDesktop
     )
     $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
     $launcherProgram = Join-Path $CSharpSourceRoot 'Launcher\Program.cs'
-
-    $sourceFiles = @(
-        (Join-Path $sharedDir 'ConfigModels.cs'),
-        (Join-Path $sharedDir 'ProcessLauncher.cs'),
-        $launcherProgram
-    )
+    $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $sourceFiles = @($sharedSources) + @($launcherProgram)
 
     $iconRes = $null
     $compileRes = $null
     $shortcutRes = $null
 
     if ($PSCmdlet.ShouldProcess([string]$ProfileObject.launcherExePath, ('Build icon, launcher WinExe, and shortcuts for profile {0}' -f $ProfileObject.slug))) {
-        $iconRes = New-ProfileIcon `
-            -OutputPath ([string]$ProfileObject.iconPath) `
-            -Label ([string]$ProfileObject.name) `
-            -Color ([string]$ProfileObject.color)
+        if (-not [string]::IsNullOrWhiteSpace($CustomIconPath)) {
+            $iconRes = ConvertTo-ProfileIconFromImage `
+                -SourcePath $CustomIconPath `
+                -OutputPath ([string]$ProfileObject.iconPath)
+        }
+        elseif (-not $KeepExistingIcon -or -not (Test-Path -LiteralPath ([string]$ProfileObject.iconPath) -PathType Leaf)) {
+            $badgeLabel = if (-not [string]::IsNullOrWhiteSpace($IconLabel)) { $IconLabel } else { [string]$ProfileObject.name }
+            $iconRes = New-ProfileIcon `
+                -OutputPath ([string]$ProfileObject.iconPath) `
+                -Label $badgeLabel `
+                -Color ([string]$ProfileObject.color)
+        }
 
         $compileRes = Invoke-CscCompile `
             -SourceFiles $sourceFiles `
@@ -379,6 +389,10 @@ function New-ClaudeFixManagedProfile {
         [string]$ClaudeConfigDir = '',
 
         [string]$Color = '',
+
+        [string]$IconPath = '',
+
+        [string]$IconLabel = '',
 
         [switch]$NoDesktop,
 
@@ -437,6 +451,8 @@ function New-ClaudeFixManagedProfile {
         -CSharpSourceRoot $CSharpSourceRoot `
         -StartMenuProgramsDir $StartMenuProgramsDir `
         -DesktopDir $DesktopDir `
+        -CustomIconPath $IconPath `
+        -IconLabel $IconLabel `
         -NoDesktop:$NoDesktop
 
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
@@ -561,6 +577,10 @@ function Import-ClaudeFixDefaultProfile {
 
         [string]$Color = '',
 
+        [string]$IconPath = '',
+
+        [string]$IconLabel = '',
+
         [switch]$NoDesktop,
 
         [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
@@ -626,6 +646,8 @@ function Import-ClaudeFixDefaultProfile {
         -CSharpSourceRoot $CSharpSourceRoot `
         -StartMenuProgramsDir $StartMenuProgramsDir `
         -DesktopDir $DesktopDir `
+        -CustomIconPath $IconPath `
+        -IconLabel $IconLabel `
         -NoDesktop:$NoDesktop
 
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
@@ -641,6 +663,127 @@ function Import-ClaudeFixDefaultProfile {
     }
 }
 
+function Set-ClaudeFixProfileIcon {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$NameOrSlug,
+
+        [string]$SourceIconPath = '',
+
+        [string]$Color = '',
+
+        [string]$Label = '',
+
+        [switch]$Rebuild,
+
+        [switch]$NoDesktop,
+
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
+
+        [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop')),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp')
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    $profileObj = Get-ClaudeFixProfile -Config $config -NameOrSlug $NameOrSlug
+    if ($null -eq $profileObj) {
+        throw ("Profile '{0}' not found." -f $NameOrSlug)
+    }
+
+    $hasSource = -not [string]::IsNullOrWhiteSpace($SourceIconPath)
+    $hasColor = -not [string]::IsNullOrWhiteSpace($Color)
+    $hasLabel = -not [string]::IsNullOrWhiteSpace($Label)
+
+    if (-not $hasSource -and -not $hasColor -and -not $hasLabel -and -not $Rebuild) {
+        throw 'Specify an image/.ico file path, --color <#RRGGBB>, --label <Char>, or --rebuild.'
+    }
+
+    if ($hasColor) {
+        if (-not (Test-ValidHexColor -Color $Color)) {
+            throw ("Invalid hex color '{0}'. Expected #RRGGBB format (e.g. #2EA8A8)." -f $Color)
+        }
+        $profileObj.color = $Color.ToUpperInvariant()
+    }
+
+    if ([string]::IsNullOrWhiteSpace([string]$profileObj.iconPath)) {
+        $profileObj.iconPath = Join-Path $paths.LaunchersDir ('claude-{0}.ico' -f $profileObj.slug)
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$profileObj.launcherExePath)) {
+        $profileObj.launcherExePath = Join-Path $paths.LaunchersDir ('claude-{0}.exe' -f $profileObj.slug)
+    }
+
+    if (-not $PSCmdlet.ShouldProcess([string]$profileObj.slug, ('Update icon and rebuild launcher for profile {0}' -f $profileObj.name))) {
+        return [pscustomobject]@{
+            Profile   = $profileObj
+            Updated   = $false
+            Artifacts = $null
+        }
+    }
+
+    $keepExisting = ($Rebuild -and -not $hasSource -and -not $hasColor -and -not $hasLabel)
+    $artifacts = Invoke-BuildProfileArtifact `
+        -ProfileObject $profileObj `
+        -CSharpSourceRoot $CSharpSourceRoot `
+        -StartMenuProgramsDir $StartMenuProgramsDir `
+        -DesktopDir $DesktopDir `
+        -CustomIconPath $SourceIconPath `
+        -IconLabel $Label `
+        -KeepExistingIcon:$keepExisting `
+        -NoDesktop:$NoDesktop
+
+    Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
+
+    return [pscustomobject]@{
+        Profile   = $profileObj
+        Updated   = $true
+        Artifacts = $artifacts
+    }
+}
+
+function Start-ClaudeFixProfile {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$NameOrSlug,
+
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    $profileObj = Get-ClaudeFixProfile -Config $config -NameOrSlug $NameOrSlug
+    if ($null -eq $profileObj) {
+        throw ("Profile '{0}' not found." -f $NameOrSlug)
+    }
+
+    $launcherExe = [string]$profileObj.launcherExePath
+    if ([string]::IsNullOrWhiteSpace($launcherExe) -or -not (Test-Path -LiteralPath $launcherExe -PathType Leaf)) {
+        throw ("Launcher executable not found for profile '{0}' at '{1}'. Run 'claude-fix icon {2} --rebuild' to compile it." -f $profileObj.name, $launcherExe, $profileObj.slug)
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($launcherExe, ('Launch Claude Desktop profile {0}' -f $profileObj.name))) {
+        return [pscustomobject]@{
+            Profile         = $profileObj
+            LauncherExePath = $launcherExe
+            Started         = $false
+        }
+    }
+
+    $null = Start-Process -FilePath $launcherExe
+    return [pscustomobject]@{
+        Profile         = $profileObj
+        LauncherExePath = $launcherExe
+        Started         = $true
+    }
+}
+
 Export-ModuleMember -Function @(
     'Test-SafeProfilePurgePath',
     'Remove-ProfileDirectory',
@@ -648,5 +791,7 @@ Export-ModuleMember -Function @(
     'Copy-ProfileDataDirectory',
     'New-ClaudeFixManagedProfile',
     'Remove-ClaudeFixManagedProfile',
-    'Import-ClaudeFixDefaultProfile'
+    'Import-ClaudeFixDefaultProfile',
+    'Set-ClaudeFixProfileIcon',
+    'Start-ClaudeFixProfile'
 )

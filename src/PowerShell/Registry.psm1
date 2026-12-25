@@ -629,13 +629,9 @@ function Invoke-BuildOAuthRouter {
     )
     $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
     $routerDir = Join-Path $CSharpSourceRoot 'Router'
-    $sources = @(
-        (Join-Path $sharedDir 'ConfigModels.cs'),
-        (Join-Path $sharedDir 'ProcessLauncher.cs'),
-        (Join-Path $sharedDir 'ProfileDetector.cs'),
-        (Join-Path $routerDir 'PickerForm.cs'),
-        (Join-Path $routerDir 'Program.cs')
-    )
+    $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $routerSources = @(Get-ChildItem -LiteralPath $routerDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $sources = @($sharedSources) + @($routerSources)
 
     if (-not $PSCmdlet.ShouldProcess($OutputPath, 'Compile claude-router.exe WinExe')) {
         return [pscustomobject]@{

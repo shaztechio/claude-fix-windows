@@ -117,6 +117,7 @@ namespace ClaudeFix.Launcher
                     // Never block launching Claude on a transient state.json lock.
                 }
 
+                Stopwatch postLaunchWatch = Stopwatch.StartNew();
                 Process proc = ProcessLauncher.LaunchProfile(claudeExe, profile, claudeUri);
                 if (proc == null)
                 {
@@ -124,9 +125,13 @@ namespace ClaudeFix.Launcher
                     return 5;
                 }
 
+                // Assign per-profile AppUserModelID + RelaunchIconResource so Windows Taskbar
+                // renders a separate taskbar button with this profile's custom icon.
+                TaskbarIdentity.WaitAndApplyToProcess(proc, profile, exeLocation, 15000);
+
                 if (!skipReassert)
                 {
-                    TryReassertProtocolFallbackIfNeeded(installRoot);
+                    TryReassertProtocolFallbackIfNeeded(installRoot, postLaunchWatch.ElapsedMilliseconds);
                 }
 
                 return 0;
@@ -181,7 +186,7 @@ namespace ClaudeFix.Launcher
         /// entry exists, wait briefly for Electron's startup app.setAsDefaultProtocolClient()
         /// and re-assert HKCU\Software\Classes\claude\shell\open\command if overwritten.
         /// </summary>
-        private static void TryReassertProtocolFallbackIfNeeded(string installRoot)
+        private static void TryReassertProtocolFallbackIfNeeded(string installRoot, long alreadyElapsedMs)
         {
             try
             {
@@ -197,7 +202,11 @@ namespace ClaudeFix.Launcher
                     return;
                 }
 
-                Thread.Sleep(4000);
+                int remainingWait = (int)(4000 - alreadyElapsedMs);
+                if (remainingWait > 0)
+                {
+                    Thread.Sleep(remainingWait);
+                }
 
                 if (HasUserChoiceForClaude())
                 {

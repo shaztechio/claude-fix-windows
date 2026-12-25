@@ -223,4 +223,69 @@ class MockClaude {
         $remCode | Should -Be 0
         Test-Path -LiteralPath $alphaDir -PathType Container | Should -BeTrue
     }
+
+    It 'Updates a profile icon via claude-fix icon (--color/--label, custom PNG, and --rebuild)' {
+        $createCode = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'Design',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $createCode | Should -Be 0
+
+        # Update color & label
+        $colorCode = Invoke-ClaudeFixCli -SubCommand 'icon' -SubArgs @(
+            'Design',
+            '--color', '#2EA8A8',
+            '--label', 'X',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $colorCode | Should -Be 0
+
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        (Get-ClaudeFixProfile -Config $cfg -NameOrSlug 'Design').color | Should -Be '#2EA8A8'
+
+        # Update from custom PNG image
+        $pngPath = Join-Path $script:WorkRoot 'custom.png'
+        Add-Type -AssemblyName System.Drawing
+        $bmp = New-Object System.Drawing.Bitmap(32, 32)
+        try {
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try { $g.Clear([System.Drawing.Color]::Coral) } finally { $g.Dispose() }
+            $bmp.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        finally {
+            $bmp.Dispose()
+        }
+
+        $pngCode = Invoke-ClaudeFixCli -SubCommand 'icon' -SubArgs @(
+            'Design', $pngPath,
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $pngCode | Should -Be 0
+
+        # Rebuild launcher keeping existing icon
+        $rebuildCode = Invoke-ClaudeFixCli -SubCommand 'icon' -SubArgs @(
+            'Design',
+            '--rebuild',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $rebuildCode | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $script:InstallRoot 'launchers\claude-design.exe') -PathType Leaf | Should -BeTrue
+    }
 }

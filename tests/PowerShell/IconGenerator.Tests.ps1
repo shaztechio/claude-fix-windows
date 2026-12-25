@@ -60,4 +60,47 @@ Describe 'IconGenerator' {
         $bytes[$lastOffset + 2] | Should -Be 0x4E
         $bytes[$lastOffset + 3] | Should -Be 0x47
     }
+
+    It 'Converts a PNG image into a valid multi-resolution .ico and copies valid .ico files' {
+        $dir = Join-Path $TestDrive ('img-ico-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+        $srcPng = Join-Path $dir 'logo.png'
+        $bmp = New-Object System.Drawing.Bitmap(64, 64)
+        try {
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try { $g.Clear([System.Drawing.Color]::Teal) } finally { $g.Dispose() }
+            $bmp.Save($srcPng, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        finally {
+            $bmp.Dispose()
+        }
+
+        $outFromPng = Join-Path $dir 'from-png.ico'
+        $convRes = ConvertTo-ProfileIconFromImage -SourcePath $srcPng -OutputPath $outFromPng
+        $convRes.Created | Should -BeTrue
+        $convRes.Converted | Should -BeTrue
+        Test-Path -LiteralPath $outFromPng -PathType Leaf | Should -BeTrue
+
+        $bytes = [System.IO.File]::ReadAllBytes($outFromPng)
+        [BitConverter]::ToUInt16($bytes, 0) | Should -Be 0
+        [BitConverter]::ToUInt16($bytes, 2) | Should -Be 1
+        [BitConverter]::ToUInt16($bytes, 4) | Should -Be 4
+
+        # Copy existing valid .ico directly
+        $outCopy = Join-Path $dir 'copied.ico'
+        $copyRes = ConvertTo-ProfileIconFromImage -SourcePath $outFromPng -OutputPath $outCopy
+        $copyRes.Created | Should -BeTrue
+        $copyRes.Converted | Should -BeFalse
+        Test-Path -LiteralPath $outCopy -PathType Leaf | Should -BeTrue
+
+        # Reject invalid .ico and unsupported extension
+        $badIco = Join-Path $dir 'bad.ico'
+        Set-Content -LiteralPath $badIco -Value 'not-an-ico'
+        { ConvertTo-ProfileIconFromImage -SourcePath $badIco -OutputPath (Join-Path $dir 'x.ico') } | Should -Throw
+
+        $badExt = Join-Path $dir 'notes.txt'
+        Set-Content -LiteralPath $badExt -Value 'hello'
+        { ConvertTo-ProfileIconFromImage -SourcePath $badExt -OutputPath (Join-Path $dir 'y.ico') } | Should -Throw
+    }
 }

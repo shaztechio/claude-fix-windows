@@ -54,14 +54,24 @@ Available Commands:
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
   create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
     --color <#Hex>          Custom badge hex color (#RRGGBB; single profile only)
+    --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (single profile only)
+    --label <Char>          Custom badge character for generated .ico (single profile only)
     --claude-config-dir <P> Pair a CLAUDE_CONFIG_DIR path (single profile only)
     --user-data-dir <Path>  Custom --user-data-dir path (single profile only)
     --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation (for older MSIX builds)
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
+  launch <Name>           Launch a profile's isolated Claude Desktop window (alias: open)
+  icon <Name> [ImagePath] Change a profile's icon (.ico/.png/.jpg/.bmp) or badge color/label and rebuild launcher
+    --color <#Hex>          Regenerate colored badge .ico with a new hex color (#RRGGBB)
+    --label <Char>          Regenerate colored badge .ico with a custom letter/character
+    --rebuild               Recompile launcher WinExe and refresh shortcuts keeping current icon
+    --no-desktop            Skip creating/updating Desktop .lnk shortcut
   remove <Name>           Remove a profile launcher, icon, shortcuts, and config entry
     --purge-data            Also delete the profile's userDataDir / localAppDataDir
   import-default <Name>   Copy existing default Claude Desktop profile into an isolated profile
     --color <#Hex>          Custom badge hex color (#RRGGBB)
+    --icon <Path>           Custom .ico/.png/.jpg/.bmp image file
+    --label <Char>          Custom badge character for generated .ico
     --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation
     --no-desktop            Skip creating Desktop .lnk shortcut
     --source-dir <Path>     Explicit default profile directory to copy from
@@ -101,6 +111,8 @@ function ConvertFrom-CliArgumentList {
     $installRoot = Join-Path $env:USERPROFILE '.claude-fix'
     $profilesRoot = Join-Path $env:APPDATA 'Claude-Profiles'
     $color = ''
+    $iconPath = ''
+    $iconLabel = ''
     $claudeConfigDir = ''
     $userDataDir = ''
     $sourceDir = ''
@@ -111,6 +123,7 @@ function ConvertFrom-CliArgumentList {
     $openDefaultApps = $false
     $forceRestore = $false
     $removeSpike = $false
+    $rebuild = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -139,6 +152,9 @@ function ConvertFrom-CliArgumentList {
             '^(--remove-spike|-RemoveSpike)$' {
                 $removeSpike = $true
             }
+            '^(--rebuild|-Rebuild)$' {
+                $rebuild = $true
+            }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
                 $i++; $installRoot = $argList[$i]
@@ -150,6 +166,14 @@ function ConvertFrom-CliArgumentList {
             '^(--color|-Color)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --color requires a #RRGGBB value.' }
                 $i++; $color = $argList[$i]
+            }
+            '^(--icon|-Icon)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --icon requires a file path.' }
+                $i++; $iconPath = $argList[$i]
+            }
+            '^(--label|-Label)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --label requires a character/label value.' }
+                $i++; $iconLabel = $argList[$i]
             }
             '^(--claude-config-dir|-ClaudeConfigDir)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --claude-config-dir requires a path value.' }
@@ -189,6 +213,8 @@ function ConvertFrom-CliArgumentList {
         InstallRoot         = $installRoot
         ProfilesRoot        = $profilesRoot
         Color               = $color
+        IconPath            = $iconPath
+        IconLabel           = $iconLabel
         ClaudeConfigDir     = $claudeConfigDir
         UserDataDir         = $userDataDir
         SourceDir           = $sourceDir
@@ -199,6 +225,7 @@ function ConvertFrom-CliArgumentList {
         OpenDefaultApps     = $openDefaultApps
         ForceRestore        = $forceRestore
         RemoveSpike         = $removeSpike
+        Rebuild             = $rebuild
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -299,10 +326,12 @@ function Invoke-ClaudeFixCli {
             }
             if ($opts.Positional.Count -gt 1 -and (
                     -not [string]::IsNullOrWhiteSpace($opts.Color) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.IconPath) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.IconLabel) -or
                     -not [string]::IsNullOrWhiteSpace($opts.ClaudeConfigDir) -or
                     -not [string]::IsNullOrWhiteSpace($opts.UserDataDir)
                 )) {
-                Write-Error 'Options --color, --claude-config-dir, and --user-data-dir can only be used when creating a single profile.'
+                Write-Error 'Options --color, --icon, --label, --claude-config-dir, and --user-data-dir can only be used when creating a single profile.'
                 return 2
             }
 
@@ -316,6 +345,8 @@ function Invoke-ClaudeFixCli {
                         -IsolateLocalAppData:$opts.IsolateLocalAppData `
                         -ClaudeConfigDir $opts.ClaudeConfigDir `
                         -Color $opts.Color `
+                        -IconPath $opts.IconPath `
+                        -IconLabel $opts.IconLabel `
                         -NoDesktop:$opts.NoDesktop `
                         -StartMenuProgramsDir $opts.StartMenuDir `
                         -DesktopDir $opts.DesktopDir `
@@ -330,6 +361,59 @@ function Invoke-ClaudeFixCli {
                         Write-Host ("  Shortcut:  {0}" -f $lnk)
                     }
                 }
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
+        { $_ -in @('launch', 'open') } {
+            if ($opts.Positional.Count -ne 1) {
+                Write-Host 'Usage: claude-fix launch <Profile>' -ForegroundColor Yellow
+                return 2
+            }
+
+            try {
+                $res = Start-ClaudeFixProfile `
+                    -NameOrSlug $opts.Positional[0] `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot
+
+                Write-Host ("Launching Claude Desktop ({0})..." -f $res.Profile.name) -ForegroundColor Green
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
+        'icon' {
+            if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
+                Write-Host 'Usage: claude-fix icon <Profile> [<ImageOrIcoPath>] [--color <#Hex>] [--label <Char>] [--rebuild] [--no-desktop]' -ForegroundColor Yellow
+                return 2
+            }
+
+            $srcIcon = if ($opts.Positional.Count -eq 2) { $opts.Positional[1] } else { $opts.IconPath }
+            try {
+                $res = Set-ClaudeFixProfileIcon `
+                    -NameOrSlug $opts.Positional[0] `
+                    -SourceIconPath $srcIcon `
+                    -Color $opts.Color `
+                    -Label $opts.IconLabel `
+                    -Rebuild:$opts.Rebuild `
+                    -NoDesktop:$opts.NoDesktop `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -StartMenuProgramsDir $opts.StartMenuDir `
+                    -DesktopDir $opts.DesktopDir `
+                    -CSharpSourceRoot $script:CSharpSourceRoot
+
+                Write-Host ("Updated icon & rebuilt launcher for '{0}' (slug: {1})" -f $res.Profile.name, $res.Profile.slug) -ForegroundColor Green
+                Write-Host ("  Icon:      {0} ({1})" -f $res.Profile.iconPath, $res.Profile.color)
+                Write-Host ("  Launcher:  {0}" -f $res.Profile.launcherExePath)
                 return 0
             }
             catch {
@@ -382,6 +466,8 @@ function Invoke-ClaudeFixCli {
                     -ProfilesRoot $paths.ProfilesRoot `
                     -IsolateLocalAppData:$opts.IsolateLocalAppData `
                     -Color $opts.Color `
+                    -IconPath $opts.IconPath `
+                    -IconLabel $opts.IconLabel `
                     -NoDesktop:$opts.NoDesktop `
                     -StartMenuProgramsDir $opts.StartMenuDir `
                     -DesktopDir $opts.DesktopDir `
