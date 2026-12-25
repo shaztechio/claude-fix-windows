@@ -541,6 +541,9 @@ function New-ClaudeFixManagedProfile {
                 -ClaudeConfigDir ([string]$profileObj.claudeConfigDir) `
                 -BinDir $paths.BinDir `
                 -CliPath $cliCheck.Path
+            if ($null -ne $shimResult -and $shimResult.Created) {
+                $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
+            }
         }
         else {
             Write-Warning ("Paired CLAUDE_CONFIG_DIR '{0}', but Claude Code CLI was not found on PATH yet. Run 'claude-fix config-dir {1} <path>' after installing Claude Code CLI to generate shims." -f $profileObj.claudeConfigDir, $profileObj.slug)

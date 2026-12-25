@@ -240,6 +240,18 @@ Invoke-Pester -Path ./tests/PowerShell
 
 See [AGENTS.md](AGENTS.md) for contributor and coding-agent rules—all changes go through a **Pull Request** using [Conventional Commits](https://www.conventionalcommits.org/) for commit and PR titles.
 
+### Publishing to WinGet (`microsoft/winget-pkgs`)
+
+Each tagged GitHub Release (`v*`) compiles `claude-fix.exe` (`src/CSharp/Cli/Program.cs`), bundles it at the root of `claude-fix-windows-<tag>.zip`, and runs [`scripts/New-WingetManifest.ps1`](scripts/New-WingetManifest.ps1) to generate WinGet 1.10.0 portable ZIP manifests (`winget-manifests` CI artifact) with `NestedInstallerType: portable`, `RelativeFilePath: claude-fix.exe`, `ArchiveBinariesDependOnPath: true`, and the release SHA256.
+
+To generate manifests locally for a release:
+
+```powershell
+.\scripts\New-WingetManifest.ps1 -Version 1.0.1 -InstallerSha256 <SHA256_OF_RELEASE_ZIP>
+```
+
+Then validate and submit to `microsoft/winget-pkgs` (e.g., `winget validate --manifest .\winget-manifests\manifests\s\shaztechio\ClaudeFix\1.0.1` and `wingetcreate submit`).
+
 ---
 
 ## Phase 0 Diagnostic Spike

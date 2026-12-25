@@ -9,7 +9,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($siblingModule in @('Config', 'Profiles', 'Registry')) {
+foreach ($siblingModule in @('Config', 'Profiles', 'Registry', 'Shims')) {
     if (-not (Get-Module -Name $siblingModule)) {
         Import-Module (Join-Path $PSScriptRoot ($siblingModule + '.psm1')) -Global
     }
@@ -223,6 +223,9 @@ function Invoke-ClaudeFixSetup {
             }
         }
     }
+
+    # Ensure %USERPROFILE%\.claude-fix\bin is on User PATH (e.g. when installed via WinGet without install.ps1)
+    $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
 
     Write-Host ''
     Write-Host 'All set! Launch your profiles anytime from:' -ForegroundColor Green

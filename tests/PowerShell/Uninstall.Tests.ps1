@@ -565,4 +565,11 @@ Describe 'uninstall.ps1 end-to-end' {
         Test-Path -LiteralPath $script:SpikeRoot | Should -BeFalse
         Test-Path -LiteralPath $script:OtherShortcut | Should -BeTrue
     }
+
+    It 'Detects WinGet package installation paths cleanly' {
+        $fakeLocal = Join-Path $TestDrive ('wg-local-' + [guid]::NewGuid().ToString('N'))
+        $wgPkgPath = Join-Path $fakeLocal 'Microsoft\WinGet\Packages\shaztechio.ClaudeFix_Microsoft.Winget.Source_8wekyb3d8bbwe'
+        Test-IsWinGetPackagePath -Path $wgPkgPath -LocalAppData $fakeLocal | Should -BeTrue
+        Test-IsWinGetPackagePath -Path (Join-Path $fakeLocal 'Other\claude-fix') -LocalAppData $fakeLocal | Should -BeFalse
+    }
 }

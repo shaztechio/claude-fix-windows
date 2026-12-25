@@ -138,3 +138,110 @@ class MockClaudeCli {
         Test-Path -LiteralPath (Join-Path $script:BinDir 'claude-work.ps1') | Should -BeFalse
     }
 }
+
+Describe 'WinGet CLI wrapper (claude-fix.exe), User PATH initialization, and WinGet manifest generator' {
+    BeforeEach {
+        $script:WgGuid = [guid]::NewGuid().ToString('N')
+        $script:WgWork = Join-Path $TestDrive ('winget-' + $script:WgGuid)
+        $script:WgEnvSubKey = 'Software\ClaudeFixPesterWgEnv-' + $script:WgGuid
+        $script:WgEnvPsPath = 'HKCU:\' + $script:WgEnvSubKey
+        New-Item -ItemType Directory -Path $script:WgWork -Force | Out-Null
+    }
+
+    AfterEach {
+        if (Test-Path -LiteralPath $script:WgEnvPsPath) {
+            Remove-Item -LiteralPath $script:WgEnvPsPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'Initializes User PATH cleanly in an isolated HKCU subkey and skips non-default dirs on real Environment' {
+        $nonDefaultBin = Join-Path $script:WgWork 'bin'
+        $skipRes = Initialize-ClaudeFixUserPath -BinDir $nonDefaultBin
+        $skipRes.Skipped | Should -BeTrue
+        $skipRes.Changed | Should -BeFalse
+
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($script:WgEnvSubKey)
+        try {
+            $key.SetValue('Path', 'C:\Tools;%LOCALAPPDATA%\Programs', [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        }
+        finally {
+            $key.Dispose()
+        }
+
+        $defaultBin = Join-Path $env:USERPROFILE '.claude-fix\bin'
+        $res1 = Initialize-ClaudeFixUserPath -BinDir $defaultBin -EnvironmentSubKey $script:WgEnvSubKey
+        $res1.Skipped | Should -BeFalse
+        $res1.Changed | Should -BeTrue
+        $res1.ValueKind | Should -Be 'ExpandString'
+
+        # Idempotent second call does not duplicate
+        $res2 = Initialize-ClaudeFixUserPath -BinDir $defaultBin -EnvironmentSubKey $script:WgEnvSubKey
+        $res2.Changed | Should -BeFalse
+
+        $check = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:WgEnvSubKey, $false)
+        try {
+            $check.GetValueKind('Path') | Should -Be ([Microsoft.Win32.RegistryValueKind]::ExpandString)
+            $rawVal = $check.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $rawVal | Should -Be 'C:\Tools;%LOCALAPPDATA%\Programs;%USERPROFILE%\.claude-fix\bin'
+        }
+        finally {
+            $check.Dispose()
+        }
+    }
+
+    It 'Compiles claude-fix.exe CLI wrapper, forwards arguments, and propagates exit codes' {
+        $stageDir = Join-Path $script:WgWork 'pkg'
+        New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'claude-fix.ps1') -Destination (Join-Path $stageDir 'claude-fix.ps1') -Force
+        Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'src') -Destination (Join-Path $stageDir 'src') -Recurse -Force
+
+        $sharedCs = @(Get-ChildItem -LiteralPath (Join-Path $script:RepoRoot 'src\CSharp\Shared') -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
+        $cliCs = Join-Path $script:RepoRoot 'src\CSharp\Cli\Program.cs'
+        $cliExe = Join-Path $stageDir 'claude-fix.exe'
+
+        $null = Invoke-CscCompile `
+            -SourceFiles (@($sharedCs) + @($cliCs)) `
+            -OutputPath $cliExe `
+            -Target 'exe' `
+            -References @('System.Runtime.Serialization.dll', 'System.Xml.dll') `
+            -Optimize
+
+        Test-Path -LiteralPath $cliExe -PathType Leaf | Should -BeTrue
+
+        $verOut = & $cliExe --version
+        $LASTEXITCODE | Should -Be 0
+        ($verOut -join "`n") | Should -Match 'claude-fix-windows 1\.0\.0'
+
+        $null = & $cliExe not-a-real-cmd
+        $LASTEXITCODE | Should -Be 2
+    }
+
+    It 'Generates valid 3-file WinGet 1.10.0 manifests via scripts/New-WingetManifest.ps1' {
+        $manifestScript = Join-Path $script:RepoRoot 'scripts\New-WingetManifest.ps1'
+        . $manifestScript
+
+        $fakeSha = 'a' * 64
+        $outDir = Join-Path $script:WgWork 'winget-out'
+        $res = New-ClaudeFixWingetManifest `
+            -Version 'v1.0.1' `
+            -InstallerSha256 $fakeSha `
+            -OutputDir $outDir `
+            -ReleaseDate '2026-12-26'
+
+        $res.Created | Should -BeTrue
+        $res.PackageVersion | Should -Be '1.0.1'
+        @($res.Files).Count | Should -Be 3
+
+        $installerYaml = Get-Content -LiteralPath (Join-Path $res.ManifestDir 'shaztechio.ClaudeFix.installer.yaml') -Raw
+        $installerYaml | Should -Match 'InstallerType: zip'
+        $installerYaml | Should -Match 'NestedInstallerType: portable'
+        $installerYaml | Should -Match 'RelativeFilePath: claude-fix\.exe'
+        $installerYaml | Should -Match 'PortableCommandAlias: claude-fix'
+        $installerYaml | Should -Match 'ArchiveBinariesDependOnPath: true'
+        $installerYaml | Should -Match 'Architecture: neutral'
+        $installerYaml | Should -Match ('InstallerSha256: ' + ('A' * 64))
+
+        { New-ClaudeFixWingetManifest -Version 'bad-ver' -InstallerSha256 $fakeSha -OutputDir $outDir } | Should -Throw '*Invalid semantic version*'
+        { New-ClaudeFixWingetManifest -Version '1.0.1' -InstallerSha256 'short' -OutputDir $outDir } | Should -Throw '*Invalid SHA256*'
+    }
+}

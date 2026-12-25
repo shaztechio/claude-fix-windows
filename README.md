@@ -37,6 +37,15 @@ This verifies the release SHA256 checksum, installs into `%USERPROFILE%\.claude-
 1. Download the latest `claude-fix-windows-v*.zip` from [GitHub Releases](https://github.com/shaztechio/claude-fix-windows/releases/latest).
 2. Extract the zip and double-click **`setup.cmd`**.
 
+### Option 3 — WinGet (Windows Package Manager)
+
+```powershell
+winget install shaztechio.ClaudeFix
+claude-fix setup
+```
+
+> WinGet installs the `claude-fix.exe` portable CLI directly onto your `PATH`. Running `claude-fix setup` or `claude-fix config-dir` automatically ensures `%USERPROFILE%\.claude-fix\bin` is added to your User `PATH` so paired `claude-<slug>` Claude Code commands work immediately. *(Requires a release `v1.0.1+` once published to `microsoft/winget-pkgs`.)*
+
 > Prefer a non-interactive install? Run `.\install.ps1` from an extracted release folder, then run `claude-fix setup` (or `claude-fix create Work Personal` and `claude-fix oauth-router on`) whenever you're ready.
 
 ---
@@ -193,6 +202,9 @@ claude-fix clean
 
 # Also delete all isolated profile data
 claude-fix clean --purge-data
+
+# If you installed via WinGet, run winget uninstall AFTER `claude-fix clean`:
+winget uninstall shaztechio.ClaudeFix
 ```
 
 You can also run the standalone [uninstall.ps1](uninstall.ps1) script directly (`.\uninstall.ps1 -WhatIf` to preview changes first). Overwritten Windows registry settings are automatically restored, shortcuts and `PATH` entries are removed, and official Claude Desktop is left untouched.
