@@ -39,7 +39,10 @@ $script:DefaultExcludedCacheDirs = @(
     'CacheStorage',
     'ScriptCache',
     'blob_storage',
-    'logs'
+    'logs',
+    'vm_bundles',
+    'claude-code',
+    'claude-code-vm'
 )
 $script:ProfileStateMarkers = @(
     'Local State',

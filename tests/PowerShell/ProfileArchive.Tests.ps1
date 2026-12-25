@@ -99,7 +99,11 @@ Describe 'Managed profile ZIP export and import' {
             (Join-Path $prof.userDataDir 'Code Cache\js'), `
             (Join-Path $prof.userDataDir 'GPUCache'), `
             (Join-Path $prof.userDataDir 'Service Worker\CacheStorage'), `
-            (Join-Path $prof.userDataDir 'logs') -Force | Out-Null
+            (Join-Path $prof.userDataDir 'logs'), `
+            (Join-Path $prof.userDataDir 'vm_bundles\claudevm.bundle'), `
+            (Join-Path $prof.userDataDir 'claude-code\2.1.358'), `
+            (Join-Path $prof.userDataDir 'claude-code-vm\2.1.358'), `
+            (Join-Path $prof.userDataDir 'claude-code-sessions') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'Local State') -Value '{"os_crypt":{}}'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'Preferences') -Value '{"theme":"dark"}'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude_desktop_config.json') -Value '{"mcpServers":{}}'
@@ -109,6 +113,10 @@ Describe 'Managed profile ZIP export and import' {
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'GPUCache\shader.bin') -Value 'gpu-cache'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'Service Worker\CacheStorage\sw.bin') -Value 'sw-cache'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'logs\main.log') -Value 'log-line'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'vm_bundles\claudevm.bundle\rootfs.vhdx') -Value 'vm-disk'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude-code\2.1.358\claude.exe') -Value 'cli-bin'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude-code-vm\2.1.358\claude') -Value 'vm-cli-bin'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude-code-sessions\session.jsonl') -Value '{"msg":"hi"}'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'lockfile') -Value ''
         Set-Content -LiteralPath (Join-Path $prof.localAppDataDir 'isolated.txt') -Value 'local-data'
         Set-Content -LiteralPath (Join-Path $cliCfgDir 'settings.json') -Value '{"model":"opus"}'
@@ -150,6 +158,7 @@ Describe 'Managed profile ZIP export and import' {
         $entryNames | Should -Contain 'icon.ico'
         $entryNames | Should -Contain 'user-data/Preferences'
         $entryNames | Should -Contain 'user-data/claude_desktop_config.json'
+        $entryNames | Should -Contain 'user-data/claude-code-sessions/session.jsonl'
         $entryNames | Should -Contain 'local-appdata/isolated.txt'
         $entryNames | Should -Not -Contain 'user-data/lockfile'
         $entryNames | Should -Not -Contain 'user-data/Cache/data_0'
@@ -157,6 +166,9 @@ Describe 'Managed profile ZIP export and import' {
         $entryNames | Should -Not -Contain 'user-data/GPUCache/shader.bin'
         $entryNames | Should -Not -Contain 'user-data/Service Worker/CacheStorage/sw.bin'
         $entryNames | Should -Not -Contain 'user-data/logs/main.log'
+        $entryNames | Should -Not -Contain 'user-data/vm_bundles/claudevm.bundle/rootfs.vhdx'
+        $entryNames | Should -Not -Contain 'user-data/claude-code/2.1.358/claude.exe'
+        $entryNames | Should -Not -Contain 'user-data/claude-code-vm/2.1.358/claude'
         $entryNames | Should -Not -Contain 'user-data/LocalAppData/isolated.txt'
 
         # Existing zip must not be overwritten without -Force
@@ -185,6 +197,9 @@ Describe 'Managed profile ZIP export and import' {
         }
         $fullEntries | Should -Contain 'user-data/Cache/data_0'
         $fullEntries | Should -Contain 'user-data/logs/main.log'
+        $fullEntries | Should -Contain 'user-data/vm_bundles/claudevm.bundle/rootfs.vhdx'
+        $fullEntries | Should -Contain 'user-data/claude-code/2.1.358/claude.exe'
+        $fullEntries | Should -Contain 'user-data/claude-code-vm/2.1.358/claude'
         $fullEntries | Should -Contain 'claude-config/settings.json'
         $fullEntries | Should -Not -Contain 'user-data/lockfile'
 
