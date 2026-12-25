@@ -37,8 +37,16 @@ This verifies the release SHA256 checksum, installs into `%USERPROFILE%\.claude-
 claude-fix setup
 
 # Create or import more profiles
-claude-fix create Work Client --color "#4A90D9"
+claude-fix create Work Client
+claude-fix create Work --color "#4A90D9" --icon "C:\path\to\logo.png"
 claude-fix import-default Personal
+
+# Launch a profile from the terminal (or from Start Menu -> Claude Fix)
+claude-fix launch Work
+
+# Change a profile's taskbar & shortcut icon anytime (custom .png/.ico or badge color/letter)
+claude-fix icon Work "C:\path\to\company-logo.png"
+claude-fix icon Personal --color "#2EA8A8" --label "P"
 
 # See profiles, running state, and OAuth router status
 claude-fix list
@@ -57,8 +65,10 @@ claude-fix doctor
 | Command | Description |
 | :--- | :--- |
 | `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` OAuth router) |
-| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--color`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
-| `claude-fix import-default <Name>` | Copy your existing default Claude Desktop profile into an isolated profile without altering the original |
+| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
+| `claude-fix import-default <Name>` | Copy your existing default Claude Desktop profile into an isolated profile without altering the original (`--color`, `--icon`, `--label`, `--no-desktop`) |
+| `claude-fix launch <Name>` | Launch a profile's isolated Claude Desktop window (alias: `open`) |
+| `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp` or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
 | `claude-fix list [--json]` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` |
 | `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
 | `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair a Claude Code `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>` commands |
@@ -72,7 +82,7 @@ claude-fix doctor
 ## Good to Know
 
 - **Default Apps for `claude://` links:** On Windows 10/11, if browser sign-in or connector links keep opening the wrong window, run `claude-fix oauth-router on --open-default-apps` and select **Claude Fix Router** under **Choose defaults by link type → `claude`**.
-- **Separate taskbar buttons:** Windows may group all Claude Desktop windows under one taskbar icon. Disable taskbar combining in **Windows Taskbar Settings** to keep profile windows separate.
+- **Separate taskbar buttons & custom icons:** Each profile launcher automatically assigns a distinct Windows `AppUserModelID` (`ClaudeFix.Profile.<slug>`) and `RelaunchIconResource` to its window so every profile gets its own taskbar icon, colored badge (or custom `.png`/`.ico`), and **Pin to taskbar** support. Use `claude-fix icon <Name> ...` to change an icon anytime.
 - **Where files are stored:** Launchers, shims, and configuration live in `%USERPROFILE%\.claude-fix`, and isolated profile data lives in `%APPDATA%\Claude-Profiles`. Your official Claude Desktop installation is never modified.
 
 ---

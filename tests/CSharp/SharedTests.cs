@@ -60,6 +60,7 @@ namespace ClaudeFix.Tests
             Run("JsonStore persists and reloads config.json and state.json cleanly", TestJsonStoreRoundTrip);
             Run("ClaudePathResolver follows ManualOverride > Alias > MsixDirect > Legacy priority", TestClaudePathResolverPriority);
             Run("ProfileDetector probes lockfile, selects auto-route, computes picker default, and redacts URI query", TestProfileDetector);
+            Run("TaskbarIdentity builds valid AppUserModelID, RelaunchCommand, DisplayName, and IconResource", TestTaskbarIdentityHelpers);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -364,6 +365,36 @@ namespace ClaudeFix.Tests
                 if (Directory.Exists(tmpRoot))
                 {
                     Directory.Delete(tmpRoot, true);
+                }
+            }
+        }
+
+        private static void TestTaskbarIdentityHelpers()
+        {
+            AssertEqual("ClaudeFix.Profile.work", TaskbarIdentity.BuildAppUserModelId("work"), "AUMID mismatch");
+            AssertThrows<ArgumentException>(() => TaskbarIdentity.BuildAppUserModelId("Bad Slug"), "Reject invalid slug in AUMID");
+
+            string tmpIcon = Path.Combine(Path.GetTempPath(), "cf-tb-ico-" + Guid.NewGuid().ToString("N") + ".ico");
+            File.WriteAllText(tmpIcon, "");
+            try
+            {
+                ProfileConfig prof = new ProfileConfig
+                {
+                    Name = "Work",
+                    Slug = "work",
+                    IconPath = tmpIcon
+                };
+
+                AssertEqual("Claude (Work)", TaskbarIdentity.BuildRelaunchDisplayName(prof), "RelaunchDisplayName mismatch");
+                AssertEqual("\"C:\\Users\\Test\\.claude-fix\\launchers\\claude-work.exe\"", TaskbarIdentity.BuildRelaunchCommand(@"C:\Users\Test\.claude-fix\launchers\claude-work.exe"), "RelaunchCommand mismatch");
+                AssertEqual(Path.GetFullPath(tmpIcon) + ",0", TaskbarIdentity.BuildRelaunchIconResource(prof, @"C:\Fallback\claude-work.exe"), "RelaunchIconResource should prefer existing .ico");
+                AssertTrue(!TaskbarIdentity.ApplyToWindow(IntPtr.Zero, prof, @"C:\Fallback\claude-work.exe"), "IntPtr.Zero should return false safely");
+            }
+            finally
+            {
+                if (File.Exists(tmpIcon))
+                {
+                    File.Delete(tmpIcon);
                 }
             }
         }

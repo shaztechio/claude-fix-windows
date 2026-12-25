@@ -161,6 +161,12 @@ namespace ClaudeFix.Router
                     return 5;
                 }
 
+                // If the routed profile was cold-started, apply its per-profile taskbar identity.
+                string launcherExe = !string.IsNullOrWhiteSpace(selectedProfile.LauncherExePath)
+                    ? selectedProfile.LauncherExePath
+                    : Path.Combine(Path.Combine(installRoot, "launchers"), "claude-" + selectedProfile.Slug + ".exe");
+                TaskbarIdentity.WaitAndApplyToProcess(proc, selectedProfile, launcherExe, 15000);
+
                 return 0;
             }
             catch (Exception ex)

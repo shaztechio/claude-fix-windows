@@ -90,10 +90,10 @@ Scanning every `Claude.exe` process via WMI on each deep link is slow and clutte
 
 - **Mitigation:** Probe per-profile Electron `<userDataDir>\lockfile` (exclusively locked by the running profile on Windows) as the fast, deterministic primary check, and filter any process inspection by `ExecutablePath` to exclude `claude-code` / CLI binaries.
 
-### 5. Taskbar Grouping (`AppUserModelID`)
-Separate Start Menu and Desktop shortcuts with custom `.ico` icons work out of the box, but Electron/MSIX may override shortcut `AppUserModelID` values at runtime and group all windows under one taskbar button.
+### 5. Taskbar Grouping (`AppUserModelID`) & Custom Taskbar Icons
+By default, multiple Claude Desktop windows share the same MSIX `AppUserModelID` (`Claude_pzs8sxrjxfjjc!Claude`), causing Windows to collapse all profiles under one taskbar icon.
 
-- **Mitigation:** Disabling taskbar combining in Windows Taskbar Settings is the most reliable way to keep profile windows visually separate.
+- **Mitigation:** Implemented in `src/CSharp/Shared/TaskbarIdentity.cs` (compiled into both per-profile launchers and `claude-router.exe`). Right after launching Claude Desktop, the launcher locates the profile's visible top-level `HWND` and sets `System.AppUserModel.ID` (`ClaudeFix.Profile.<slug>`), `RelaunchCommand`, `RelaunchIconResource` (`claude-<slug>.ico,0`), and `RelaunchDisplayNameResource` (`Claude (<Name>)`) via `SHGetPropertyStoreForWindow` (using a 24-byte x64-safe `PROPVARIANT`). Verified on Windows 11 Build 26300 with MSIX `19.56994.1.0`: each profile appears as its own separate taskbar button with its custom colored badge (or `.png`/`.ico` converted via `IconGenerator.psm1`) and supports Pin to Taskbar.
 
 ### 6. Claude Code CLI vs. MSIX App Execution Alias
 Claude Desktop's MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe`) can shadow the standalone `claude` CLI on `PATH`.
@@ -203,7 +203,7 @@ To test profile isolation behavior on new Claude Desktop / Windows builds withou
 Before cutting a release tag (`v*`), verify these end-to-end checks on a Windows 10/11 machine with Claude Desktop installed:
 
 1. **Install & Doctor:** Run `.\install.ps1`, open a new terminal, and verify `claude-fix doctor` passes (`MsixAlias` / `claude-desktop.exe`, `csc.exe`, User `PATH`, Claude Code CLI).
-2. **Simultaneous Profiles:** Run `claude-fix create Work Personal`, launch both from Start Menu shortcuts, sign in with different accounts, and verify `claude-fix list` reports both `[running]`.
+2. **Simultaneous Profiles & Separate Taskbar Icons:** Run `claude-fix create Work Personal`, launch both via `claude-fix launch Work` / `claude-fix launch Personal` (or Start Menu shortcuts), verify each gets its own taskbar button with its colored badge icon, sign in with different accounts, and verify `claude-fix list` reports both `[running]`. Optionally test `claude-fix icon Work --color "#2EA8A8"` or a custom `.png` file.
 3. **OAuth / Connector Routing:** Run `claude-fix oauth-router on` (selecting **Claude Fix Router** in Default Apps if prompted). Trigger a `claude://` sign-in or connector link with 1 profile running (auto-routes silently) and with 2 profiles running (DPI-aware picker dialog opens; `1–9`/`Enter`/`Esc` work).
 4. **Claude Code Pairing:** Run `claude-fix config-dir Work C:\Users\<you>\.claude-work`, then run `claude-work --version` from both `cmd.exe` and PowerShell to verify `CLAUDE_CONFIG_DIR` isolation without `WindowsApps` shadowing.
 5. **Clean Uninstall:** Run `claude-fix clean` (or `.\uninstall.ps1 -WhatIf` then `.\uninstall.ps1`) and confirm `HKCU\Software\Classes\claude` is restored verbatim, shortcuts/PATH are removed, and profile data is preserved unless `--purge-data` is passed.

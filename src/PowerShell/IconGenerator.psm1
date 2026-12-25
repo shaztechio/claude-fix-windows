@@ -66,6 +66,123 @@ function Get-RoundedRectanglePath {
     return $path
 }
 
+function ConvertTo-BitmapFrameByte {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Drawing.Bitmap]$Bitmap,
+
+        [Parameter(Mandatory = $true)]
+        [int]$Size
+    )
+    $ms = New-Object System.IO.MemoryStream
+    $bw = $null
+    try {
+        if ($Size -ge 256) {
+            # Per Windows ICO spec, 256px frames are PNG-encoded
+            $Bitmap.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            return ,$ms.ToArray()
+        }
+
+        # Encode <= 48px frames as standard 32-bit BGRA DIB (required by inbox .NET 4.x csc.exe /win32icon)
+        $rect = New-Object System.Drawing.Rectangle(0, 0, $Size, $Size)
+        $bmpData = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $pixelBytes = New-Object byte[] ($Size * $Size * 4)
+        try {
+            $stride = $bmpData.Stride
+            for ($row = 0; $row -lt $Size; $row++) {
+                $srcPtr = [IntPtr]::Add($bmpData.Scan0, $row * $stride)
+                $dstOffset = ($Size - 1 - $row) * $Size * 4
+                [System.Runtime.InteropServices.Marshal]::Copy($srcPtr, $pixelBytes, $dstOffset, $Size * 4)
+            }
+        }
+        finally {
+            $Bitmap.UnlockBits($bmpData)
+        }
+
+        $andRowBytes = [int]([Math]::Floor((($Size + 31) / 32)) * 4)
+        $andMask = New-Object byte[] ($andRowBytes * $Size)
+        for ($y = 0; $y -lt $Size; $y++) {
+            for ($x = 0; $x -lt $Size; $x++) {
+                $alpha = $pixelBytes[(($y * $Size + $x) * 4) + 3]
+                if ($alpha -lt 128) {
+                    $byteIndex = ($y * $andRowBytes) + [int][Math]::Floor($x / 8)
+                    $bitMask = [byte](0x80 -shr ($x % 8))
+                    $andMask[$byteIndex] = [byte]($andMask[$byteIndex] -bor $bitMask)
+                }
+            }
+        }
+
+        $bw = New-Object System.IO.BinaryWriter($ms)
+        # BITMAPINFOHEADER (40 bytes)
+        $bw.Write([uint32]40)                                      # biSize
+        $bw.Write([int32]$Size)                                    # biWidth
+        $bw.Write([int32]($Size * 2))                              # biHeight (XOR + AND)
+        $bw.Write([uint16]1)                                       # biPlanes
+        $bw.Write([uint16]32)                                      # biBitCount
+        $bw.Write([uint32]0)                                       # biCompression (BI_RGB)
+        $bw.Write([uint32]($pixelBytes.Length + $andMask.Length))  # biSizeImage
+        $bw.Write([int32]0)                                        # biXPelsPerMeter
+        $bw.Write([int32]0)                                        # biYPelsPerMeter
+        $bw.Write([uint32]0)                                       # biClrUsed
+        $bw.Write([uint32]0)                                       # biClrImportant
+        $bw.Write($pixelBytes)
+        $bw.Write($andMask)
+        $bw.Flush()
+        return ,$ms.ToArray()
+    }
+    finally {
+        if ($null -ne $bw) { $bw.Dispose() }
+        $ms.Dispose()
+    }
+}
+
+function Write-MultiResIconFile {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$OutputPath,
+
+        [Parameter(Mandatory = $true)]
+        [object[]]$FrameList
+    )
+    $parent = Split-Path -Path $OutputPath -Parent
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+
+    $icoStream = New-Object System.IO.MemoryStream
+    $writer = New-Object System.IO.BinaryWriter($icoStream)
+    try {
+        # ICONDIR header (6 bytes): reserved=0, type=1 (ICO), count=N
+        $writer.Write([uint16]0)
+        $writer.Write([uint16]1)
+        $writer.Write([uint16]$FrameList.Count)
+
+        $offset = 6 + (16 * $FrameList.Count)
+        foreach ($frame in $FrameList) {
+            $dimByte = if ($frame.Size -ge 256) { [byte]0 } else { [byte]$frame.Size }
+            $writer.Write($dimByte)                 # bWidth
+            $writer.Write($dimByte)                 # bHeight
+            $writer.Write([byte]0)                  # bColorCount
+            $writer.Write([byte]0)                  # bReserved
+            $writer.Write([uint16]1)                # wPlanes
+            $writer.Write([uint16]32)               # wBitCount
+            $writer.Write([uint32]$frame.Bytes.Length)
+            $writer.Write([uint32]$offset)
+            $offset += $frame.Bytes.Length
+        }
+
+        foreach ($frame in $FrameList) {
+            $writer.Write([byte[]]$frame.Bytes)
+        }
+        $writer.Flush()
+        [System.IO.File]::WriteAllBytes($OutputPath, $icoStream.ToArray())
+    }
+    finally {
+        $writer.Dispose()
+        $icoStream.Dispose()
+    }
+}
+
 function ConvertTo-BadgeFrameByte {
     param(
         [Parameter(Mandatory = $true)]
@@ -86,8 +203,6 @@ function ConvertTo-BadgeFrameByte {
     $textBrush = $null
     $font = $null
     $sf = $null
-    $ms = $null
-    $bw = $null
 
     try {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -130,63 +245,9 @@ function ConvertTo-BadgeFrameByte {
         $g.DrawString($Glyph, $font, $textBrush, $textRect, $sf)
         $g.Flush()
 
-        $ms = New-Object System.IO.MemoryStream
-        if ($Size -ge 256) {
-            # Per Windows ICO spec, 256px frames are PNG-encoded
-            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-            return ,$ms.ToArray()
-        }
-
-        # Encode <= 48px frames as standard 32-bit BGRA DIB (required by inbox .NET 4.x csc.exe /win32icon)
-        $rect = New-Object System.Drawing.Rectangle(0, 0, $Size, $Size)
-        $bmpData = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-        $pixelBytes = New-Object byte[] ($Size * $Size * 4)
-        try {
-            $stride = $bmpData.Stride
-            for ($row = 0; $row -lt $Size; $row++) {
-                $srcPtr = [IntPtr]::Add($bmpData.Scan0, $row * $stride)
-                $dstOffset = ($Size - 1 - $row) * $Size * 4
-                [System.Runtime.InteropServices.Marshal]::Copy($srcPtr, $pixelBytes, $dstOffset, $Size * 4)
-            }
-        }
-        finally {
-            $bmp.UnlockBits($bmpData)
-        }
-
-        $andRowBytes = [int]([Math]::Floor((($Size + 31) / 32)) * 4)
-        $andMask = New-Object byte[] ($andRowBytes * $Size)
-        for ($y = 0; $y -lt $Size; $y++) {
-            for ($x = 0; $x -lt $Size; $x++) {
-                $alpha = $pixelBytes[(($y * $Size + $x) * 4) + 3]
-                if ($alpha -lt 128) {
-                    $byteIndex = ($y * $andRowBytes) + [int][Math]::Floor($x / 8)
-                    $bitMask = [byte](0x80 -shr ($x % 8))
-                    $andMask[$byteIndex] = [byte]($andMask[$byteIndex] -bor $bitMask)
-                }
-            }
-        }
-
-        $bw = New-Object System.IO.BinaryWriter($ms)
-        # BITMAPINFOHEADER (40 bytes)
-        $bw.Write([uint32]40)                                      # biSize
-        $bw.Write([int32]$Size)                                    # biWidth
-        $bw.Write([int32]($Size * 2))                              # biHeight (XOR + AND)
-        $bw.Write([uint16]1)                                       # biPlanes
-        $bw.Write([uint16]32)                                      # biBitCount
-        $bw.Write([uint32]0)                                       # biCompression (BI_RGB)
-        $bw.Write([uint32]($pixelBytes.Length + $andMask.Length))  # biSizeImage
-        $bw.Write([int32]0)                                        # biXPelsPerMeter
-        $bw.Write([int32]0)                                        # biYPelsPerMeter
-        $bw.Write([uint32]0)                                       # biClrUsed
-        $bw.Write([uint32]0)                                       # biClrImportant
-        $bw.Write($pixelBytes)
-        $bw.Write($andMask)
-        $bw.Flush()
-        return ,$ms.ToArray()
+        return ,(ConvertTo-BitmapFrameByte -Bitmap $bmp -Size $Size)
     }
     finally {
-        if ($null -ne $bw) { $bw.Dispose() }
-        if ($null -ne $ms) { $ms.Dispose() }
         if ($null -ne $sf) { $sf.Dispose() }
         if ($null -ne $font) { $font.Dispose() }
         if ($null -ne $textBrush) { $textBrush.Dispose() }
@@ -196,6 +257,113 @@ function ConvertTo-BadgeFrameByte {
         if ($null -ne $bgPath) { $bgPath.Dispose() }
         if ($null -ne $g) { $g.Dispose() }
         $bmp.Dispose()
+    }
+}
+
+function ConvertTo-ProfileIconFromImage {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SourcePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputPath,
+
+        [int[]]$SizeList = @(16, 32, 48, 256)
+    )
+    if ([string]::IsNullOrWhiteSpace($SourcePath) -or -not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
+        throw ("Icon source file not found: '{0}'" -f $SourcePath)
+    }
+
+    $fullSource = [System.IO.Path]::GetFullPath($SourcePath)
+    $fullOutput = [System.IO.Path]::GetFullPath($OutputPath)
+    $ext = ([System.IO.Path]::GetExtension($fullSource)).ToLowerInvariant()
+
+    if ($ext -notin @('.ico', '.png', '.jpg', '.jpeg', '.bmp', '.gif')) {
+        throw ("Unsupported icon file format '{0}'. Supported formats: .ico, .png, .jpg, .jpeg, .bmp, .gif." -f $ext)
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($fullOutput, ('Install custom profile icon from {0}' -f $fullSource))) {
+        return [pscustomobject]@{
+            OutputPath = $fullOutput
+            SourcePath = $fullSource
+            Converted  = ($ext -ne '.ico')
+            Created    = $false
+        }
+    }
+
+    if ($ext -eq '.ico') {
+        $rawBytes = [System.IO.File]::ReadAllBytes($fullSource)
+        if ($rawBytes.Length -lt 22 -or [BitConverter]::ToUInt16($rawBytes, 0) -ne 0 -or [BitConverter]::ToUInt16($rawBytes, 2) -ne 1 -or [BitConverter]::ToUInt16($rawBytes, 4) -lt 1) {
+            throw ("File '{0}' is not a valid Windows .ico file." -f $fullSource)
+        }
+        $parent = Split-Path -Path $fullOutput -Parent
+        if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+        if (-not [string]::Equals($fullSource, $fullOutput, [System.StringComparison]::OrdinalIgnoreCase)) {
+            [System.IO.File]::WriteAllBytes($fullOutput, $rawBytes)
+        }
+        return [pscustomobject]@{
+            OutputPath = $fullOutput
+            SourcePath = $fullSource
+            Converted  = $false
+            Created    = $true
+        }
+    }
+
+    $validSizes = @($SizeList | Where-Object { $_ -ge 16 -and $_ -le 256 } | Sort-Object -Unique)
+    if ($validSizes.Count -eq 0) {
+        throw 'At least one icon size between 16 and 256 must be provided.'
+    }
+
+    $srcImg = [System.Drawing.Image]::FromFile($fullSource)
+    try {
+        $frames = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($sz in $validSizes) {
+            $bmp = New-Object System.Drawing.Bitmap($sz, $sz, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $g = $null
+            try {
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+                $g.Clear([System.Drawing.Color]::Transparent)
+
+                # Aspect-preserving centered fit inside square icon canvas
+                $scale = [Math]::Min(([double]$sz / [double]$srcImg.Width), ([double]$sz / [double]$srcImg.Height))
+                $drawW = [float]([Math]::Max(1.0, $srcImg.Width * $scale))
+                $drawH = [float]([Math]::Max(1.0, $srcImg.Height * $scale))
+                $drawX = [float](($sz - $drawW) / 2.0)
+                $drawY = [float](($sz - $drawH) / 2.0)
+                $destRect = New-Object System.Drawing.RectangleF($drawX, $drawY, $drawW, $drawH)
+                $g.DrawImage($srcImg, $destRect)
+                $g.Flush()
+
+                $frameBytes = ConvertTo-BitmapFrameByte -Bitmap $bmp -Size $sz
+                $frames.Add([pscustomobject]@{
+                    Size  = $sz
+                    Bytes = $frameBytes
+                }) | Out-Null
+            }
+            finally {
+                if ($null -ne $g) { $g.Dispose() }
+                $bmp.Dispose()
+            }
+        }
+
+        Write-MultiResIconFile -OutputPath $fullOutput -FrameList $frames.ToArray()
+    }
+    finally {
+        $srcImg.Dispose()
+    }
+
+    return [pscustomobject]@{
+        OutputPath = $fullOutput
+        SourcePath = $fullSource
+        Converted  = $true
+        Created    = $true
     }
 }
 
@@ -231,11 +399,6 @@ function New-ProfileIcon {
         }
     }
 
-    $parent = Split-Path -Path $fullOutputPath -Parent
-    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
-
     $frames = New-Object 'System.Collections.Generic.List[object]'
     foreach ($sz in $validSizes) {
         $frameBytes = ConvertTo-BadgeFrameByte -Size $sz -Glyph $glyph -FillColor $fillColor
@@ -245,39 +408,7 @@ function New-ProfileIcon {
         }) | Out-Null
     }
 
-    $icoStream = New-Object System.IO.MemoryStream
-    $writer = New-Object System.IO.BinaryWriter($icoStream)
-    try {
-        # ICONDIR header (6 bytes): reserved=0, type=1 (ICO), count=N
-        $writer.Write([uint16]0)
-        $writer.Write([uint16]1)
-        $writer.Write([uint16]$frames.Count)
-
-        $offset = 6 + (16 * $frames.Count)
-        foreach ($frame in $frames) {
-            # Per ICO spec, 256px is encoded as byte value 0
-            $dimByte = if ($frame.Size -ge 256) { [byte]0 } else { [byte]$frame.Size }
-            $writer.Write($dimByte)                 # bWidth
-            $writer.Write($dimByte)                 # bHeight
-            $writer.Write([byte]0)                  # bColorCount
-            $writer.Write([byte]0)                  # bReserved
-            $writer.Write([uint16]1)                # wPlanes
-            $writer.Write([uint16]32)               # wBitCount
-            $writer.Write([uint32]$frame.Bytes.Length)
-            $writer.Write([uint32]$offset)
-            $offset += $frame.Bytes.Length
-        }
-
-        foreach ($frame in $frames) {
-            $writer.Write([byte[]]$frame.Bytes)
-        }
-        $writer.Flush()
-        [System.IO.File]::WriteAllBytes($fullOutputPath, $icoStream.ToArray())
-    }
-    finally {
-        $writer.Dispose()
-        $icoStream.Dispose()
-    }
+    Write-MultiResIconFile -OutputPath $fullOutputPath -FrameList $frames.ToArray()
 
     return [pscustomobject]@{
         OutputPath = $fullOutputPath
@@ -291,5 +422,6 @@ function New-ProfileIcon {
 Export-ModuleMember -Function @(
     'ConvertFrom-HexColor',
     'Get-ProfileBadgeGlyph',
-    'New-ProfileIcon'
+    'New-ProfileIcon',
+    'ConvertTo-ProfileIconFromImage'
 )
