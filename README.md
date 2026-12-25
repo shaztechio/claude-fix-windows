@@ -44,6 +44,9 @@ claude-fix import-default Personal
 # Launch a profile from the terminal (or from Start Menu -> Claude Fix)
 claude-fix launch Work
 
+# Rename an existing profile (updates shortcuts, launcher, CLI shims, and default data folder)
+claude-fix rename Work Acme
+
 # Export a profile (or the default Claude Desktop profile) to a .zip backup, and import it later
 claude-fix export Work "C:\Backups\work.zip"
 claude-fix export --default "C:\Backups\default.zip"
@@ -81,6 +84,7 @@ claude-fix doctor
 | `claude-fix export <Profile\|--default> [ZipPath]` | Export a managed profile or the default Claude Desktop profile to a `.zip` archive, excluding regenerable caches by default (`--default`, `--include-cache`, `--include-claude-config`, `--source-dir`, `--force`, `--json`) |
 | `claude-fix import <ZipPath> [Name\|--default]` | Import a `.zip` archive as a managed profile or restore it to the default Claude Desktop profile (`--default`, `--replace`, `--backup`, `--backup-path`, `--target-dir`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`, `--json`) |
 | `claude-fix launch <Name>` | Launch a profile's isolated Claude Desktop window (alias: `open`) |
+| `claude-fix rename <Name> <NewName>` | Rename a profile, update shortcuts/launcher/CLI shims, and move its default data folder (`--keep-data-dir`, `--keep-icon`, `--color`, `--icon`, `--label`, `--no-desktop`, `--json`) |
 | `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp`/`.exe`, use the official Claude icon (`--default`), or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
 | `claude-fix list [--json]` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` |
 | `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
