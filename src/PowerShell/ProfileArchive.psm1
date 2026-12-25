@@ -18,6 +18,8 @@ foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Profiles', 'Shims')) 
 $script:ArchiveFormatId = 'claude-fix-profile-archive'
 $script:ArchiveSchemaVersion = 1
 $script:ArchiveManifestName = 'claude-fix-export.json'
+$script:MaxExplorerZipEntryLength = 240
+$script:LongPathArchivePrefix = '_long-paths/'
 $script:MaxArchiveManifestBytes = 10MB
 $script:MaxArchiveIconBytes = 5MB
 $script:MaxArchiveEntryCount = 50000
@@ -43,7 +45,10 @@ $script:DefaultExcludedCacheDirs = @(
     'CacheStorage',
     'ScriptCache',
     'blob_storage',
-    'logs'
+    'logs',
+    'vm_bundles',
+    'claude-code',
+    'claude-code-vm'
 )
 $script:ProfileStateMarkers = @(
     'Local State',
@@ -55,6 +60,66 @@ $script:ProfileStateMarkers = @(
 function Initialize-ZipCompressionAssembly {
     Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+}
+
+function ConvertTo-ExtendedWindowsPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    if ($Path.StartsWith('\\?\', [System.StringComparison]::Ordinal)) {
+        return $Path
+    }
+    if ($Path.Length -lt 240) {
+        return $Path
+    }
+    if ($Path.StartsWith('\\', [System.StringComparison]::Ordinal)) {
+        return ('\\?\UNC\' + $Path.Substring(2))
+    }
+    return ('\\?\' + $Path)
+}
+
+function Get-ShortUtf8Hash {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Text
+    )
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))
+        $sb = New-Object System.Text.StringBuilder
+        for ($i = 0; $i -lt 4 -and $i -lt $bytes.Length; $i++) {
+            $null = $sb.Append($bytes[$i].ToString('x2'))
+        }
+        return $sb.ToString()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+function Remove-TempDirectoryTree {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$LiteralPath
+    )
+    if ([string]::IsNullOrWhiteSpace($LiteralPath)) {
+        return
+    }
+    if (-not $PSCmdlet.ShouldProcess($LiteralPath, 'Remove temporary directory tree')) {
+        return
+    }
+    try {
+        $extPath = ConvertTo-ExtendedWindowsPath -Path $LiteralPath
+        if ([System.IO.Directory]::Exists($extPath)) {
+            [System.IO.Directory]::Delete($extPath, $true)
+        }
+    }
+    catch {
+        Remove-Item -LiteralPath $LiteralPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Copy-StreamBounded {
@@ -83,6 +148,8 @@ function Copy-StreamBounded {
     }
     return $copied
 }
+
+
 function Test-ArchiveSafeEntryPath {
     param(
         [AllowNull()]
@@ -214,19 +281,29 @@ function Test-PathHasReparsePointAncestor {
         [string]$TargetPath
     )
     $normRoot = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($RootDir))
-    $curr = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($TargetPath))
+    $curr = Format-NormalizedPath -Path $TargetPath
 
     while ($true) {
-        if (Test-Path -LiteralPath $curr) {
-            $item = Get-Item -LiteralPath $curr -Force -ErrorAction SilentlyContinue
-            if ($null -ne $item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
-                return $true
+        $extCurr = ConvertTo-ExtendedWindowsPath -Path $curr
+        if ([System.IO.Directory]::Exists($extCurr) -or [System.IO.File]::Exists($extCurr)) {
+            try {
+                $attrs = [System.IO.File]::GetAttributes($extCurr)
+                if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    return $true
+                }
+            }
+            catch {
+                Write-Verbose ("Could not read attributes for '{0}': {1}" -f $curr, $_.Exception.Message)
             }
         }
         if ([string]::Equals($curr, $normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
             break
         }
-        $parent = Split-Path -Path $curr -Parent
+        $lastSlash = $curr.LastIndexOf('\')
+        if ($lastSlash -le 2) {
+            break
+        }
+        $parent = $curr.Substring(0, $lastSlash)
         if ([string]::IsNullOrWhiteSpace($parent) -or [string]::Equals($parent, $curr, [System.StringComparison]::OrdinalIgnoreCase)) {
             break
         }
@@ -265,19 +342,29 @@ function Clear-DirectoryContentsSafely {
     $stack.Push($fullPath)
     while ($stack.Count -gt 0) {
         $curr = $stack.Pop()
-        $children = @(Get-ChildItem -LiteralPath $curr -Directory -Force -ErrorAction Stop)
+        $currInfo = New-Object System.IO.DirectoryInfo((ConvertTo-ExtendedWindowsPath -Path $curr))
+        $children = @($currInfo.GetDirectories())
         foreach ($child in $children) {
+            $childPath = Join-Path $curr $child.Name
             if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-                [System.IO.Directory]::Delete($child.FullName, $false)
+                [System.IO.Directory]::Delete((ConvertTo-ExtendedWindowsPath -Path $childPath), $false)
             }
             else {
-                $stack.Push($child.FullName)
+                $stack.Push($childPath)
             }
         }
     }
 
-    foreach ($entry in @(Get-ChildItem -LiteralPath $fullPath -Force -ErrorAction Stop)) {
-        Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+    $rootDirInfo = New-Object System.IO.DirectoryInfo((ConvertTo-ExtendedWindowsPath -Path $fullPath))
+    foreach ($entry in @($rootDirInfo.GetFileSystemInfos())) {
+        $entryPath = Join-Path $fullPath $entry.Name
+        $extEntryPath = ConvertTo-ExtendedWindowsPath -Path $entryPath
+        if ($entry -is [System.IO.DirectoryInfo]) {
+            [System.IO.Directory]::Delete($extEntryPath, $true)
+        }
+        else {
+            [System.IO.File]::Delete($extEntryPath)
+        }
     }
     return $true
 }
@@ -295,7 +382,10 @@ function Add-DirectoryToZipArchive {
 
         [switch]$IncludeCache,
 
-        [string]$ExcludeSubPath = ''
+        [string]$ExcludeSubPath = '',
+
+        [AllowNull()]
+        [System.Collections.Generic.List[object]]$LongPathMap = $null
     )
     $fullSrc = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($SourceDir))
     if (-not (Test-Path -LiteralPath $fullSrc -PathType Container)) {
@@ -317,18 +407,27 @@ function Add-DirectoryToZipArchive {
     while ($dirQueue.Count -gt 0) {
         $relDir = $dirQueue.Dequeue()
         $currSrc = if ([string]::IsNullOrEmpty($relDir)) { $fullSrc } else { Join-Path $fullSrc $relDir }
-        $entries = @(Get-ChildItem -LiteralPath $currSrc -Force -ErrorAction SilentlyContinue)
+        $entries = @()
+        try {
+            $dirInfo = New-Object System.IO.DirectoryInfo((ConvertTo-ExtendedWindowsPath -Path $currSrc))
+            $entries = @($dirInfo.GetFileSystemInfos())
+        }
+        catch {
+            Write-Warning ("Skipped unreadable directory '{0}': {1}" -f $relDir, $_.Exception.Message)
+            continue
+        }
 
         foreach ($entry in $entries) {
             $childRel = if ([string]::IsNullOrEmpty($relDir)) { $entry.Name } else { Join-Path $relDir $entry.Name }
+            $childFull = Join-Path $currSrc $entry.Name
 
             if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
                 $skipped.Add($childRel) | Out-Null
                 continue
             }
 
-            if ($entry.PSIsContainer) {
-                $normChildFull = Format-NormalizedPath -Path $entry.FullName
+            if ($entry -is [System.IO.DirectoryInfo]) {
+                $normChildFull = Format-NormalizedPath -Path $childFull
                 if (-not [string]::IsNullOrEmpty($normExcludeSub) -and [string]::Equals($normChildFull, $normExcludeSub, [System.StringComparison]::OrdinalIgnoreCase)) {
                     continue
                 }
@@ -346,19 +445,37 @@ function Add-DirectoryToZipArchive {
 
                 $entryRelSlash = $childRel.Replace('\', '/')
                 $zipEntryName = if ([string]::IsNullOrEmpty($cleanPrefix)) { $entryRelSlash } else { $cleanPrefix + '/' + $entryRelSlash }
+                $isLongPathMapped = $false
+                $actualArchiveEntry = $zipEntryName
+
+                if ($null -ne $LongPathMap -and $zipEntryName.Length -gt $script:MaxExplorerZipEntryLength) {
+                    $hash8 = Get-ShortUtf8Hash -Text $zipEntryName
+                    $idxText = ($LongPathMap.Count + 1).ToString('D4')
+                    $actualArchiveEntry = '{0}{1}-{2}.dat' -f $script:LongPathArchivePrefix, $idxText, $hash8
+                    $isLongPathMapped = $true
+                }
+
                 $srcStream = $null
                 $dstStream = $null
                 try {
                     $srcStream = [System.IO.File]::Open(
-                        $entry.FullName,
+                        (ConvertTo-ExtendedWindowsPath -Path $childFull),
                         [System.IO.FileMode]::Open,
                         [System.IO.FileAccess]::Read,
                         [System.IO.FileShare]::ReadWrite
                     )
-                    $zipEntry = $ZipArchive.CreateEntry($zipEntryName, [System.IO.Compression.CompressionLevel]::Optimal)
+                    $zipEntry = $ZipArchive.CreateEntry($actualArchiveEntry, [System.IO.Compression.CompressionLevel]::Optimal)
                     $dstStream = $zipEntry.Open()
                     $srcStream.CopyTo($dstStream)
                     $filesAdded++
+
+                    if ($isLongPathMapped) {
+                        $LongPathMap.Add([ordered]@{
+                            archiveEntry = $actualArchiveEntry
+                            prefix       = $cleanPrefix
+                            relativePath = $entryRelSlash
+                        }) | Out-Null
+                    }
                 }
                 catch {
                     Write-Warning ("Skipped locked or unreadable file '{0}': {1}" -f $childRel, $_.Exception.Message)
@@ -455,6 +572,24 @@ function Get-ClaudeFixArchiveInfo {
                 throw ("Unsupported archive manifest format in '{0}'." -f $fullArchive)
             }
 
+            $manifestLongPaths = @()
+            if ($manifest.PSObject.Properties['longPathEntries'] -and $null -ne $manifest.longPathEntries) {
+                $manifestLongPaths = @($manifest.longPathEntries)
+                foreach ($lp in $manifestLongPaths) {
+                    if ($null -eq $lp) { continue }
+                    $lpPrefix = if ($lp.PSObject.Properties['prefix']) { [string]$lp.prefix } else { '' }
+                    if ([string]::Equals($lpPrefix, 'user-data', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $hasUserData = $true
+                    }
+                    elseif ([string]::Equals($lpPrefix, 'local-appdata', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $hasLocalAppData = $true
+                    }
+                    elseif ([string]::Equals($lpPrefix, 'claude-config', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $hasClaudeConfig = $true
+                    }
+                }
+            }
+
             return [pscustomobject]@{
                 ArchivePath      = $fullArchive
                 IsStructured     = $true
@@ -464,6 +599,7 @@ function Get-ClaudeFixArchiveInfo {
                 HasLocalAppData  = $hasLocalAppData
                 HasIcon          = $hasIcon
                 HasClaudeConfig  = $hasClaudeConfig
+                LongPathEntries  = $manifestLongPaths
                 RawStripPrefix   = ''
                 HasProfileMarker = $hasUserData
                 TotalFileEntries = $fileEntryNames.Count
@@ -516,6 +652,7 @@ function Get-ClaudeFixArchiveInfo {
             HasLocalAppData  = $false
             HasIcon          = $false
             HasClaudeConfig  = $false
+            LongPathEntries  = @()
             RawStripPrefix   = $rawStripPrefix
             HasProfileMarker = $hasProfileMarker
             TotalFileEntries = $fileEntryNames.Count
@@ -539,19 +676,22 @@ function Expand-ZipPrefixToDirectory {
         [Parameter(Mandatory = $true)]
         [string]$DestinationDir,
 
+        [AllowNull()]
+        [object[]]$LongPathEntries = @(),
+
         [int64]$MaxTotalBytes = $script:MaxArchiveExtractedBytes,
 
         [int]$MaxEntries = $script:MaxArchiveEntryCount
     )
     $normDst = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($DestinationDir))
-    if (-not (Test-Path -LiteralPath $normDst)) {
-        New-Item -ItemType Directory -Path $normDst -Force | Out-Null
-    }
+    $null = [System.IO.Directory]::CreateDirectory((ConvertTo-ExtendedWindowsPath -Path $normDst))
     $normDstPrefix = $normDst + '\'
 
     $cleanPrefix = ''
+    $prefixKey = ''
     if (-not [string]::IsNullOrEmpty($EntryPrefix)) {
-        $cleanPrefix = $EntryPrefix.Replace('\', '/').TrimEnd('/') + '/'
+        $prefixKey = $EntryPrefix.Replace('\', '/').Trim('/')
+        $cleanPrefix = $prefixKey + '/'
     }
 
     $extracted = 0
@@ -579,7 +719,9 @@ function Expand-ZipPrefixToDirectory {
             continue
         }
 
-        $leafName = [System.IO.Path]::GetFileName($relPath.Replace('/', '\'))
+        $winRelPath = $relPath.Replace('/', '\')
+        $leafIdx = $winRelPath.LastIndexOf('\')
+        $leafName = if ($leafIdx -ge 0) { $winRelPath.Substring($leafIdx + 1) } else { $winRelPath }
         if ($script:AlwaysSkipFileNames -contains $leafName) {
             $skipped.Add($relPath) | Out-Null
             continue
@@ -589,31 +731,93 @@ function Expand-ZipPrefixToDirectory {
             throw ("Archive extraction exceeds maximum allowed file count ({0}) (SEC-15)." -f $MaxEntries)
         }
 
-        $winRelPath = $relPath.Replace('/', '\')
-        $destFile = [System.IO.Path]::GetFullPath((Join-Path $normDst $winRelPath))
+        # $relPath already passed Test-ArchiveSafeEntryPath (no '.', '..', ':', or leading slash)
+        $destFile = $normDstPrefix + $winRelPath
         if (-not $destFile.StartsWith($normDstPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw ("Archive entry escapes destination directory: '{0}'" -f $entry.FullName)
         }
 
-        $parentDir = Split-Path -Path $destFile -Parent
+        $parentIdx = $destFile.LastIndexOf('\')
+        $parentDir = $destFile.Substring(0, $parentIdx)
         if (Test-PathHasReparsePointAncestor -RootDir $normDst -TargetPath $parentDir) {
             throw ("Refusing to extract through a reparse point under '{0}'." -f $parentDir)
         }
-        if (-not (Test-Path -LiteralPath $parentDir)) {
-            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-        }
+        $null = [System.IO.Directory]::CreateDirectory((ConvertTo-ExtendedWindowsPath -Path $parentDir))
 
         $srcStream = $null
         $dstStream = $null
         try {
             $srcStream = $entry.Open()
-            $dstStream = [System.IO.File]::Open($destFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            $dstStream = [System.IO.File]::Open((ConvertTo-ExtendedWindowsPath -Path $destFile), [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
             $totalExtractedBytes += Copy-StreamBounded -SourceStream $srcStream -DestinationStream $dstStream -MaxBytes $MaxTotalBytes -AlreadyCopiedBytes $totalExtractedBytes -ContextLabel 'Archive extraction'
             $extracted++
         }
         finally {
             if ($null -ne $dstStream) { $dstStream.Dispose() }
             if ($null -ne $srcStream) { $srcStream.Dispose() }
+        }
+    }
+
+    # Restore any remapped >240-char long-path entries belonging to this prefix
+    if ($null -ne $LongPathEntries -and -not [string]::IsNullOrEmpty($prefixKey)) {
+        foreach ($lpItem in @($LongPathEntries)) {
+            if ($null -eq $lpItem) { continue }
+            $itemPrefix = if ($lpItem.PSObject.Properties['prefix']) { [string]$lpItem.prefix } else { '' }
+            if (-not [string]::Equals($itemPrefix, $prefixKey, [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+
+            $archiveEntryName = if ($lpItem.PSObject.Properties['archiveEntry']) { ([string]$lpItem.archiveEntry).Replace('\', '/') } else { '' }
+            $origRelPath = if ($lpItem.PSObject.Properties['relativePath']) { ([string]$lpItem.relativePath).Replace('\', '/') } else { '' }
+
+            if (-not $archiveEntryName.StartsWith($script:LongPathArchivePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-ArchiveSafeEntryPath -EntryFullName $archiveEntryName)) {
+                throw ("Archive manifest contains an unsafe long-path archiveEntry: '{0}'" -f $archiveEntryName)
+            }
+            if (-not (Test-ArchiveSafeEntryPath -EntryFullName $origRelPath)) {
+                throw ("Archive manifest contains an unsafe long-path relativePath: '{0}'" -f $origRelPath)
+            }
+
+            $winRelPath = $origRelPath.Replace('/', '\')
+            $leafIdx = $winRelPath.LastIndexOf('\')
+            $leafName = if ($leafIdx -ge 0) { $winRelPath.Substring($leafIdx + 1) } else { $winRelPath }
+            if ($script:AlwaysSkipFileNames -contains $leafName) {
+                $skipped.Add($origRelPath) | Out-Null
+                continue
+            }
+
+            if ($extracted -ge $MaxEntries) {
+                throw ("Archive extraction exceeds maximum allowed file count ({0}) (SEC-15)." -f $MaxEntries)
+            }
+
+            $mappedEntry = $ZipArchive.GetEntry($archiveEntryName)
+            if ($null -eq $mappedEntry) {
+                throw ("Archive is missing mapped long-path entry '{0}'." -f $archiveEntryName)
+            }
+
+            $destFile = $normDstPrefix + $winRelPath
+            if (-not $destFile.StartsWith($normDstPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw ("Mapped long-path entry escapes destination directory: '{0}'" -f $origRelPath)
+            }
+
+            $parentIdx = $destFile.LastIndexOf('\')
+            $parentDir = $destFile.Substring(0, $parentIdx)
+            if (Test-PathHasReparsePointAncestor -RootDir $normDst -TargetPath $parentDir) {
+                throw ("Refusing to extract through a reparse point under '{0}'." -f $parentDir)
+            }
+            $null = [System.IO.Directory]::CreateDirectory((ConvertTo-ExtendedWindowsPath -Path $parentDir))
+
+            $srcStream = $null
+            $dstStream = $null
+            try {
+                $srcStream = $mappedEntry.Open()
+                $dstStream = [System.IO.File]::Open((ConvertTo-ExtendedWindowsPath -Path $destFile), [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                $totalExtractedBytes += Copy-StreamBounded -SourceStream $srcStream -DestinationStream $dstStream -MaxBytes $MaxTotalBytes -AlreadyCopiedBytes $totalExtractedBytes -ContextLabel 'Archive extraction'
+                $extracted++
+            }
+            finally {
+                if ($null -ne $dstStream) { $dstStream.Dispose() }
+                if ($null -ne $srcStream) { $srcStream.Dispose() }
+            }
         }
     }
 
@@ -668,8 +872,8 @@ function Copy-StagedDirectoryWithRollback {
         throw
     }
     finally {
-        if ($null -ne $rollbackDir -and (Test-Path -LiteralPath $rollbackDir)) {
-            Remove-Item -LiteralPath $rollbackDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($null -ne $rollbackDir) {
+            Remove-TempDirectoryTree -LiteralPath $rollbackDir
         }
     }
 }
@@ -839,6 +1043,7 @@ function Export-ClaudeFixProfile {
     $zip = $null
     $totalIncluded = 0
     $allSkipped = New-Object 'System.Collections.Generic.List[string]'
+    $longPathEntries = New-Object 'System.Collections.Generic.List[object]'
     $includedLocalAppData = $false
     $includedIcon = $false
     $includedClaudeConfig = $false
@@ -856,7 +1061,8 @@ function Export-ClaudeFixProfile {
             -SourceDir $sourceUserDataDir `
             -EntryPrefix 'user-data' `
             -IncludeCache:$IncludeCache `
-            -ExcludeSubPath $excludeLocalInsideUserData
+            -ExcludeSubPath $excludeLocalInsideUserData `
+            -LongPathMap $longPathEntries
 
         $totalIncluded += $userRes.FilesIncluded
         foreach ($s in @($userRes.Skipped)) { $allSkipped.Add($s) | Out-Null }
@@ -866,7 +1072,8 @@ function Export-ClaudeFixProfile {
                 -ZipArchive $zip `
                 -SourceDir $sourceLocalAppDataDir `
                 -EntryPrefix 'local-appdata' `
-                -IncludeCache:$IncludeCache
+                -IncludeCache:$IncludeCache `
+                -LongPathMap $longPathEntries
 
             $totalIncluded += $localRes.FilesIncluded
             $includedLocalAppData = $true
@@ -894,7 +1101,8 @@ function Export-ClaudeFixProfile {
                 -ZipArchive $zip `
                 -SourceDir $sourceClaudeConfigDir `
                 -EntryPrefix 'claude-config' `
-                -IncludeCache:$IncludeCache
+                -IncludeCache:$IncludeCache `
+                -LongPathMap $longPathEntries
 
             $totalIncluded += $cfgRes.FilesIncluded
             $includedClaudeConfig = $true
@@ -902,12 +1110,12 @@ function Export-ClaudeFixProfile {
         }
 
         $manifestPayload = [ordered]@{
-            format        = $script:ArchiveFormatId
-            schemaVersion = $script:ArchiveSchemaVersion
-            exportedAt    = (Get-Date).ToUniversalTime().ToString('o')
-            sourceType    = $sourceType
-            sourceKind    = $sourceKind
-            profile       = [ordered]@{
+            format          = $script:ArchiveFormatId
+            schemaVersion   = $script:ArchiveSchemaVersion
+            exportedAt      = (Get-Date).ToUniversalTime().ToString('o')
+            sourceType      = $sourceType
+            sourceKind      = $sourceKind
+            profile         = [ordered]@{
                 name                = $profileName
                 slug                = if ($DefaultProfile) { $null } else { $profileSlug }
                 color               = $profileColor
@@ -916,9 +1124,10 @@ function Export-ClaudeFixProfile {
                 hasLocalAppData     = $includedLocalAppData
                 hasClaudeConfig     = $includedClaudeConfig
             }
-            cacheExcluded = (-not [bool]$IncludeCache)
-            filesIncluded = $totalIncluded
-            filesSkipped  = $allSkipped.Count
+            cacheExcluded   = (-not [bool]$IncludeCache)
+            filesIncluded   = $totalIncluded
+            filesSkipped    = $allSkipped.Count
+            longPathEntries = @($longPathEntries.ToArray())
         }
         $manifestJson = (ConvertTo-Json -InputObject $manifestPayload -Depth 6) + "`n"
         $manifestEntry = $zip.CreateEntry($script:ArchiveManifestName, [System.IO.Compression.CompressionLevel]::Optimal)
@@ -965,6 +1174,7 @@ function Export-ClaudeFixProfile {
         IncludedClaudeConfig = $includedClaudeConfig
         FilesIncluded        = $totalIncluded
         FilesSkipped         = $allSkipped.Count
+        LongPathEntriesCount = $longPathEntries.Count
         Skipped              = @($allSkipped.ToArray())
         ArchiveSizeBytes     = $archiveSize
     }
@@ -1131,12 +1341,12 @@ function Import-ClaudeFixProfile {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($info.ArchivePath)
         try {
             $userPrefix = if ($info.IsStructured) { 'user-data/' } else { $info.RawStripPrefix }
-            $uRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix $userPrefix -DestinationDir $stageUserData
+            $uRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix $userPrefix -DestinationDir $stageUserData -LongPathEntries $info.LongPathEntries
             $userDataCount = $uRes.FilesExtracted
             foreach ($s in @($uRes.Skipped)) { $allSkipped.Add($s) | Out-Null }
 
             if ($info.IsStructured -and $info.HasLocalAppData) {
-                $lRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix 'local-appdata/' -DestinationDir $stageLocalAppData
+                $lRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix 'local-appdata/' -DestinationDir $stageLocalAppData -LongPathEntries $info.LongPathEntries
                 $localAppDataCount = $lRes.FilesExtracted
                 foreach ($s in @($lRes.Skipped)) { $allSkipped.Add('local-appdata/' + $s) | Out-Null }
             }
@@ -1160,7 +1370,7 @@ function Import-ClaudeFixProfile {
             }
 
             if ($info.IsStructured -and $info.HasClaudeConfig -and -not [string]::IsNullOrWhiteSpace($ClaudeConfigDir)) {
-                $cRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix 'claude-config/' -DestinationDir $stageClaudeConfig
+                $cRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix 'claude-config/' -DestinationDir $stageClaudeConfig -LongPathEntries $info.LongPathEntries
                 $claudeConfigCount = $cRes.FilesExtracted
                 foreach ($s in @($cRes.Skipped)) { $allSkipped.Add('claude-config/' + $s) | Out-Null }
             }
@@ -1328,9 +1538,7 @@ function Import-ClaudeFixProfile {
         }
     }
     finally {
-        if (Test-Path -LiteralPath $stageRoot) {
-            Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Remove-TempDirectoryTree -LiteralPath $stageRoot
     }
 }
 
@@ -1415,7 +1623,7 @@ function Import-ClaudeFixArchiveToDefault {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($info.ArchivePath)
         try {
             $userPrefix = if ($info.IsStructured) { 'user-data/' } else { $info.RawStripPrefix }
-            $uRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix $userPrefix -DestinationDir $stageUserData
+            $uRes = Expand-ZipPrefixToDirectory -ZipArchive $zip -EntryPrefix $userPrefix -DestinationDir $stageUserData -LongPathEntries $info.LongPathEntries
         }
         finally {
             $zip.Dispose()
@@ -1452,9 +1660,7 @@ function Import-ClaudeFixArchiveToDefault {
         }
     }
     finally {
-        if (Test-Path -LiteralPath $stageRoot) {
-            Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Remove-TempDirectoryTree -LiteralPath $stageRoot
     }
 }
 

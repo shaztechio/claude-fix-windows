@@ -137,7 +137,11 @@ Describe 'Managed profile ZIP export and import' {
             (Join-Path $prof.userDataDir 'Code Cache\js'), `
             (Join-Path $prof.userDataDir 'GPUCache'), `
             (Join-Path $prof.userDataDir 'Service Worker\CacheStorage'), `
-            (Join-Path $prof.userDataDir 'logs') -Force | Out-Null
+            (Join-Path $prof.userDataDir 'logs'), `
+            (Join-Path $prof.userDataDir 'vm_bundles\claudevm.bundle'), `
+            (Join-Path $prof.userDataDir 'claude-code\2.1.358'), `
+            (Join-Path $prof.userDataDir 'claude-code-vm\2.1.358'), `
+            (Join-Path $prof.userDataDir 'claude-code-sessions') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'Local State') -Value '{"os_crypt":{}}'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'Preferences') -Value '{"theme":"dark"}'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude_desktop_config.json') -Value '{"mcpServers":{}}'
@@ -147,6 +151,10 @@ Describe 'Managed profile ZIP export and import' {
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'GPUCache\shader.bin') -Value 'gpu-cache'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'Service Worker\CacheStorage\sw.bin') -Value 'sw-cache'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'logs\main.log') -Value 'log-line'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'vm_bundles\claudevm.bundle\rootfs.vhdx') -Value 'vm-disk'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude-code\2.1.358\claude.exe') -Value 'cli-bin'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude-code-vm\2.1.358\claude') -Value 'vm-cli-bin'
+        Set-Content -LiteralPath (Join-Path $prof.userDataDir 'claude-code-sessions\session.jsonl') -Value '{"msg":"hi"}'
         Set-Content -LiteralPath (Join-Path $prof.userDataDir 'lockfile') -Value ''
         Set-Content -LiteralPath (Join-Path $prof.localAppDataDir 'isolated.txt') -Value 'local-data'
         Set-Content -LiteralPath (Join-Path $cliCfgDir 'settings.json') -Value '{"model":"opus"}'
@@ -188,6 +196,7 @@ Describe 'Managed profile ZIP export and import' {
         $entryNames | Should -Contain 'icon.ico'
         $entryNames | Should -Contain 'user-data/Preferences'
         $entryNames | Should -Contain 'user-data/claude_desktop_config.json'
+        $entryNames | Should -Contain 'user-data/claude-code-sessions/session.jsonl'
         $entryNames | Should -Contain 'local-appdata/isolated.txt'
         $entryNames | Should -Not -Contain 'user-data/lockfile'
         $entryNames | Should -Not -Contain 'user-data/Cache/data_0'
@@ -195,6 +204,9 @@ Describe 'Managed profile ZIP export and import' {
         $entryNames | Should -Not -Contain 'user-data/GPUCache/shader.bin'
         $entryNames | Should -Not -Contain 'user-data/Service Worker/CacheStorage/sw.bin'
         $entryNames | Should -Not -Contain 'user-data/logs/main.log'
+        $entryNames | Should -Not -Contain 'user-data/vm_bundles/claudevm.bundle/rootfs.vhdx'
+        $entryNames | Should -Not -Contain 'user-data/claude-code/2.1.358/claude.exe'
+        $entryNames | Should -Not -Contain 'user-data/claude-code-vm/2.1.358/claude'
         $entryNames | Should -Not -Contain 'user-data/LocalAppData/isolated.txt'
 
         # Existing zip must not be overwritten without -Force
@@ -223,6 +235,9 @@ Describe 'Managed profile ZIP export and import' {
         }
         $fullEntries | Should -Contain 'user-data/Cache/data_0'
         $fullEntries | Should -Contain 'user-data/logs/main.log'
+        $fullEntries | Should -Contain 'user-data/vm_bundles/claudevm.bundle/rootfs.vhdx'
+        $fullEntries | Should -Contain 'user-data/claude-code/2.1.358/claude.exe'
+        $fullEntries | Should -Contain 'user-data/claude-code-vm/2.1.358/claude'
         $fullEntries | Should -Contain 'claude-config/settings.json'
         $fullEntries | Should -Not -Contain 'user-data/lockfile'
 
@@ -481,5 +496,89 @@ Describe 'Default Claude Desktop profile export and restore (--default)' {
         Test-Path -LiteralPath $cliBackupZip -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $restoreTarget 'Preferences') -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $restoreTarget 'old.txt') | Should -BeFalse
+    }
+
+    It 'Remaps >240-char long-path entries into _long-paths/ for Windows Explorer compatibility and restores them losslessly on import' {
+        $srcDir = Join-Path $script:WorkRoot 'LongPathSrc\Claude'
+        $dstDir = Join-Path $script:WorkRoot 'LongPathDst\Claude'
+        New-Item -ItemType Directory -Path $srcDir, $dstDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $srcDir 'Preferences') -Value '{"ok":true}'
+
+        $deepRel = 'local-agent-mode-sessions\' + ('segment-a-' + ('x' * 70)) + '\' + ('segment-b-' + ('y' * 70)) + '\' + ('segment-c-' + ('z' * 110)) + '\session.jsonl'
+        $deepFull = $srcDir + '\' + $deepRel
+        $deepParent = $deepFull.Substring(0, $deepFull.LastIndexOf('\'))
+        $null = [System.IO.Directory]::CreateDirectory('\\?\' + $deepParent)
+        $fs = [System.IO.File]::Open(('\\?\' + $deepFull), [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $payload = [System.Text.Encoding]::UTF8.GetBytes('{"deep":"restored-losslessly"}')
+            $fs.Write($payload, 0, $payload.Length)
+        }
+        finally {
+            $fs.Dispose()
+        }
+
+        $zipPath = Join-Path $script:WorkRoot 'long-path-export.zip'
+        $exp = Export-ClaudeFixProfile -DefaultProfile -SourceDataDir $srcDir -OutputPath $zipPath
+        $exp.Exported | Should -BeTrue
+        $exp.LongPathEntriesCount | Should -Be 1
+
+        # Every entry inside the ZIP must stay <= 240 chars so Windows Explorer zipfldr opens it cleanly
+        $z = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            foreach ($e in $z.Entries) {
+                $e.FullName.Length | Should -BeLessOrEqual 240
+            }
+            @($z.Entries | Where-Object { $_.FullName -like '_long-paths/*.dat' }).Count | Should -Be 1
+        }
+        finally {
+            $z.Dispose()
+        }
+
+        $imp = Import-ClaudeFixArchiveToDefault -ArchivePath $zipPath -TargetDataDir $dstDir -Replace
+        $imp.Imported | Should -BeTrue
+        $imp.FilesExtracted | Should -Be 2
+
+        $restoredFull = $dstDir + '\' + $deepRel
+        [System.IO.File]::Exists('\\?\' + $restoredFull) | Should -BeTrue
+        [System.IO.File]::ReadAllText(('\\?\' + $restoredFull), [System.Text.Encoding]::UTF8) | Should -Be '{"deep":"restored-losslessly"}'
+
+        # Clean up extended-length temp dirs cleanly
+        [System.IO.Directory]::Delete(('\\?\' + $srcDir), $true)
+        [System.IO.Directory]::Delete(('\\?\' + $dstDir), $true)
+    }
+
+    It 'Rejects malicious path traversal inside manifest longPathEntries' {
+        $evilZip = Join-Path $script:WorkRoot 'evil-longpath.zip'
+        $dstDir = Join-Path $script:WorkRoot 'EvilLongDst\Claude'
+        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+
+        $z = [System.IO.Compression.ZipFile]::Open($evilZip, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $dat = $z.CreateEntry('_long-paths/0001-deadbeef.dat')
+            $w1 = New-Object System.IO.StreamWriter($dat.Open())
+            try { $w1.Write('pwned') } finally { $w1.Dispose() }
+
+            $manifestObj = [ordered]@{
+                format          = 'claude-fix-profile-archive'
+                schemaVersion   = 1
+                sourceType      = 'default'
+                longPathEntries = @(
+                    [ordered]@{
+                        archiveEntry = '_long-paths/0001-deadbeef.dat'
+                        prefix       = 'user-data'
+                        relativePath = '../escaped-long.txt'
+                    }
+                )
+            }
+            $m = $z.CreateEntry('claude-fix-export.json')
+            $w2 = New-Object System.IO.StreamWriter($m.Open())
+            try { $w2.Write((ConvertTo-Json -InputObject $manifestObj -Depth 6)) } finally { $w2.Dispose() }
+        }
+        finally {
+            $z.Dispose()
+        }
+
+        { Import-ClaudeFixArchiveToDefault -ArchivePath $evilZip -TargetDataDir $dstDir -Replace } | Should -Throw '*unsafe long-path relativePath*'
+        Test-Path -LiteralPath (Join-Path $script:WorkRoot 'EvilLongDst\escaped-long.txt') | Should -BeFalse
     }
 }
