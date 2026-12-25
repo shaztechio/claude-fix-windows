@@ -6,7 +6,8 @@ Guidance for coding agents working on `claude-fix-windows`.
 
 `claude-fix-windows` is a zero-dependency Windows multi-profile switcher, Claude Code pairing tool, and `claude://` OAuth/connector link router for Claude Desktop, inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix).
 
-- [README.md](README.md) — Specification overview, macOS vs. Windows mapping, router architecture, and Windows-specific challenges/mitigations.
+- [README.md](README.md) — New-user quick start, everyday CLI usage, and uninstall guide.
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Architecture, macOS vs. Windows mapping, Windows-specific challenges/mitigations, uninstall internals, testing, and smoke-test checklist.
 - [PLAN.md](PLAN.md) — Phased implementation plan, planned repository layout, CLI contract, architectural invariants, and open decisions.
 - [SECURITY.md](SECURITY.md) — Security policy, baseline code security review findings/hardening backlog, and Phase 1–4 security watchpoints.
 
