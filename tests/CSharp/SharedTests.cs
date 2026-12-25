@@ -386,9 +386,15 @@ namespace ClaudeFix.Tests
                 };
 
                 AssertEqual("Claude (Work)", TaskbarIdentity.BuildRelaunchDisplayName(prof), "RelaunchDisplayName mismatch");
+                AssertEqual("Claude (Work)", TaskbarIdentity.BuildTrayTooltip(prof), "TrayTooltip mismatch");
+                ProfileConfig longNameProf = new ProfileConfig { Name = new string('A', 200), Slug = "long" };
+                AssertEqual(127, TaskbarIdentity.BuildTrayTooltip(longNameProf).Length, "TrayTooltip should clamp to 127 chars");
+                AssertEqual(@"C:\Users\Test\Profiles\work", TaskbarIdentity.NormalizeUserDataDir(@"C:/Users/Test/Profiles/work/\"), "NormalizeUserDataDir should strip trailing slashes");
+                AssertEqual(@"C:\", TaskbarIdentity.NormalizeUserDataDir(@"C:\"), "NormalizeUserDataDir should preserve drive root");
                 AssertEqual("\"C:\\Users\\Test\\.claude-fix\\launchers\\claude-work.exe\"", TaskbarIdentity.BuildRelaunchCommand(@"C:\Users\Test\.claude-fix\launchers\claude-work.exe"), "RelaunchCommand mismatch");
                 AssertEqual(Path.GetFullPath(tmpIcon) + ",0", TaskbarIdentity.BuildRelaunchIconResource(prof, @"C:\Fallback\claude-work.exe"), "RelaunchIconResource should prefer existing .ico");
                 AssertTrue(!TaskbarIdentity.ApplyToWindow(IntPtr.Zero, prof, @"C:\Fallback\claude-work.exe"), "IntPtr.Zero should return false safely");
+                AssertTrue(!TaskbarIdentity.ApplyTrayIdentity(0, prof), "PID 0 tray apply should return false safely");
             }
             finally
             {
