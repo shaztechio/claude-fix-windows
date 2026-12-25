@@ -9,7 +9,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler', 'IconGenerator', 'Shortcuts')) {
+foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler', 'IconGenerator', 'Shortcuts', 'Shims')) {
     if (-not (Get-Module -Name $siblingModule)) {
         Import-Module (Join-Path $PSScriptRoot ($siblingModule + '.psm1')) -Global
     }
@@ -416,8 +416,20 @@ function New-ClaudeFixManagedProfile {
         $localDirResult = New-ProtectedDirectory -Path ([string]$profileObj.localAppDataDir) -UserProfile $UserProfile
     }
     $cliCfgDirResult = $null
+    $shimResult = $null
     if (-not [string]::IsNullOrWhiteSpace([string]$profileObj.claudeConfigDir)) {
         $cliCfgDirResult = New-ProtectedDirectory -Path ([string]$profileObj.claudeConfigDir) -UserProfile $UserProfile
+        $cliCheck = Resolve-ClaudeCodeCli
+        if ($cliCheck.Found) {
+            $shimResult = New-ProfileCliShim `
+                -Slug ([string]$profileObj.slug) `
+                -ClaudeConfigDir ([string]$profileObj.claudeConfigDir) `
+                -BinDir $paths.BinDir `
+                -CliPath $cliCheck.Path
+        }
+        else {
+            Write-Warning ("Paired CLAUDE_CONFIG_DIR '{0}', but Claude Code CLI was not found on PATH yet. Run 'claude-fix config-dir {1} <path>' after installing Claude Code CLI to generate shims." -f $profileObj.claudeConfigDir, $profileObj.slug)
+        }
     }
 
     $artifacts = Invoke-BuildProfileArtifact `
@@ -430,12 +442,13 @@ function New-ClaudeFixManagedProfile {
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
 
     return [pscustomobject]@{
-        Profile           = $profileObj
-        Created           = $true
-        UserDataDirResult = $dataDirResult
+        Profile            = $profileObj
+        Created            = $true
+        UserDataDirResult  = $dataDirResult
         LocalAppDataResult = $localDirResult
         ClaudeConfigResult = $cliCfgDirResult
-        Artifacts         = $artifacts
+        ShimResult         = $shimResult
+        Artifacts          = $artifacts
     }
 }
 
@@ -485,6 +498,11 @@ function Remove-ClaudeFixManagedProfile {
 
     $removedFiles = New-Object 'System.Collections.Generic.List[string]'
     foreach ($p in @($shortcutRes.RemovedPaths)) {
+        $removedFiles.Add($p) | Out-Null
+    }
+
+    $shimRem = Remove-ProfileCliShim -Slug ([string]$target.slug) -BinDir $paths.BinDir
+    foreach ($p in @($shimRem.RemovedPaths)) {
         $removedFiles.Add($p) | Out-Null
     }
 

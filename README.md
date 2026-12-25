@@ -4,13 +4,92 @@ Isolated multi-profile switcher, Claude Code pairing, and `claude://` OAuth/conn
 
 Inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix) (macOS).
 
-> **Status:** Design & specification phase — see [PLAN.md](PLAN.md) for the phased implementation plan.
+> **Status:** v1.0 implemented — zero-dependency PowerShell + inbox `.NET Framework 4.x` C# WinExe launchers, DPI-aware `claude://` OAuth router, Claude Code CLI shims, installer, and uninstaller. See [PLAN.md](PLAN.md) for architecture details and [SECURITY.md](SECURITY.md) for security controls.
 
 ## Overview
 
-`claude-fix-windows` aims to let you run multiple isolated **Claude Desktop** accounts simultaneously on Windows (for example: Work, Personal, and Client profiles), each with independent OAuth/MCP/connector sessions (Gmail, Calendar, Slack, MCP) and paired **Claude Code** configurations—without modifying or re-signing the official Claude Desktop binary.
+`claude-fix-windows` lets you run multiple isolated **Claude Desktop** accounts simultaneously on Windows (for example: Work, Personal, and Client profiles), each with independent OAuth/MCP/connector sessions (Gmail, Calendar, Slack, MCP) and paired **Claude Code** configurations—without modifying or re-signing the official Claude Desktop binary.
 
-The planned design uses only native Windows components (**PowerShell** + lightweight **`.NET Framework 4.x` C# WinExe** helpers compiled locally via built-in `csc.exe`) with **zero external dependencies**.
+It uses only native Windows components (**PowerShell 5.1 / 7+** + lightweight **`.NET Framework 4.x` C# WinExe** helpers compiled locally via built-in `csc.exe`) with **zero external dependencies**.
+
+---
+
+## Quick Start
+
+### 1. Install (Per-User, No Admin)
+
+Clone or download a release archive, then run [install.ps1](install.ps1) from PowerShell:
+
+```powershell
+# Install to %USERPROFILE%\.claude-fix and add %USERPROFILE%\.claude-fix\bin to User PATH
+.\install.ps1
+
+# Preview without modifying anything
+.\install.ps1 -WhatIf
+
+# Optional: also compile & register claude-router.exe immediately
+.\install.ps1 -EnableOAuthRouter -OpenDefaultApps
+```
+
+Open a new terminal so the updated `PATH` takes effect, then verify your environment:
+
+```powershell
+claude-fix doctor
+```
+
+### 2. Create or Import Profiles
+
+```powershell
+# Preserve your existing signed-in Claude Desktop profile (close Claude Desktop first)
+claude-fix import-default Personal
+
+# Create new isolated profiles (custom .ico badges + silent WinExe launchers + shortcuts)
+claude-fix create Work Client --no-desktop
+
+# Create a single profile with custom badge color and paired Claude Code CLI directory
+claude-fix create Work --color "#4A90D9" --claude-config-dir "%USERPROFILE%\.claude-work"
+```
+
+### 3. Enable the `claude://` OAuth & Connector Router
+
+```powershell
+# Compile & register claude-router.exe (snapshots existing registry settings first)
+claude-fix oauth-router on
+
+# If Windows Default Apps (UserChoice) is locked to Claude Desktop, open Settings to select "Claude Fix Router" once
+claude-fix oauth-router on --open-default-apps
+
+# Check router status or disable & restore registry
+claude-fix oauth-router status
+claude-fix oauth-router off
+```
+
+### 4. Pair Claude Code CLI (`CLAUDE_CONFIG_DIR`)
+
+```powershell
+# Pair a profile and generate claude-work.cmd / claude-work.ps1 shims in %USERPROFILE%\.claude-fix\bin
+claude-fix config-dir Work "%USERPROFILE%\.claude-work"
+
+# Launch Claude Code scoped to Work's config directory (bypasses WindowsApps alias shadowing)
+claude-work
+
+# Clear pairing and remove shims
+claude-fix config-dir Work default
+```
+
+### CLI Command Reference
+
+| Command | Description |
+| :--- | :--- |
+| `claude-fix create <Name...>` | Create isolated profile(s), custom `.ico`, WinExe launcher, Start Menu/Desktop `.lnk` shortcuts (`--color`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
+| `claude-fix import-default <Name>` | Copy existing default Claude Desktop profile (`Claude-Data` / MSIX `LocalCache` / `%APPDATA%\Claude`) into an isolated profile without altering the original |
+| `claude-fix list [--json]` | List profiles, data paths, running state (via `lockfile`), last-used marker, and paired `CLAUDE_CONFIG_DIR` |
+| `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
+| `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>.cmd` & `.ps1` shims |
+| `claude-fix oauth-router <on\|off\|status>` | Compile & register/unregister `claude-router.exe` with verbatim registry backup/restore (`--open-default-apps`, `--force-restore`) |
+| `claude-fix doctor [--json]` | Diagnose Claude Desktop discovery, `csc.exe`, `claude://` / `UserChoice`, User `PATH`, Claude Code CLI shadowing, and profile ACLs |
+| `claude-fix remove <Name> [--purge-data]` | Remove a profile's launcher, icon, shortcuts, shims, and config entry (preserves profile data unless `--purge-data`) |
+| `claude-fix clean [--purge-data]` | Remove all `claude-fix` artifacts, shortcuts, User `PATH`, and restore registry via `uninstall.ps1` |
 
 ---
 
@@ -203,17 +282,30 @@ See [AGENTS.md](AGENTS.md) for contributor and coding-agent rules—all changes 
 
 ---
 
+## Windows Manual Smoke-Test Checklist
+
+Before cutting a release tag (`v*`), verify these end-to-end checks on a Windows 10/11 machine with Claude Desktop installed:
+
+1. **Install & Doctor:** Run `.\install.ps1`, open a new terminal, and verify `claude-fix doctor` passes (`MsixAlias` / `claude-desktop.exe`, `csc.exe`, User `PATH`, Claude Code CLI).
+2. **Simultaneous Profiles:** Run `claude-fix create Work Personal`, launch both from Start Menu shortcuts, sign in with different accounts, and verify `claude-fix list` reports both `[running]`.
+3. **OAuth / Connector Routing:** Run `claude-fix oauth-router on` (selecting **Claude Fix Router** in Default Apps if prompted). Trigger a `claude://` sign-in or connector link with 1 profile running (auto-routes silently) and with 2 profiles running (DPI-aware picker dialog opens; `1–9`/`Enter`/`Esc` work).
+4. **Claude Code Pairing:** Run `claude-fix config-dir Work C:\Users\<you>\.claude-work`, then run `claude-work --version` from both `cmd.exe` and PowerShell to verify `CLAUDE_CONFIG_DIR` isolation without `WindowsApps` shadowing.
+5. **Clean Uninstall:** Run `claude-fix clean` (or `.\uninstall.ps1 -WhatIf` then `.\uninstall.ps1`) and confirm `HKCU\Software\Classes\claude` is restored verbatim, shortcuts/PATH are removed, and profile data is preserved unless `--purge-data` is passed.
+
+---
+
 ## Roadmap
 
 See [PLAN.md](PLAN.md) for detailed architecture, CLI commands, and phase breakdown.
 
 - [x] Add standalone zero-dependency uninstaller (`uninstall.ps1`) with registry backup/restore and Pester tests
 - [x] Verify `--user-data-dir` + `LOCALAPPDATA` isolation, `claude-desktop.exe` alias, `lockfile`, `-- "claude://..."` forwarding, and Cowork compatibility on Windows 11 MSIX (`19.56994.1.0`)
-- [ ] Build `csc.exe`-compiled C# WinExe profile launcher & `claude-router.exe` with WinForms picker and safe Win32 argument escaping
-- [ ] Implement per-user ProgID / Default Apps registration and clean uninstall/restore
-- [ ] Add Start Menu / Desktop shortcut + custom `.ico` generation
-- [ ] Add paired Claude Code `.cmd` / `.ps1` shims (`CLAUDE_CONFIG_DIR`)
-- [ ] Support migrating/preserving an existing default profile
+- [x] Build `csc.exe`-compiled C# WinExe profile launcher & `claude-router.exe` with WinForms picker and safe Win32 argument escaping
+- [x] Implement per-user ProgID / Default Apps registration and clean uninstall/restore
+- [x] Add Start Menu / Desktop shortcut + custom `.ico` generation
+- [x] Add paired Claude Code `.cmd` / `.ps1` shims (`CLAUDE_CONFIG_DIR`)
+- [x] Support migrating/preserving an existing default profile (`import-default`)
+- [x] Add per-user installer (`install.ps1`) and tagged GitHub Release workflow (`.github/workflows/release.yml`)
 
 ---
 

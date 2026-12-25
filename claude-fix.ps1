@@ -18,19 +18,15 @@
 .EXAMPLE
     .\claude-fix.ps1 list --json
 #>
-[CmdletBinding()]
 param(
-    [Parameter(Position = 0)]
-    [string]$Command = 'help',
-
     [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$CommandArgs = @()
+    [string[]]$CliArgs = @()
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:ClaudeFixVersion = '0.3.0-phase3'
+$script:ClaudeFixVersion = '1.0.0'
 $script:ModuleRoot = Join-Path $PSScriptRoot 'src\PowerShell'
 $script:CSharpSourceRoot = Join-Path $PSScriptRoot 'src\CSharp'
 
@@ -39,6 +35,7 @@ Import-Module (Join-Path $script:ModuleRoot 'ClaudeDiscovery.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Compiler.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'IconGenerator.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Shortcuts.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'Shims.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Doctor.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Profiles.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Registry.psm1') -Force
@@ -68,15 +65,18 @@ Available Commands:
   oauth-router <action>   Manage claude:// OAuth router: on | off | status
     --open-default-apps     Open Windows Default Apps settings when UserChoice needs updating
     --force-restore         Restore backed-up Classes\claude even if overwritten by another app
+  config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims (use "default" to clear)
+    --cli-path <Path>       Explicit path to Claude Code CLI executable
+  clean                   Remove all claude-fix artifacts, shortcuts, PATH entry, and restore registry
+    --purge-data            Also delete isolated profile data directories
+    --remove-spike          Also delete %TEMP%\claude-fix-spike if present
+    --force-restore         Restore backed-up Classes\claude even if overwritten by another app
+    --open-default-apps     Open Windows Default Apps settings if UserChoice points to ClaudeFix.Router
   list                    List configured profiles, paths, running state, and paired CLAUDE_CONFIG_DIR
   status                  Show resolved Claude Desktop, claude:// handler status, and profile summary
   doctor                  Diagnose Claude Desktop, csc.exe, claude:// protocol, PATH, and config
   help                    Show this help message
   version                 Show version information
-
-Planned Commands (Phase 4):
-  config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and CLI shims (Phase 4)
-  clean [--purge-data]    Remove all claude-fix artifacts and restore registry (Phase 4)
 
 Global Options:
   --json                  Output structured JSON (supported by doctor, list, status)
@@ -96,11 +96,13 @@ function ConvertFrom-CliArgumentList {
     $claudeConfigDir = ''
     $userDataDir = ''
     $sourceDir = ''
+    $cliPath = ''
     $isolateLocalAppData = $false
     $noDesktop = $false
     $purgeData = $false
     $openDefaultApps = $false
     $forceRestore = $false
+    $removeSpike = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -126,6 +128,9 @@ function ConvertFrom-CliArgumentList {
             '^(--force-restore|-ForceRestore)$' {
                 $forceRestore = $true
             }
+            '^(--remove-spike|-RemoveSpike)$' {
+                $removeSpike = $true
+            }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $RawArgs.Count) { throw 'Option --install-root requires a path value.' }
                 $i++; $installRoot = $RawArgs[$i]
@@ -149,6 +154,10 @@ function ConvertFrom-CliArgumentList {
             '^(--source-dir|-SourceDir)$' {
                 if (($i + 1) -ge $RawArgs.Count) { throw 'Option --source-dir requires a path value.' }
                 $i++; $sourceDir = $RawArgs[$i]
+            }
+            '^(--cli-path|-CliPath)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --cli-path requires a path value.' }
+                $i++; $cliPath = $RawArgs[$i]
             }
             '^(--start-menu-dir|-StartMenuDir)$' {
                 if (($i + 1) -ge $RawArgs.Count) { throw 'Option --start-menu-dir requires a path value.' }
@@ -175,11 +184,13 @@ function ConvertFrom-CliArgumentList {
         ClaudeConfigDir     = $claudeConfigDir
         UserDataDir         = $userDataDir
         SourceDir           = $sourceDir
+        CliPath             = $cliPath
         IsolateLocalAppData = $isolateLocalAppData
         NoDesktop           = $noDesktop
         PurgeData           = $purgeData
         OpenDefaultApps     = $openDefaultApps
         ForceRestore        = $forceRestore
+        RemoveSpike         = $removeSpike
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -521,12 +532,57 @@ function Invoke-ClaudeFixCli {
             }
         }
         'config-dir' {
-            Write-Host "Command 'config-dir' is planned for Phase 4 (Claude Code CLI shims & pairing)." -ForegroundColor Yellow
-            return 2
+            if ($opts.Positional.Count -ne 2) {
+                Write-Host 'Usage: claude-fix config-dir <Profile> <Path|default> [--cli-path <Path>]' -ForegroundColor Yellow
+                return 2
+            }
+
+            try {
+                $res = Set-ClaudeFixProfilePairing `
+                    -NameOrSlug $opts.Positional[0] `
+                    -ClaudeConfigDir $opts.Positional[1] `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -CliPath $opts.CliPath
+
+                if ($res.Paired) {
+                    Write-Host ("Paired profile '{0}' with CLAUDE_CONFIG_DIR: {1}" -f $res.Profile.name, $res.Profile.claudeConfigDir) -ForegroundColor Green
+                    if ($null -ne $res.ShimResult -and $res.ShimResult.Created) {
+                        Write-Host ("  CLI Shims: {0}, {1}" -f $res.ShimResult.CmdShimPath, $res.ShimResult.PsShimPath)
+                        Write-Host ("  CLI Target:{0}" -f $res.ShimResult.CliPath)
+                    }
+                }
+                else {
+                    Write-Host ("Cleared CLAUDE_CONFIG_DIR pairing for profile '{0}'." -f $res.Profile.name) -ForegroundColor Green
+                }
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
         }
         'clean' {
-            Write-Host "Command 'clean' is planned for Phase 4. In the meantime, use .\uninstall.ps1." -ForegroundColor Yellow
-            return 2
+            $uninstallScript = Join-Path $PSScriptRoot 'uninstall.ps1'
+            if (-not (Test-Path -LiteralPath $uninstallScript -PathType Leaf)) {
+                Write-Error ("Uninstaller script not found at '{0}'." -f $uninstallScript)
+                return 1
+            }
+            try {
+                & $uninstallScript `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -RegistrySoftwareRoot $RegistrySoftwareRoot `
+                    -PurgeData:$opts.PurgeData `
+                    -RemoveSpike:$opts.RemoveSpike `
+                    -ForceRestore:$opts.ForceRestore `
+                    -OpenDefaultApps:$opts.OpenDefaultApps
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
         }
         default {
             Write-Host ("Unknown command: '{0}'. Run 'claude-fix help' for usage." -f $SubCommand) -ForegroundColor Red
@@ -536,6 +592,15 @@ function Invoke-ClaudeFixCli {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $exitCode = Invoke-ClaudeFixCli -SubCommand $Command -SubArgs $CommandArgs
+    $subCmd = if ($CliArgs.Count -gt 0) { $CliArgs[0] } else { 'help' }
+    $subArgs = if ($CliArgs.Count -gt 1) { @($CliArgs[1..($CliArgs.Count - 1)]) } else { @() }
+    $results = @(Invoke-ClaudeFixCli -SubCommand $subCmd -SubArgs $subArgs)
+    $exitCode = 0
+    if ($results.Count -gt 0) {
+        if ($results.Count -gt 1) {
+            $results[0..($results.Count - 2)] | Write-Output
+        }
+        $exitCode = [int]$results[-1]
+    }
     exit $exitCode
 }

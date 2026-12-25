@@ -122,7 +122,7 @@ Describe 'Get-ClaudeProtocolStatus and Invoke-ClaudeFixDoctor' {
         @($listJson.profiles).Count | Should -Be 1
         $listJson.profiles[0].Slug | Should -Be 'work'
 
-        $stubCode = Invoke-ClaudeFixCli -SubCommand 'config-dir' -SubArgs @('Work', 'default') -RegistrySoftwareRoot $script:RegSoftwareRoot
-        $stubCode | Should -Be 2
+        $unknownCode = Invoke-ClaudeFixCli -SubCommand 'not-a-real-cmd' -RegistrySoftwareRoot $script:RegSoftwareRoot
+        $unknownCode | Should -Be 2
     }
 }
