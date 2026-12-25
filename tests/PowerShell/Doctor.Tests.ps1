@@ -134,4 +134,30 @@ Describe 'Get-ClaudeProtocolStatus and Invoke-ClaudeFixDoctor' {
         & $pwshExe -NoProfile -NonInteractive -File $script:CliScript status
         $LASTEXITCODE | Should -Be 0
     }
+
+    It 'Warns when InstallRoot is outside USERPROFILE (SEC-13)' {
+        $fakeHome = Join-Path $TestDrive ('doc-home-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $fakeHome -Force | Out-Null
+
+        $fakeDiscovery = [pscustomobject]@{
+            Selected       = [pscustomobject]@{ Kind = 'MsixAlias'; Path = 'C:\WinApps\claude-desktop.exe'; Version = '19.56994.1.0' }
+            ManualOverride = [pscustomobject]@{ RequestedPath = ''; Valid = $false; Error = $null }
+        }
+        $fakeCsc = [pscustomobject]@{ Found = $true; Path = 'C:\Windows\csc.exe'; Architecture = 'x64'; FileVersion = '4.8' }
+        $fakeCli = [pscustomobject]@{ Found = $true; Path = 'C:\WinGet\claude.exe'; ShadowedByWindowsApps = $false; ShadowingPath = $null }
+
+        $report = Invoke-ClaudeFixDoctor `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegSoftwareRoot `
+            -DiscoveryInfo $fakeDiscovery `
+            -CscInfo $fakeCsc `
+            -ClaudeCodeInfo $fakeCli `
+            -UserPathValue (Join-Path $script:InstallRoot 'bin') `
+            -UserProfile $fakeHome
+
+        $cfgCheck = $report.Checks | Where-Object { $_.Name -eq 'Configuration' }
+        $cfgCheck.Status | Should -Be 'Warn'
+        $cfgCheck.Message | Should -Match ([regex]::Escape($script:InstallRoot))
+    }
 }

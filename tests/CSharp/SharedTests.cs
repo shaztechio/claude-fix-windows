@@ -162,6 +162,9 @@ namespace ClaudeFix.Tests
             AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host\tbad"), "embedded tab");
             AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host\n--inspect"), "embedded LF");
             AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host\0bad"), "embedded NUL");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host/path?x=\"quoted\""), "embedded double quote (SEC-16)");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host/\u0085c1"), "embedded C1 control char (SEC-16)");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host/" + new string('a', ProcessLauncher.MaxClaudeUriLength)), "oversized URI (SEC-16)");
             AssertTrue(!ProcessLauncher.IsValidClaudeUri("--gpu-launcher=calc.exe"), "bare flag");
         }
 
@@ -395,6 +398,8 @@ namespace ClaudeFix.Tests
                 AssertEqual(Path.GetFullPath(tmpIcon) + ",0", TaskbarIdentity.BuildRelaunchIconResource(prof, @"C:\Fallback\claude-work.exe"), "RelaunchIconResource should prefer existing .ico");
                 AssertTrue(!TaskbarIdentity.ApplyToWindow(IntPtr.Zero, prof, @"C:\Fallback\claude-work.exe"), "IntPtr.Zero should return false safely");
                 AssertTrue(!TaskbarIdentity.ApplyTrayIdentity(0, prof), "PID 0 tray apply should return false safely");
+                AssertTrue(!TaskbarIdentity.IsVerifiedClaudeDesktopPid(Process.GetCurrentProcess().Id), "Test runner process must not pass Claude Desktop identity check (SEC-17)");
+                TaskbarIdentity.ClearCachedWindowIcons();
             }
             finally
             {

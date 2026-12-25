@@ -53,6 +53,7 @@ namespace ClaudeFix.Tray
         private readonly System.Windows.Forms.Timer _pollTimer;
         private readonly List<Image> _menuImages = new List<Image>();
         private readonly Dictionary<string, int> _knownBrowserPids = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private Font _boldMenuFont;
 
         private bool _keepClosedInTaskbar;
         private int _pollTickCount;
@@ -92,6 +93,7 @@ namespace ClaudeFix.Tray
             _menu = new ContextMenuStrip();
             _menu.ShowImageMargin = true;
             _menu.Opening += OnMenuOpening;
+            _boldMenuFont = new Font(_menu.Font, FontStyle.Bold);
 
             _notifyIcon = new NotifyIcon();
             _notifyIcon.Text = "claude-fix Profiles";
@@ -177,6 +179,7 @@ namespace ClaudeFix.Tray
 
         private void SaveSettings(TraySettings settings)
         {
+            string tempPath = null;
             try
             {
                 string dir = Path.GetDirectoryName(_settingsPath);
@@ -185,7 +188,7 @@ namespace ClaudeFix.Tray
                     Directory.CreateDirectory(dir);
                 }
 
-                string tempPath = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                tempPath = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (MemoryStream ms = new MemoryStream())
                 {
                     DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(TraySettings));
@@ -204,6 +207,13 @@ namespace ClaudeFix.Tray
             }
             catch
             {
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempPath) && File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); } catch { }
+                }
             }
         }
 
@@ -370,7 +380,7 @@ namespace ClaudeFix.Tray
 
                 ToolStripMenuItem header = new ToolStripMenuItem("claude-fix Profiles");
                 header.Enabled = false;
-                header.Font = new Font(_menu.Font, FontStyle.Bold);
+                header.Font = _boldMenuFont;
                 _menu.Items.Add(header);
                 _menu.Items.Add(new ToolStripSeparator());
 
@@ -409,7 +419,7 @@ namespace ClaudeFix.Tray
                         }
                         if (isRunning)
                         {
-                            profItem.Font = new Font(_menu.Font, FontStyle.Bold);
+                            profItem.Font = _boldMenuFont;
                         }
 
                         ProfileConfig capturedProf = prof;
@@ -508,10 +518,10 @@ namespace ClaudeFix.Tray
                         return;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(profile.LauncherExePath) && File.Exists(profile.LauncherExePath))
+                    if (IsSafeManagedLauncherPath(profile.LauncherExePath))
                     {
                         ProcessStartInfo psi = new ProcessStartInfo();
-                        psi.FileName = profile.LauncherExePath;
+                        psi.FileName = Path.GetFullPath(profile.LauncherExePath);
                         psi.UseShellExecute = false;
                         Process.Start(psi);
                         return;
@@ -534,6 +544,37 @@ namespace ClaudeFix.Tray
             });
         }
 
+        private bool IsSafeManagedLauncherPath(string launcherPath)
+        {
+            if (string.IsNullOrWhiteSpace(launcherPath) || !File.Exists(launcherPath))
+            {
+                return false;
+            }
+            try
+            {
+                string normLaunchers = TaskbarIdentity.NormalizeUserDataDir(Path.Combine(_installRoot, "launchers"));
+                string normCandidate = TaskbarIdentity.NormalizeUserDataDir(launcherPath);
+                if (!normCandidate.StartsWith(normLaunchers + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                if (!normCandidate.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                FileAttributes attrs = File.GetAttributes(normCandidate);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void ExitGracefully()
         {
             if (_disposed)
@@ -547,6 +588,8 @@ namespace ClaudeFix.Tray
             try { _pollTimer.Stop(); _pollTimer.Dispose(); } catch { }
             try { _notifyIcon.Visible = false; _notifyIcon.Dispose(); } catch { }
             try { DisposeMenuImages(); _menu.Dispose(); } catch { }
+            try { if (_boldMenuFont != null) { _boldMenuFont.Dispose(); _boldMenuFont = null; } } catch { }
+            try { TaskbarIdentity.ClearCachedWindowIcons(); } catch { }
             try { _hostForm.Dispose(); } catch { }
 
             ExitThread();

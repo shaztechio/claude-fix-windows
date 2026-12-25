@@ -23,6 +23,11 @@ Describe 'Profile slug and color validation (SEC-W3)' {
         Test-ValidProfileSlug -Slug 'Work' | Should -BeFalse
         Test-ValidProfileSlug -Slug '-leading' | Should -BeFalse
         Test-ValidProfileSlug -Slug 'a;calc' | Should -BeFalse
+        Test-ValidProfileSlug -Slug 'fix' | Should -BeFalse
+        Test-ValidProfileSlug -Slug 'router' | Should -BeFalse
+        Test-ValidProfileSlug -Slug 'tray' | Should -BeFalse
+        Test-ValidProfileSlug -Slug 'desktop' | Should -BeFalse
+        { ConvertTo-ProfileSlug -Name 'Fix' } | Should -Throw
 
         Test-ValidHexColor -Color '#D97757' | Should -BeTrue
         Test-ValidHexColor -Color '#4a90d9' | Should -BeTrue
@@ -126,5 +131,16 @@ Describe 'New-ProtectedDirectory ACL hardening (SEC-W2)' {
         $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $identities | Should -Contain $currentSid
         $identities | Should -Not -Contain 'S-1-5-11' # Authenticated Users
+    }
+
+    It 'Escapes Win32 command-line arguments and enforces directory containment helpers (SEC-11, SEC-12)' {
+        ConvertTo-Win32CommandLineArgument -Argument 'C:\Users\Jane Doe\.claude-fix' -AlwaysQuote | Should -Be '"C:\Users\Jane Doe\.claude-fix"'
+        ConvertTo-Win32CommandLineArgument -Argument 'C:\Trail\' -AlwaysQuote | Should -Be '"C:\Trail\\"'
+        { ConvertTo-Win32CommandLineArgument -Argument "bad`narg" -AlwaysQuote } | Should -Throw
+
+        $base = Join-Path $TestDrive ('contain-' + [guid]::NewGuid().ToString('N'))
+        Test-PathWithinDirectory -Path (Join-Path $base 'claude-work.exe') -BaseDirectory $base | Should -BeTrue
+        Test-PathWithinDirectory -Path (Join-Path $base '..\outside.exe') -BaseDirectory $base | Should -BeFalse
+        Test-PathWithinDirectory -Path ($base + '-sibling\claude-work.exe') -BaseDirectory $base | Should -BeFalse
     }
 }

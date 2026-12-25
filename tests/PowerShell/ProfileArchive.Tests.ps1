@@ -28,6 +28,12 @@ Describe 'Archive path and target safety checks' {
         Test-ArchiveSafeEntryPath -EntryFullName 'C:\Temp\evil.txt' | Should -BeFalse
         Test-ArchiveSafeEntryPath -EntryFullName 'user-data/./Preferences' | Should -BeFalse
         Test-ArchiveSafeEntryPath -EntryFullName '' | Should -BeFalse
+        Test-ArchiveSafeEntryPath -EntryFullName 'user-data/CON' | Should -BeFalse
+        Test-ArchiveSafeEntryPath -EntryFullName 'user-data/nul.txt' | Should -BeFalse
+        Test-ArchiveSafeEntryPath -EntryFullName 'user-data/.. /evil.txt' | Should -BeFalse
+        Test-ArchiveSafeEntryPath -EntryFullName 'user-data/trailing-dot.' | Should -BeFalse
+        Test-ArchiveSafeEntryPath -EntryFullName 'user-data/trailing-space ' | Should -BeFalse
+        Test-ArchiveSafeEntryPath -EntryFullName "user-data/bad`nname" | Should -BeFalse
     }
 
     It 'Protects system and parent directories in Test-SafeDefaultTargetDir while allowing Claude data folders' {
@@ -36,6 +42,8 @@ Describe 'Archive path and target safety checks' {
         Test-SafeDefaultTargetDir -Path $env:APPDATA | Should -BeFalse
         Test-SafeDefaultTargetDir -Path $env:LOCALAPPDATA | Should -BeFalse
         Test-SafeDefaultTargetDir -Path (Join-Path $env:LOCALAPPDATA 'Claude-Data') | Should -BeFalse
+        Test-SafeDefaultTargetDir -Path ([System.Environment]::GetFolderPath('Desktop')) | Should -BeFalse
+        Test-SafeDefaultTargetDir -Path ([System.Environment]::GetFolderPath('MyDocuments')) | Should -BeFalse
         Test-SafeDefaultTargetDir -Path 'relative\path' | Should -BeFalse
 
         Test-SafeDefaultTargetDir -Path (Join-Path $env:APPDATA 'Claude') | Should -BeTrue
@@ -62,6 +70,36 @@ Describe 'Archive path and target safety checks' {
         { Get-ClaudeFixArchiveInfo -ArchivePath $evilZip } | Should -Throw '*unsafe entry path*'
         { Import-ClaudeFixArchiveToDefault -ArchivePath $evilZip -TargetDataDir $targetDir -Replace } | Should -Throw '*unsafe entry path*'
         Test-Path -LiteralPath (Join-Path $root 'target\escaped.txt') | Should -BeFalse
+    }
+
+    It 'Enforces extraction byte and entry count bounds in Expand-ZipPrefixToDirectory (SEC-15)' {
+        $root = Join-Path $TestDrive ('zipbound-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $bigZip = Join-Path $root 'bounded.zip'
+        $outDir = Join-Path $root 'out'
+
+        $zip = [System.IO.Compression.ZipFile]::Open($bigZip, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $e1 = $zip.CreateEntry('user-data/blob.bin')
+            $s1 = $e1.Open()
+            try {
+                $payload = New-Object byte[] 2048
+                $s1.Write($payload, 0, $payload.Length)
+            }
+            finally { $s1.Dispose() }
+        }
+        finally {
+            $zip.Dispose()
+        }
+
+        $readZip = [System.IO.Compression.ZipFile]::OpenRead($bigZip)
+        try {
+            { Expand-ZipPrefixToDirectory -ZipArchive $readZip -EntryPrefix 'user-data/' -DestinationDir $outDir -MaxTotalBytes 512 } | Should -Throw '*SEC-15*'
+            { Expand-ZipPrefixToDirectory -ZipArchive $readZip -EntryPrefix 'user-data/' -DestinationDir $outDir -MaxEntries 0 } | Should -Throw '*SEC-15*'
+        }
+        finally {
+            $readZip.Dispose()
+        }
     }
 }
 

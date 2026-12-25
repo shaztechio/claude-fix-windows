@@ -10,6 +10,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:CurrentSchemaVersion = 1
+$script:ReservedProfileSlugs = @('fix', 'router', 'tray', 'desktop')
 $script:DefaultColorPalette = @(
     '#D97757',
     '#4A90D9',
@@ -68,7 +69,122 @@ function Test-ValidProfileSlug {
     if ([string]::IsNullOrWhiteSpace($Slug)) {
         return $false
     }
-    return ($Slug -cmatch '^[a-z0-9][a-z0-9-]{0,62}$')
+    if ($Slug -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}$') {
+        return $false
+    }
+    if ($script:ReservedProfileSlugs -contains $Slug) {
+        return $false
+    }
+    return $true
+}
+
+function ConvertTo-Win32CommandLineArgument {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Argument = '',
+
+        [switch]$AlwaysQuote
+    )
+    if ($null -eq $Argument) {
+        return '""'
+    }
+    if ($Argument.IndexOfAny([char[]]@([char]0, [char]10, [char]13)) -ge 0) {
+        throw 'Command-line argument contains disallowed control characters (NUL, CR, or LF).'
+    }
+    if ($Argument.Length -eq 0) {
+        return '""'
+    }
+    if (-not $AlwaysQuote -and $Argument -notmatch '[\s"]') {
+        return $Argument
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    $null = $sb.Append('"')
+    $backslashes = 0
+    foreach ($ch in $Argument.ToCharArray()) {
+        if ($ch -eq '\') {
+            $backslashes++
+        }
+        elseif ($ch -eq '"') {
+            $null = $sb.Append('\', ($backslashes * 2) + 1)
+            $null = $sb.Append('"')
+            $backslashes = 0
+        }
+        else {
+            if ($backslashes -gt 0) {
+                $null = $sb.Append('\', $backslashes)
+                $backslashes = 0
+            }
+            $null = $sb.Append($ch)
+        }
+    }
+    if ($backslashes -gt 0) {
+        $null = $sb.Append('\', $backslashes * 2)
+    }
+    $null = $sb.Append('"')
+    return $sb.ToString()
+}
+
+function Test-PathWithinDirectory {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$BaseDirectory
+    )
+    if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($BaseDirectory)) {
+        return $false
+    }
+    try {
+        $normTarget = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($Path))
+        $normBase = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($BaseDirectory))
+    }
+    catch {
+        Write-Verbose ("Could not resolve containment check for '{0}': {1}" -f $Path, $_.Exception.Message)
+        return $false
+    }
+    return $normTarget.StartsWith(($normBase + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-ProtectedSystemDirectoryPath {
+    param(
+        [switch]$IncludeDefaultClaudeDir
+    )
+    $protected = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($envName in @(
+            'SystemDrive', 'WINDIR', 'SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)',
+            'ProgramW6432', 'ProgramData', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP'
+        )) {
+        $v = [System.Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($v)) {
+            $protected.Add($v) | Out-Null
+        }
+    }
+    foreach ($special in @('Desktop', 'MyDocuments', 'Programs', 'StartMenu', 'Startup')) {
+        try {
+            $folderVal = [System.Environment]::GetFolderPath($special)
+            if (-not [string]::IsNullOrWhiteSpace($folderVal)) {
+                $protected.Add($folderVal) | Out-Null
+            }
+        }
+        catch {
+            Write-Verbose ("Could not resolve special folder '{0}': {1}" -f $special, $_.Exception.Message)
+        }
+    }
+    if ($IncludeDefaultClaudeDir -and -not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $protected.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $protected.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
+        $protected.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
+        $protected.Add((Join-Path $env:LOCALAPPDATA 'Packages')) | Out-Null
+        $protected.Add((Join-Path $env:LOCALAPPDATA 'Microsoft')) | Out-Null
+        $protected.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Out-Null
+    }
+    return @($protected.ToArray())
 }
 
 function ConvertTo-ProfileSlug {
@@ -162,19 +278,13 @@ function New-ProtectedDirectory {
         }
     }
 
-    if (-not (Test-Path -LiteralPath $fullPath)) {
-        New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
-        $created = $true
-    }
+    $needsAcl = ($outsideUserProfile -or $ForceAcl)
 
-    if ($outsideUserProfile -or $ForceAcl) {
+    $restrictedSecurity = $null
+    if ($needsAcl) {
         try {
-            $acl = Get-Acl -LiteralPath $fullPath
-            $acl.SetAccessRuleProtection($true, $false)
-
-            foreach ($existing in @($acl.Access)) {
-                $null = $acl.RemoveAccessRule($existing)
-            }
+            $restrictedSecurity = New-Object System.Security.AccessControl.DirectorySecurity
+            $restrictedSecurity.SetAccessRuleProtection($true, $false)
 
             $inheritFlags = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
             $propFlags = [System.Security.AccessControl.PropagationFlags]::None
@@ -187,6 +297,63 @@ function New-ProtectedDirectory {
 
             foreach ($sid in @($currentUserSid, $systemSid, $adminsSid)) {
                 $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $fullControl, $inheritFlags, $propFlags, $allow)
+                $restrictedSecurity.AddAccessRule($rule)
+            }
+        }
+        catch {
+            $aclWarning = ("Directory '{0}' is outside %USERPROFILE% and NTFS ACL initialization failed: {1}" -f $fullPath, $_.Exception.Message)
+            Write-Warning $aclWarning
+            $restrictedSecurity = $null
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        if ($needsAcl -and $null -ne $restrictedSecurity) {
+            try {
+                $parentDir = Split-Path -Path $fullPath -Parent
+                if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+                    New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+                }
+                if ([System.IO.Directory].GetMethod('CreateDirectory', [type[]]@([string], [System.Security.AccessControl.DirectorySecurity]))) {
+                    $null = [System.IO.Directory]::CreateDirectory($fullPath, $restrictedSecurity)
+                }
+                elseif (('System.IO.FileSystemAclExtensions' -as [type]) -and [System.IO.FileSystemAclExtensions].GetMethod('CreateDirectory', [type[]]@([System.Security.AccessControl.DirectorySecurity], [string]))) {
+                    $null = [System.IO.FileSystemAclExtensions]::CreateDirectory($restrictedSecurity, $fullPath)
+                }
+                else {
+                    New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
+                    Set-Acl -LiteralPath $fullPath -AclObject $restrictedSecurity
+                }
+                $created = $true
+                $aclRestricted = $true
+            }
+            catch {
+                if (-not (Test-Path -LiteralPath $fullPath)) {
+                    New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
+                    $created = $true
+                }
+                $aclWarning = ("Directory '{0}' is outside %USERPROFILE% and NTFS ACL hardening failed: {1}" -f $fullPath, $_.Exception.Message)
+                Write-Warning $aclWarning
+            }
+        }
+        else {
+            New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
+            $created = $true
+        }
+    }
+    elseif ($needsAcl -and $null -ne $restrictedSecurity) {
+        $existingItem = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+        if (($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw ("Refusing to apply NTFS ACLs through a reparse point/junction: '{0}'" -f $fullPath)
+        }
+        try {
+            $acl = Get-Acl -LiteralPath $fullPath
+            $acl.SetAccessRuleProtection($true, $false)
+
+            foreach ($existing in @($acl.Access)) {
+                $null = $acl.RemoveAccessRule($existing)
+            }
+            foreach ($rule in @($restrictedSecurity.Access)) {
                 $acl.AddAccessRule($rule)
             }
 
@@ -642,6 +809,9 @@ Export-ModuleMember -Function @(
     'Get-ClaudeFixPath',
     'Test-ValidProfileSlug',
     'ConvertTo-ProfileSlug',
+    'ConvertTo-Win32CommandLineArgument',
+    'Test-PathWithinDirectory',
+    'Get-ProtectedSystemDirectoryPath',
     'Test-ValidHexColor',
     'Get-DefaultProfileColor',
     'Test-PathInsideUserProfile',

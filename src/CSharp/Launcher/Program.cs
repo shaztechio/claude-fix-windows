@@ -196,8 +196,8 @@ namespace ClaudeFix.Launcher
                     return;
                 }
 
-                // Only re-assert if ClaudeFix.Router ProgID is actively registered and no UserChoice lock exists.
-                if (!IsRouterProgIdRegistered() || HasUserChoiceForClaude())
+                // Only re-assert if ClaudeFix.Router ProgID is actively registered for this router binary and no UserChoice lock exists.
+                if (!IsRouterProgIdRegistered(routerPath) || HasUserChoiceForClaude())
                 {
                     return;
                 }
@@ -213,7 +213,7 @@ namespace ClaudeFix.Launcher
                     return;
                 }
 
-                string expectedCmd = "\"" + routerPath + "\" \"%1\"";
+                string expectedCmd = "\"" + routerPath + "\" -- \"%1\"";
                 using (RegistryKey cmdKey = Registry.CurrentUser.OpenSubKey("Software\\Classes\\claude\\shell\\open\\command", true))
                 {
                     if (cmdKey == null)
@@ -233,7 +233,7 @@ namespace ClaudeFix.Launcher
             }
         }
 
-        private static bool IsRouterProgIdRegistered()
+        private static bool IsRouterProgIdRegistered(string expectedRouterPath)
         {
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey("Software\\Classes\\ClaudeFix.Router\\shell\\open\\command", false))
             {
@@ -242,7 +242,29 @@ namespace ClaudeFix.Launcher
                     return false;
                 }
                 string val = key.GetValue(string.Empty) as string;
-                return !string.IsNullOrWhiteSpace(val);
+                if (string.IsNullOrWhiteSpace(val))
+                {
+                    return false;
+                }
+                string trimmed = val.Trim();
+                string argv0;
+                if (trimmed.StartsWith("\"", StringComparison.Ordinal))
+                {
+                    int endQuote = trimmed.IndexOf('"', 1);
+                    if (endQuote <= 1)
+                    {
+                        return false;
+                    }
+                    argv0 = trimmed.Substring(1, endQuote - 1);
+                }
+                else
+                {
+                    int spaceIdx = trimmed.IndexOf(' ');
+                    argv0 = spaceIdx > 0 ? trimmed.Substring(0, spaceIdx) : trimmed;
+                }
+                string normActual = TaskbarIdentity.NormalizeUserDataDir(Environment.ExpandEnvironmentVariables(argv0));
+                string normExpected = TaskbarIdentity.NormalizeUserDataDir(Environment.ExpandEnvironmentVariables(expectedRouterPath));
+                return string.Equals(normActual, normExpected, StringComparison.OrdinalIgnoreCase);
             }
         }
 
