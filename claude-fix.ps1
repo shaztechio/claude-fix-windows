@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:ClaudeFixVersion = '0.2.0-phase2'
+$script:ClaudeFixVersion = '0.3.0-phase3'
 $script:ModuleRoot = Join-Path $PSScriptRoot 'src\PowerShell'
 $script:CSharpSourceRoot = Join-Path $PSScriptRoot 'src\CSharp'
 
@@ -41,6 +41,7 @@ Import-Module (Join-Path $script:ModuleRoot 'IconGenerator.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Shortcuts.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Doctor.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Profiles.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'Registry.psm1') -Force
 
 function Get-ClaudeFixUsageText {
     return @"
@@ -64,14 +65,16 @@ Available Commands:
     --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation
     --no-desktop            Skip creating Desktop .lnk shortcut
     --source-dir <Path>     Explicit default profile directory to copy from
+  oauth-router <action>   Manage claude:// OAuth router: on | off | status
+    --open-default-apps     Open Windows Default Apps settings when UserChoice needs updating
+    --force-restore         Restore backed-up Classes\claude even if overwritten by another app
   list                    List configured profiles, paths, running state, and paired CLAUDE_CONFIG_DIR
   status                  Show resolved Claude Desktop, claude:// handler status, and profile summary
   doctor                  Diagnose Claude Desktop, csc.exe, claude:// protocol, PATH, and config
   help                    Show this help message
   version                 Show version information
 
-Planned Commands (Phases 3-4):
-  oauth-router <action>   Manage claude:// OAuth router: on | off | status (Phase 3)
+Planned Commands (Phase 4):
   config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and CLI shims (Phase 4)
   clean [--purge-data]    Remove all claude-fix artifacts and restore registry (Phase 4)
 
@@ -96,6 +99,8 @@ function ConvertFrom-CliArgumentList {
     $isolateLocalAppData = $false
     $noDesktop = $false
     $purgeData = $false
+    $openDefaultApps = $false
+    $forceRestore = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -114,6 +119,12 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--purge-data|-PurgeData)$' {
                 $purgeData = $true
+            }
+            '^(--open-default-apps|-OpenDefaultApps)$' {
+                $openDefaultApps = $true
+            }
+            '^(--force-restore|-ForceRestore)$' {
+                $forceRestore = $true
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $RawArgs.Count) { throw 'Option --install-root requires a path value.' }
@@ -167,6 +178,8 @@ function ConvertFrom-CliArgumentList {
         IsolateLocalAppData = $isolateLocalAppData
         NoDesktop           = $noDesktop
         PurgeData           = $purgeData
+        OpenDefaultApps     = $openDefaultApps
+        ForceRestore        = $forceRestore
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -432,8 +445,80 @@ function Invoke-ClaudeFixCli {
         }
 
         'oauth-router' {
-            Write-Host "Command 'oauth-router' is planned for Phase 3 (claude:// OAuth router & registry registration)." -ForegroundColor Yellow
-            return 2
+            $action = if ($opts.Positional.Count -gt 0) { $opts.Positional[0].Trim().ToLowerInvariant() } else { 'status' }
+            try {
+                switch ($action) {
+                    'on' {
+                        $res = Enable-ClaudeFixOAuthRouter `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -RegistrySoftwareRoot $RegistrySoftwareRoot `
+                            -CSharpSourceRoot $script:CSharpSourceRoot `
+                            -OpenDefaultApps:$opts.OpenDefaultApps
+
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host ('Enabled claude:// OAuth router: {0}' -f $res.RouterExePath) -ForegroundColor Green
+                        Write-Host ('  Effective Status: {0}' -f $res.ProtocolStatus.EffectiveStatus)
+                        if ($res.BackupResult.Created) {
+                            Write-Host ('  Registry Backup:  {0}' -f $res.BackupResult.BackupPath)
+                        }
+                        if ($res.NeedsDefaultAppsSelection) {
+                            Write-Host ''
+                            Write-Host ("NOTE: Windows UserChoice is currently locked to '{0}'." -f $res.ProtocolStatus.ActiveUserChoice) -ForegroundColor Yellow
+                            Write-Host 'To complete setup, open Settings > Apps > Default apps > Choose defaults by link type (claude) and select "Claude Fix Router" (or re-run with --open-default-apps).' -ForegroundColor Yellow
+                        }
+                        return 0
+                    }
+                    'off' {
+                        $res = Disable-ClaudeFixOAuthRouter `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -RegistrySoftwareRoot $RegistrySoftwareRoot `
+                            -ForceRestore:$opts.ForceRestore `
+                            -OpenDefaultApps:$opts.OpenDefaultApps
+
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host 'Disabled claude:// OAuth router and restored registry.' -ForegroundColor Green
+                        Write-Host ('  Restored Items:   {0} (skipped: {1})' -f $res.RestoreResult.RestoredCount, $res.RestoreResult.SkippedCount)
+                        Write-Host ('  Effective Status: {0}' -f $res.ProtocolStatus.EffectiveStatus)
+                        if ($res.StillSelectedInUserChoice) {
+                            Write-Host ''
+                            Write-Host 'NOTE: Windows Default Apps (UserChoice) still references ClaudeFix.Router. Re-select Claude Desktop in Default Apps (or re-run with --open-default-apps).' -ForegroundColor Yellow
+                        }
+                        return 0
+                    }
+                    'status' {
+                        $proto = Get-ClaudeProtocolStatus -RegistrySoftwareRoot $RegistrySoftwareRoot -RouterExePath $paths.RouterExePath
+                        if ($opts.AsJson) {
+                            Write-Output ($proto | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host 'claude:// OAuth Router Status'
+                        Write-Host ('  Effective Status: {0}' -f $proto.EffectiveStatus)
+                        Write-Host ('  Router Binary:    {0} (Exists={1})' -f $proto.RouterExePath, $proto.RouterBinaryExists)
+                        Write-Host ('  ProgID Registered:{0}' -f $proto.ProgIdRegistered)
+                        Write-Host ('  HKCU Fallback:    {0}' -f $proto.HkcuFallbackPointsToRouter)
+                        if (-not [string]::IsNullOrWhiteSpace([string]$proto.ActiveUserChoice)) {
+                            Write-Host ('  UserChoice ProgId:{0}' -f $proto.ActiveUserChoice)
+                        }
+                        return 0
+                    }
+                    default {
+                        Write-Host 'Usage: claude-fix oauth-router <on|off|status> [--open-default-apps] [--force-restore]' -ForegroundColor Yellow
+                        return 2
+                    }
+                }
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
         }
         'config-dir' {
             Write-Host "Command 'config-dir' is planned for Phase 4 (Claude Code CLI shims & pairing)." -ForegroundColor Yellow
