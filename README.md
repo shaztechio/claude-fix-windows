@@ -14,73 +14,57 @@ It uses only native Windows components (**PowerShell 5.1 / 7+** + lightweight **
 
 ---
 
-## Quick Start
+## Quick Start (30 Seconds)
 
-### 1. Install (Per-User, No Admin)
+### Option 1 — One-Line PowerShell Install (Recommended)
 
-Clone or download a release archive, then run [install.ps1](install.ps1) from PowerShell:
+Open **PowerShell** (no admin required) and run:
 
 ```powershell
-# Install to %USERPROFILE%\.claude-fix and add %USERPROFILE%\.claude-fix\bin to User PATH
-.\install.ps1
-
-# Preview without modifying anything
-.\install.ps1 -WhatIf
-
-# Optional: also compile & register claude-router.exe immediately
-.\install.ps1 -EnableOAuthRouter -OpenDefaultApps
+irm https://github.com/shaztechio/claude-fix-windows/releases/latest/download/install-web.ps1 | iex
 ```
 
-Open a new terminal so the updated `PATH` takes effect, then verify your environment:
+This verifies the release SHA256 checksum, installs into `%USERPROFILE%\.claude-fix`, refreshes your `PATH` immediately, and starts a 3-question guided setup that:
+1. Optionally copies your existing Claude Desktop account into a profile (leaving the original untouched),
+2. Creates your colored profile shortcuts in **Start Menu → Claude Fix**, and
+3. Enables `claude://` OAuth & connector link routing across profiles.
+
+### Option 2 — Double-Click Install (No Terminal Needed)
+
+1. Download the latest `claude-fix-windows-v*.zip` from [GitHub Releases](https://github.com/shaztechio/claude-fix-windows/releases/latest).
+2. Extract the zip and double-click **`setup.cmd`**.
+
+> Prefer a non-interactive install? Run `.\install.ps1` from a cloned/extracted folder, then run `claude-fix setup` (or `claude-fix create Work Personal` and `claude-fix oauth-router on`) whenever you're ready.
+
+---
+
+## Everyday Usage
 
 ```powershell
-claude-fix doctor
-```
+# Re-run the guided setup wizard anytime
+claude-fix setup
 
-### 2. Create or Import Profiles
-
-```powershell
-# Preserve your existing signed-in Claude Desktop profile (close Claude Desktop first)
+# Create or import more profiles
+claude-fix create Work Client --color "#4A90D9"
 claude-fix import-default Personal
 
-# Create new isolated profiles (custom .ico badges + silent WinExe launchers + shortcuts)
-claude-fix create Work Client --no-desktop
+# See profiles, running state, and OAuth router status
+claude-fix list
+claude-fix status
 
-# Create a single profile with custom badge color and paired Claude Code CLI directory
-claude-fix create Work --color "#4A90D9" --claude-config-dir "%USERPROFILE%\.claude-work"
-```
-
-### 3. Enable the `claude://` OAuth & Connector Router
-
-```powershell
-# Compile & register claude-router.exe (snapshots existing registry settings first)
-claude-fix oauth-router on
-
-# If Windows Default Apps (UserChoice) is locked to Claude Desktop, open Settings to select "Claude Fix Router" once
-claude-fix oauth-router on --open-default-apps
-
-# Check router status or disable & restore registry
-claude-fix oauth-router status
-claude-fix oauth-router off
-```
-
-### 4. Pair Claude Code CLI (`CLAUDE_CONFIG_DIR`)
-
-```powershell
-# Pair a profile and generate claude-work.cmd / claude-work.ps1 shims in %USERPROFILE%\.claude-fix\bin
+# Pair a profile with its own Claude Code CLI config directory (creates `claude-work` command)
 claude-fix config-dir Work "%USERPROFILE%\.claude-work"
-
-# Launch Claude Code scoped to Work's config directory (bypasses WindowsApps alias shadowing)
 claude-work
 
-# Clear pairing and remove shims
-claude-fix config-dir Work default
+# Uninstall cleanly and restore Windows registry settings
+claude-fix clean
 ```
 
 ### CLI Command Reference
 
 | Command | Description |
 | :--- | :--- |
+| `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` OAuth router) |
 | `claude-fix create <Name...>` | Create isolated profile(s), custom `.ico`, WinExe launcher, Start Menu/Desktop `.lnk` shortcuts (`--color`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
 | `claude-fix import-default <Name>` | Copy existing default Claude Desktop profile (`Claude-Data` / MSIX `LocalCache` / `%APPDATA%\Claude`) into an isolated profile without altering the original |
 | `claude-fix list [--json]` | List profiles, data paths, running state (via `lockfile`), last-used marker, and paired `CLAUDE_CONFIG_DIR` |
