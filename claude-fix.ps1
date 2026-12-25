@@ -26,7 +26,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:ClaudeFixVersion = '1.0.0'
+$script:ClaudeFixVersion = '1.1.0'
 $script:ModuleRoot = Join-Path $PSScriptRoot 'src\PowerShell'
 $script:CSharpSourceRoot = Join-Path $PSScriptRoot 'src\CSharp'
 

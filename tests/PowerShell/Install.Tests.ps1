@@ -97,7 +97,7 @@ Describe 'install.ps1 end-to-end' {
         # Execute the installed claude-fix.cmd shim end-to-end
         $verOut = & cmd.exe /c "`"$cmdShim`" --version"
         $LASTEXITCODE | Should -Be 0
-        ($verOut -join "`n") | Should -Match 'claude-fix-windows 1\.0\.0'
+        ($verOut -join "`n") | Should -Match 'claude-fix-windows 1\.1\.0'
     }
 }
 
