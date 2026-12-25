@@ -308,11 +308,11 @@ function Invoke-ClaudeFixInstall {
         New-Item -ItemType Directory -Path $normInstall, $binDir, (Join-Path $normInstall 'launchers') -Force | Out-Null
     }
 
-    $shimRes = New-ClaudeFixMainShim -EntryPointScriptPath $entryScript -BinDir $binDir
+    $shimRes = New-ClaudeFixMainShim -EntryPointScriptPath $entryScript -BinDir $binDir -WhatIf:$WhatIfPreference
 
     $pathRes = $null
     if (-not $NoUserPath) {
-        $pathRes = Add-ClaudeFixUserPath -BinDir $binDir -EnvironmentSubKey $TargetEnvironmentSubKey
+        $pathRes = Add-ClaudeFixUserPath -BinDir $binDir -EnvironmentSubKey $TargetEnvironmentSubKey -WhatIf:$WhatIfPreference
     }
 
     $routerRes = $null
@@ -324,7 +324,8 @@ function Invoke-ClaudeFixInstall {
             -ProfilesRoot $normProfiles `
             -RegistrySoftwareRoot $TargetRegistrySoftwareRoot `
             -CSharpSourceRoot $csharpSrc `
-            -OpenDefaultApps:$LaunchDefaultApps
+            -OpenDefaultApps:$LaunchDefaultApps `
+            -WhatIf:$WhatIfPreference
     }
 
     Write-Host ('[install] Runtime directory: {0}' -f $appDir) -ForegroundColor Green
@@ -371,5 +372,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         -TargetEnvironmentSubKey $EnvironmentRegistrySubKey `
         -NoUserPath:$SkipUserPath `
         -WithOAuthRouter:$EnableOAuthRouter `
-        -LaunchDefaultApps:$OpenDefaultApps
+        -LaunchDefaultApps:$OpenDefaultApps `
+        -WhatIf:$WhatIfPreference
 }
