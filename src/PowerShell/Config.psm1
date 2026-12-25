@@ -187,6 +187,328 @@ function Get-ProtectedSystemDirectoryPath {
     return @($protected.ToArray())
 }
 
+function Test-PathOverlap {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$PathA,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$PathB
+    )
+    if ([string]::IsNullOrWhiteSpace($PathA) -or [string]::IsNullOrWhiteSpace($PathB)) {
+        return $false
+    }
+    try {
+        $normA = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($PathA))
+        $normB = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($PathB))
+    }
+    catch {
+        Write-Verbose ("Could not resolve path overlap check between '{0}' and '{1}': {2}" -f $PathA, $PathB, $_.Exception.Message)
+        return $false
+    }
+    if ([string]::Equals($normA, $normB, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+    return (
+        $normA.StartsWith(($normB + '\'), [System.StringComparison]::OrdinalIgnoreCase) -or
+        $normB.StartsWith(($normA + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+    )
+}
+
+function Test-SafeManagedProfileDataDir {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path,
+
+        [string]$InstallRoot = '',
+
+        [string]$ProfilesRoot = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $false
+    }
+    $trimmed = $Path.Trim()
+    if ($trimmed.IndexOfAny([char[]]@([char]0, [char]10, [char]13)) -ge 0) {
+        return $false
+    }
+
+    $full = $null
+    $pathRoot = $null
+    try {
+        $full = [System.IO.Path]::GetFullPath($trimmed)
+        $pathRoot = [System.IO.Path]::GetPathRoot($full)
+    }
+    catch {
+        Write-Verbose ("Could not resolve profile data directory '{0}': {1}" -f $Path, $_.Exception.Message)
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($full) -or [string]::IsNullOrWhiteSpace($pathRoot)) {
+        return $false
+    }
+
+    $normFull = Format-NormalizedPath -Path $full
+    $normRoot = Format-NormalizedPath -Path $pathRoot
+    if ([string]::Equals($normFull, $normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    $normFullPrefix = $normFull + '\'
+    foreach ($prot in (Get-ProtectedSystemDirectoryPath -IncludeDefaultClaudeDir)) {
+        try {
+            $normProt = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($prot))
+            if ([string]::Equals($normFull, $normProt, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+            if ($normProt.StartsWith($normFullPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+        }
+        catch {
+            Write-Verbose ("Skipping invalid protected path candidate '{0}': {1}" -f $prot, $_.Exception.Message)
+        }
+    }
+
+    # Refuse placing a managed profile inside system/default-Claude directories.
+    $noDescendantRoots = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($envName in @('WINDIR', 'SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432')) {
+        $v = [System.Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($v)) {
+            $noDescendantRoots.Add($v) | Out-Null
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $noDescendantRoots.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $noDescendantRoots.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
+        $noDescendantRoots.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
+        $noDescendantRoots.Add((Join-Path $env:LOCALAPPDATA 'Packages')) | Out-Null
+        $noDescendantRoots.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Out-Null
+    }
+    foreach ($rootDir in $noDescendantRoots) {
+        try {
+            $normNoDesc = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($rootDir))
+            if (
+                [string]::Equals($normFull, $normNoDesc, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $normFull.StartsWith(($normNoDesc + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
+                return $false
+            }
+        }
+        catch {
+            Write-Verbose ("Skipping invalid restricted root '{0}': {1}" -f $rootDir, $_.Exception.Message)
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($InstallRoot)) {
+        if (Test-PathOverlap -PathA $normFull -PathB $InstallRoot) {
+            return $false
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ProfilesRoot)) {
+        try {
+            $normProfilesRoot = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($ProfilesRoot))
+            if (
+                [string]::Equals($normFull, $normProfilesRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $normProfilesRoot.StartsWith($normFullPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
+                return $false
+            }
+        }
+        catch {
+            Write-Verbose ("Could not resolve profilesRoot '{0}': {1}" -f $ProfilesRoot, $_.Exception.Message)
+        }
+    }
+
+    return $true
+}
+
+function Find-ProfilePathConflict {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Config,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$UserDataDir = '',
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$LocalAppDataDir = '',
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$ExcludeSlug = ''
+    )
+    $normUser = if (-not [string]::IsNullOrWhiteSpace($UserDataDir)) {
+        Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($UserDataDir))
+    }
+    else {
+        ''
+    }
+    $normLocal = if (-not [string]::IsNullOrWhiteSpace($LocalAppDataDir)) {
+        Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($LocalAppDataDir))
+    }
+    else {
+        ''
+    }
+
+    if (
+        -not [string]::IsNullOrWhiteSpace($normUser) -and
+        -not [string]::IsNullOrWhiteSpace($normLocal) -and
+        [string]::Equals($normUser, $normLocal, [System.StringComparison]::OrdinalIgnoreCase)
+    ) {
+        return [pscustomobject]@{
+            Kind            = 'SelfLocalAppDataEqualsUserData'
+            Profile         = $null
+            RequestedPath   = $normLocal
+            ConflictingPath = $normUser
+            Message         = ("Profile localAppDataDir cannot be the same directory as userDataDir ('{0}')." -f $normUser)
+        }
+    }
+
+    foreach ($p in @($Config.profiles)) {
+        if ($null -eq $p) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($ExcludeSlug) -and [string]::Equals([string]$p.slug, $ExcludeSlug, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+
+        $otherUser = if ($p.PSObject.Properties['userDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$p.userDataDir)) {
+            Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath([string]$p.userDataDir))
+        }
+        else {
+            ''
+        }
+        $otherLocal = if ($p.PSObject.Properties['localAppDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$p.localAppDataDir)) {
+            Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath([string]$p.localAppDataDir))
+        }
+        else {
+            ''
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($normUser)) {
+            if (-not [string]::IsNullOrWhiteSpace($otherUser) -and (Test-PathOverlap -PathA $normUser -PathB $otherUser)) {
+                return [pscustomobject]@{
+                    Kind            = 'UserDataDir'
+                    Profile         = $p
+                    RequestedPath   = $normUser
+                    ConflictingPath = $otherUser
+                    Message         = ("Profile data directory '{0}' conflicts with existing profile '{1}' (slug '{2}', userDataDir '{3}'). Choose a different profile name or --user-data-dir." -f $normUser, $p.name, $p.slug, $otherUser)
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($otherLocal) -and (Test-PathOverlap -PathA $normUser -PathB $otherLocal)) {
+                return [pscustomobject]@{
+                    Kind            = 'UserDataDirVsLocalAppDataDir'
+                    Profile         = $p
+                    RequestedPath   = $normUser
+                    ConflictingPath = $otherLocal
+                    Message         = ("Profile data directory '{0}' conflicts with existing profile '{1}' (slug '{2}', localAppDataDir '{3}'). Choose a different profile name or --user-data-dir." -f $normUser, $p.name, $p.slug, $otherLocal)
+                }
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($normLocal)) {
+            if (-not [string]::IsNullOrWhiteSpace($otherUser) -and (Test-PathOverlap -PathA $normLocal -PathB $otherUser)) {
+                return [pscustomobject]@{
+                    Kind            = 'LocalAppDataDirVsUserDataDir'
+                    Profile         = $p
+                    RequestedPath   = $normLocal
+                    ConflictingPath = $otherUser
+                    Message         = ("Profile localAppDataDir '{0}' conflicts with existing profile '{1}' (slug '{2}', userDataDir '{3}')." -f $normLocal, $p.name, $p.slug, $otherUser)
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($otherLocal) -and (Test-PathOverlap -PathA $normLocal -PathB $otherLocal)) {
+                return [pscustomobject]@{
+                    Kind            = 'LocalAppDataDir'
+                    Profile         = $p
+                    RequestedPath   = $normLocal
+                    ConflictingPath = $otherLocal
+                    Message         = ("Profile localAppDataDir '{0}' conflicts with existing profile '{1}' (slug '{2}', localAppDataDir '{3}')." -f $normLocal, $p.name, $p.slug, $otherLocal)
+                }
+            }
+        }
+    }
+
+    return $null
+}
+
+function Get-ClaudeFixConfigIntegrityIssue {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Config
+    )
+    $issues = New-Object 'System.Collections.Generic.List[string]'
+    $profiles = @($Config.profiles | Where-Object { $null -ne $_ })
+
+    $seenSlugs = @{}
+    $seenNames = @{}
+
+    for ($i = 0; $i -lt $profiles.Count; $i++) {
+        $p = $profiles[$i]
+        $slugKey = ([string]$p.slug).ToLowerInvariant()
+        $nameKey = ([string]$p.name).Trim().ToLowerInvariant()
+
+        if (-not [string]::IsNullOrWhiteSpace($slugKey)) {
+            if ($seenSlugs.ContainsKey($slugKey)) {
+                $issues.Add(("Duplicate profile slug '{0}' ('{1}' and '{2}')." -f $p.slug, $seenSlugs[$slugKey], $p.name)) | Out-Null
+            }
+            else {
+                $seenSlugs[$slugKey] = [string]$p.name
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($nameKey)) {
+            if ($seenNames.ContainsKey($nameKey)) {
+                $issues.Add(("Duplicate profile name '{0}' (slugs '{1}' and '{2}')." -f $p.name, $seenNames[$nameKey], $p.slug)) | Out-Null
+            }
+            else {
+                $seenNames[$nameKey] = [string]$p.slug
+            }
+        }
+
+        $pUser = if ($p.PSObject.Properties['userDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$p.userDataDir)) { [string]$p.userDataDir } else { '' }
+        $pLocal = if ($p.PSObject.Properties['localAppDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$p.localAppDataDir)) { [string]$p.localAppDataDir } else { '' }
+
+        if (-not [string]::IsNullOrWhiteSpace($pUser) -and -not [string]::IsNullOrWhiteSpace($pLocal)) {
+            try {
+                $normU = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($pUser))
+                $normL = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($pLocal))
+                if ([string]::Equals($normU, $normL, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $issues.Add(("Profile '{0}' has identical userDataDir and localAppDataDir ('{1}')." -f $p.name, $normU)) | Out-Null
+                }
+            }
+            catch {
+                Write-Verbose ("Could not normalize paths for profile '{0}': {1}" -f $p.name, $_.Exception.Message)
+            }
+        }
+
+        for ($j = $i + 1; $j -lt $profiles.Count; $j++) {
+            $q = $profiles[$j]
+            $qUser = if ($q.PSObject.Properties['userDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$q.userDataDir)) { [string]$q.userDataDir } else { '' }
+            $qLocal = if ($q.PSObject.Properties['localAppDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$q.localAppDataDir)) { [string]$q.localAppDataDir } else { '' }
+
+            if (-not [string]::IsNullOrWhiteSpace($pUser) -and -not [string]::IsNullOrWhiteSpace($qUser) -and (Test-PathOverlap -PathA $pUser -PathB $qUser)) {
+                $issues.Add(("Overlapping userDataDir between profiles '{0}' ('{1}') and '{2}' ('{3}')." -f $p.name, $pUser, $q.name, $qUser)) | Out-Null
+            }
+            if (-not [string]::IsNullOrWhiteSpace($pLocal) -and -not [string]::IsNullOrWhiteSpace($qLocal) -and (Test-PathOverlap -PathA $pLocal -PathB $qLocal)) {
+                $issues.Add(("Overlapping localAppDataDir between profiles '{0}' ('{1}') and '{2}' ('{3}')." -f $p.name, $pLocal, $q.name, $qLocal)) | Out-Null
+            }
+            if (-not [string]::IsNullOrWhiteSpace($pUser) -and -not [string]::IsNullOrWhiteSpace($qLocal) -and (Test-PathOverlap -PathA $pUser -PathB $qLocal)) {
+                $issues.Add(("Profile '{0}' userDataDir ('{1}') overlaps profile '{2}' localAppDataDir ('{3}')." -f $p.name, $pUser, $q.name, $qLocal)) | Out-Null
+            }
+            if (-not [string]::IsNullOrWhiteSpace($pLocal) -and -not [string]::IsNullOrWhiteSpace($qUser) -and (Test-PathOverlap -PathA $pLocal -PathB $qUser)) {
+                $issues.Add(("Profile '{0}' localAppDataDir ('{1}') overlaps profile '{2}' userDataDir ('{3}')." -f $p.name, $pLocal, $q.name, $qUser)) | Out-Null
+            }
+        }
+    }
+
+    return @($issues.ToArray())
+}
+
 function ConvertTo-ProfileSlug {
     param(
         [Parameter(Mandatory = $true)]
@@ -647,6 +969,9 @@ function Add-ClaudeFixProfile {
     else {
         Format-NormalizedPath -Path (Join-Path $profilesRoot $slug)
     }
+    if (-not (Test-SafeManagedProfileDataDir -Path $resolvedUserDataDir -InstallRoot $InstallRoot -ProfilesRoot $profilesRoot)) {
+        throw ("Refusing to use unsafe or protected directory as profile userDataDir: '{0}'." -f $resolvedUserDataDir)
+    }
 
     $resolvedLocalAppDataDir = $null
     if ($IsolateLocalAppData) {
@@ -656,6 +981,14 @@ function Add-ClaudeFixProfile {
         else {
             $resolvedLocalAppDataDir = Format-NormalizedPath -Path (Join-Path $resolvedUserDataDir 'LocalAppData')
         }
+        if (-not (Test-SafeManagedProfileDataDir -Path $resolvedLocalAppDataDir -InstallRoot $InstallRoot -ProfilesRoot $profilesRoot)) {
+            throw ("Refusing to use unsafe or protected directory as profile localAppDataDir: '{0}'." -f $resolvedLocalAppDataDir)
+        }
+    }
+
+    $pathConflict = Find-ProfilePathConflict -Config $Config -UserDataDir $resolvedUserDataDir -LocalAppDataDir $resolvedLocalAppDataDir
+    if ($null -ne $pathConflict) {
+        throw $pathConflict.Message
     }
 
     $resolvedClaudeConfigDir = if (-not [string]::IsNullOrWhiteSpace($ClaudeConfigDir)) {
@@ -811,6 +1144,10 @@ Export-ModuleMember -Function @(
     'ConvertTo-ProfileSlug',
     'ConvertTo-Win32CommandLineArgument',
     'Test-PathWithinDirectory',
+    'Test-PathOverlap',
+    'Test-SafeManagedProfileDataDir',
+    'Find-ProfilePathConflict',
+    'Get-ClaudeFixConfigIntegrityIssue',
     'Get-ProtectedSystemDirectoryPath',
     'Test-ValidHexColor',
     'Get-DefaultProfileColor',

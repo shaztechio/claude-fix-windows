@@ -1303,6 +1303,67 @@ function Import-ClaudeFixProfile {
     if (-not [string]::IsNullOrWhiteSpace($Color) -and -not (Test-ValidHexColor -Color $Color)) {
         throw ("Invalid hex color '{0}'. Expected #RRGGBB format (e.g. #4A90D9)." -f $Color)
     }
+    if (-not [string]::IsNullOrWhiteSpace($IconPath) -and -not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
+        throw ("Icon source file not found: '{0}'" -f $IconPath)
+    }
+
+    $manifestIsolateLocalEarly = $false
+    if (
+        $info.IsStructured -and
+        $null -ne $info.Manifest -and
+        $info.Manifest.PSObject.Properties['profile'] -and
+        $null -ne $info.Manifest.profile -and
+        $info.Manifest.profile.PSObject.Properties['isolateLocalAppData']
+    ) {
+        $manifestIsolateLocalEarly = [bool]$info.Manifest.profile.isolateLocalAppData
+    }
+
+    if ($null -eq $existing) {
+        $candidateUserDataDir = if (-not [string]::IsNullOrWhiteSpace($UserDataDir)) {
+            Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($UserDataDir))
+        }
+        else {
+            Format-NormalizedPath -Path (Join-Path ([string]$config.profilesRoot) $slug)
+        }
+        if (-not (Test-SafeManagedProfileDataDir -Path $candidateUserDataDir -InstallRoot $paths.InstallRoot -ProfilesRoot ([string]$config.profilesRoot))) {
+            throw ("Refusing to use unsafe or protected directory as profile userDataDir: '{0}'." -f $candidateUserDataDir)
+        }
+
+        $candidateLocalAppDataDir = ''
+        if ($IsolateLocalAppData -or $manifestIsolateLocalEarly) {
+            $candidateLocalAppDataDir = if (-not [string]::IsNullOrWhiteSpace($LocalAppDataDir)) {
+                Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($LocalAppDataDir))
+            }
+            else {
+                Format-NormalizedPath -Path (Join-Path $candidateUserDataDir 'LocalAppData')
+            }
+            if (-not (Test-SafeManagedProfileDataDir -Path $candidateLocalAppDataDir -InstallRoot $paths.InstallRoot -ProfilesRoot ([string]$config.profilesRoot))) {
+                throw ("Refusing to use unsafe or protected directory as profile localAppDataDir: '{0}'." -f $candidateLocalAppDataDir)
+            }
+        }
+
+        $importPathConflict = Find-ProfilePathConflict -Config $config -UserDataDir $candidateUserDataDir -LocalAppDataDir $candidateLocalAppDataDir
+        if ($null -ne $importPathConflict) {
+            throw $importPathConflict.Message
+        }
+
+        if (
+            (Test-Path -LiteralPath $candidateUserDataDir -PathType Container) -and
+            (@(Get-ChildItem -LiteralPath $candidateUserDataDir -Force -ErrorAction SilentlyContinue).Count -gt 0)
+        ) {
+            throw ("Target profile data directory already exists and is not empty: '{0}'. Remove or move it first, or choose a different profile name or --user-data-dir." -f $candidateUserDataDir)
+        }
+    }
+    elseif (($IsolateLocalAppData -or ($manifestIsolateLocalEarly -and $info.HasLocalAppData)) -and [string]::IsNullOrWhiteSpace([string]$existing.localAppDataDir) -and -not [string]::IsNullOrWhiteSpace($LocalAppDataDir)) {
+        $candReplaceLocal = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($LocalAppDataDir))
+        if (-not (Test-SafeManagedProfileDataDir -Path $candReplaceLocal -InstallRoot $paths.InstallRoot -ProfilesRoot ([string]$config.profilesRoot))) {
+            throw ("Refusing to use unsafe or protected directory as profile localAppDataDir: '{0}'." -f $candReplaceLocal)
+        }
+        $replacePathConflict = Find-ProfilePathConflict -Config $config -UserDataDir ([string]$existing.userDataDir) -LocalAppDataDir $candReplaceLocal -ExcludeSlug ([string]$existing.slug)
+        if ($null -ne $replacePathConflict) {
+            throw $replacePathConflict.Message
+        }
+    }
 
     if (-not $PSCmdlet.ShouldProcess($resolvedName, ('Import Claude profile archive {0}' -f $info.ArchivePath))) {
         return [pscustomobject]@{

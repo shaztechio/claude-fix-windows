@@ -160,4 +160,41 @@ Describe 'Get-ClaudeProtocolStatus and Invoke-ClaudeFixDoctor' {
         $cfgCheck.Status | Should -Be 'Warn'
         $cfgCheck.Message | Should -Match ([regex]::Escape($script:InstallRoot))
     }
+
+    It 'Fails doctor Configuration check when config.json has duplicate profiles or overlapping userDataDir' {
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $sharedDir = Join-Path $script:ProfilesRoot 'shared'
+        $badJson = ConvertTo-Json -Depth 6 -InputObject ([ordered]@{
+                schemaVersion = 1
+                claudeExePath = $null
+                profilesRoot  = $script:ProfilesRoot
+                profiles      = @(
+                    [ordered]@{ name = 'Work'; slug = 'work'; userDataDir = $sharedDir },
+                    [ordered]@{ name = 'WorkCopy'; slug = 'work-copy'; userDataDir = $sharedDir }
+                )
+            })
+        Set-Content -LiteralPath $paths.ConfigPath -Value $badJson -Encoding UTF8
+
+        $fakeDiscovery = [pscustomobject]@{
+            Selected       = [pscustomobject]@{ Kind = 'MsixAlias'; Path = 'C:\WinApps\claude-desktop.exe'; Version = '19.56994.1.0' }
+            ManualOverride = [pscustomobject]@{ RequestedPath = ''; Valid = $false; Error = $null }
+        }
+        $fakeCsc = [pscustomobject]@{ Found = $true; Path = 'C:\Windows\csc.exe'; Architecture = 'x64'; FileVersion = '4.8' }
+        $fakeCli = [pscustomobject]@{ Found = $true; Path = 'C:\WinGet\claude.exe'; ShadowedByWindowsApps = $false; ShadowingPath = $null }
+
+        $report = Invoke-ClaudeFixDoctor `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegSoftwareRoot `
+            -DiscoveryInfo $fakeDiscovery `
+            -CscInfo $fakeCsc `
+            -ClaudeCodeInfo $fakeCli `
+            -UserPathValue (Join-Path $script:InstallRoot 'bin') `
+            -UserProfile $script:WorkRoot
+
+        $report.Summary.Healthy | Should -BeFalse
+        $cfgCheck = $report.Checks | Where-Object { $_.Name -eq 'Configuration' }
+        $cfgCheck.Status | Should -Be 'Fail'
+        $cfgCheck.Message | Should -Match 'Overlapping userDataDir'
+    }
 }
