@@ -3,7 +3,7 @@
 
 <#
 .SYNOPSIS
-    Profile lifecycle operations (create, remove, import-default) for claude-fix-windows.
+    Profile lifecycle operations (create, rename, remove, import-default) for claude-fix-windows.
 #>
 
 Set-StrictMode -Version Latest
@@ -919,6 +919,427 @@ function Start-ClaudeFixProfile {
     }
 }
 
+function Test-IsGeneratedProfileBadgeIcon {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$IconPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Label,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Color
+    )
+    if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
+        return $false
+    }
+    if (-not (Test-ValidHexColor -Color $Color)) {
+        return $false
+    }
+    $tmpIco = Join-Path ([System.IO.Path]::GetTempPath()) ('claude-fix-badge-check-{0}.ico' -f ([guid]::NewGuid().ToString('N')))
+    try {
+        $null = New-ProfileIcon -OutputPath $tmpIco -Label $Label -Color $Color -Confirm:$false
+        $actualHash = (Get-FileHash -LiteralPath $IconPath -Algorithm SHA256).Hash
+        $expectedHash = (Get-FileHash -LiteralPath $tmpIco -Algorithm SHA256).Hash
+        return [string]::Equals($actualHash, $expectedHash, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    catch {
+        Write-Verbose ("Could not compare badge icon '{0}': {1}" -f $IconPath, $_.Exception.Message)
+        return $false
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmpIco -PathType Leaf) {
+            Remove-Item -LiteralPath $tmpIco -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Rename-ClaudeFixManagedProfile {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$NameOrSlug,
+
+        [Parameter(Mandatory = $true)]
+        [string]$NewName,
+
+        [switch]$KeepDataDir,
+
+        [switch]$KeepIcon,
+
+        [string]$Color = '',
+
+        [string]$IconPath = '',
+
+        [string]$IconLabel = '',
+
+        [switch]$NoDesktop,
+
+        [string]$CliPath = '',
+
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
+
+        [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop')),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp'),
+
+        [string]$UserProfile = $env:USERPROFILE
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    $target = Get-ClaudeFixProfile -Config $config -NameOrSlug $NameOrSlug
+    if ($null -eq $target) {
+        throw ("Profile '{0}' not found." -f $NameOrSlug)
+    }
+
+    $trimmedNewName = $NewName.Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmedNewName)) {
+        throw 'New profile name cannot be empty.'
+    }
+    $newSlug = ConvertTo-ProfileSlug -Name $trimmedNewName
+
+    $oldName = [string]$target.name
+    $oldSlug = [string]$target.slug
+    $sameSlug = [string]::Equals($oldSlug, $newSlug, [System.StringComparison]::OrdinalIgnoreCase)
+
+    $hasIconPath = -not [string]::IsNullOrWhiteSpace($IconPath)
+    $hasColor = -not [string]::IsNullOrWhiteSpace($Color)
+    $hasLabel = -not [string]::IsNullOrWhiteSpace($IconLabel)
+
+    if ($KeepIcon -and ($hasIconPath -or $hasColor -or $hasLabel)) {
+        throw 'Cannot combine --keep-icon with --icon, --color, or --label.'
+    }
+    if ($hasColor -and -not (Test-ValidHexColor -Color $Color)) {
+        throw ("Invalid hex color '{0}'. Expected #RRGGBB format (e.g. #2EA8A8)." -f $Color)
+    }
+    if ($hasIconPath -and -not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
+        throw ("Icon source file not found: '{0}'" -f $IconPath)
+    }
+
+    if (
+        $sameSlug -and
+        [string]::Equals($oldName, $trimmedNewName, [System.StringComparison]::Ordinal) -and
+        -not $hasIconPath -and -not $hasColor -and -not $hasLabel
+    ) {
+        throw ("Profile '{0}' already has the name '{1}'." -f $oldName, $trimmedNewName)
+    }
+
+    foreach ($other in @($config.profiles)) {
+        if ($null -eq $other) { continue }
+        if ([string]::Equals([string]$other.slug, $oldSlug, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        if (
+            [string]::Equals([string]$other.slug, $newSlug, [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals([string]$other.name, $trimmedNewName, [System.StringComparison]::OrdinalIgnoreCase)
+        ) {
+            throw ("Cannot rename to '{0}' (slug '{1}'): profile '{2}' (slug '{3}') already exists." -f $trimmedNewName, $newSlug, $other.name, $other.slug)
+        }
+    }
+
+    $oldUserDataDir = Format-NormalizedPath -Path ([string]$target.userDataDir)
+    $oldLocalAppDataDir = if (-not [string]::IsNullOrWhiteSpace([string]$target.localAppDataDir)) {
+        Format-NormalizedPath -Path ([string]$target.localAppDataDir)
+    }
+    else {
+        $null
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($oldUserDataDir)) {
+        $lock = Test-ProfileLockfile -UserDataDir $oldUserDataDir
+        if ($lock.IsRunning) {
+            throw ("Profile '{0}' appears to be running (lockfile is locked at '{1}'). Close that Claude Desktop window before renaming." -f $oldName, $lock.Path)
+        }
+    }
+
+    $oldLauncherExePath = [string]$target.launcherExePath
+    $oldIconPath = [string]$target.iconPath
+    $oldColor = [string]$target.color
+    $oldShortcutPaths = Get-ClaudeFixShortcutPath -ProfileName $oldName -StartMenuProgramsDir $StartMenuProgramsDir -DesktopDir $DesktopDir
+    $newShortcutPaths = Get-ClaudeFixShortcutPath -ProfileName $trimmedNewName -StartMenuProgramsDir $StartMenuProgramsDir -DesktopDir $DesktopDir
+    $hadDesktopShortcut = Test-Path -LiteralPath $oldShortcutPaths.DesktopShortcut -PathType Leaf
+    $createDesktopShortcut = (-not $NoDesktop) -and $hadDesktopShortcut
+
+    $expectedOldDefaultDir = Format-NormalizedPath -Path (Join-Path ([string]$config.profilesRoot) $oldSlug)
+    $isDefaultManagedDir = [string]::Equals($oldUserDataDir, $expectedOldDefaultDir, [System.StringComparison]::OrdinalIgnoreCase)
+
+    $newUserDataDir = $oldUserDataDir
+    $newLocalAppDataDir = $oldLocalAppDataDir
+    $shouldMoveDataDir = $false
+    $shouldCreateNewDataDir = $false
+
+    if ((-not $sameSlug) -and (-not $KeepDataDir) -and $isDefaultManagedDir) {
+        $candidateNewDataDir = Format-NormalizedPath -Path (Join-Path ([string]$config.profilesRoot) $newSlug)
+        if (Test-Path -LiteralPath $oldUserDataDir -PathType Container) {
+            if (Test-Path -LiteralPath $candidateNewDataDir) {
+                throw ("Target profile data directory already exists: '{0}'. Remove or move it first, or pass --keep-data-dir to keep using '{1}'." -f $candidateNewDataDir, $oldUserDataDir)
+            }
+            $shouldMoveDataDir = $true
+        }
+        else {
+            $shouldCreateNewDataDir = $true
+        }
+        $newUserDataDir = $candidateNewDataDir
+
+        if (-not [string]::IsNullOrWhiteSpace([string]$oldLocalAppDataDir)) {
+            if ($oldLocalAppDataDir.StartsWith(($oldUserDataDir + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                $relLocal = $oldLocalAppDataDir.Substring($oldUserDataDir.Length)
+                $newLocalAppDataDir = $newUserDataDir + $relLocal
+            }
+        }
+    }
+
+    # Determine icon strategy before touching files:
+    # - Explicit --icon / --color / --label take precedence.
+    # - --keep-icon always preserves the existing .ico.
+    # - Otherwise, auto-detect whether the current .ico is the default generated badge
+    #   for ($oldName, $oldColor): regenerate for default badges, preserve custom/official icons.
+    $effectiveCustomIconPath = ''
+    $effectiveIconLabel = $IconLabel
+    $iconPreserved = $false
+    $oldIconExists = (-not [string]::IsNullOrWhiteSpace($oldIconPath)) -and (Test-Path -LiteralPath $oldIconPath -PathType Leaf)
+
+    if ($hasIconPath) {
+        $effectiveCustomIconPath = $IconPath
+    }
+    elseif ($hasColor -or $hasLabel) {
+        $iconPreserved = $false
+    }
+    elseif ($KeepIcon) {
+        if ($oldIconExists) {
+            $effectiveCustomIconPath = $oldIconPath
+            $iconPreserved = $true
+        }
+    }
+    elseif ($oldIconExists) {
+        $isAutoBadge = Test-IsGeneratedProfileBadgeIcon -IconPath $oldIconPath -Label $oldName -Color $oldColor
+        if (-not $isAutoBadge) {
+            $effectiveCustomIconPath = $oldIconPath
+            $iconPreserved = $true
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($oldSlug, ("Rename profile '{0}' to '{1}' (slug: {2})" -f $oldName, $trimmedNewName, $newSlug))) {
+        return [pscustomobject]@{
+            Profile        = $target
+            Renamed        = $false
+            OldName        = $oldName
+            OldSlug        = $oldSlug
+            NewName        = $trimmedNewName
+            NewSlug        = $newSlug
+            OldUserDataDir = $oldUserDataDir
+            NewUserDataDir = $newUserDataDir
+            DataDirMoved   = $false
+            IconPreserved  = $iconPreserved
+            StateUpdated   = $false
+            ShimsUpdated   = $false
+            ShimResult     = $null
+            RemovedFiles   = @()
+            Artifacts      = $null
+        }
+    }
+
+    $dataDirMoved = $false
+    $newLauncherExePath = Join-Path $paths.LaunchersDir ('claude-{0}.exe' -f $newSlug)
+    $artifacts = $null
+    $removedFiles = New-Object 'System.Collections.Generic.List[string]'
+
+    try {
+        if ($shouldMoveDataDir) {
+            [System.IO.Directory]::Move($oldUserDataDir, $newUserDataDir)
+            $dataDirMoved = $true
+        }
+        elseif ($shouldCreateNewDataDir) {
+            $null = New-ProtectedDirectory -Path $newUserDataDir -UserProfile $UserProfile
+            if ($target.isolateLocalAppData -and -not [string]::IsNullOrWhiteSpace([string]$newLocalAppDataDir)) {
+                $null = New-ProtectedDirectory -Path ([string]$newLocalAppDataDir) -UserProfile $UserProfile
+            }
+        }
+
+        $target.name = $trimmedNewName
+        $target.slug = $newSlug
+        $target.userDataDir = $newUserDataDir
+        $target.localAppDataDir = $newLocalAppDataDir
+        if ($hasColor) {
+            $target.color = $Color.ToUpperInvariant()
+        }
+        $target.launcherExePath = $newLauncherExePath
+        if (-not $sameSlug) {
+            $target.iconPath = Join-Path $paths.LaunchersDir ('claude-{0}.ico' -f $newSlug)
+        }
+
+        # On Windows NTFS, case-only shortcut renames (e.g., "work" -> "Work") keep the old filename
+        # casing if overwritten in place; remove the old shortcut first when paths differ only in case.
+        foreach ($pair in @(
+                @{ Old = $oldShortcutPaths.StartMenuShortcut; New = $newShortcutPaths.StartMenuShortcut },
+                @{ Old = $oldShortcutPaths.DesktopShortcut; New = $newShortcutPaths.DesktopShortcut }
+            )) {
+            if (
+                [string]::Equals($pair.Old, $pair.New, [System.StringComparison]::OrdinalIgnoreCase) -and
+                -not [string]::Equals($pair.Old, $pair.New, [System.StringComparison]::Ordinal) -and
+                (Test-Path -LiteralPath $pair.Old -PathType Leaf)
+            ) {
+                Remove-Item -LiteralPath $pair.Old -Force
+            }
+        }
+
+        $artifacts = Invoke-BuildProfileArtifact `
+            -ProfileObject $target `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -StartMenuProgramsDir $StartMenuProgramsDir `
+            -DesktopDir $DesktopDir `
+            -CustomIconPath $effectiveCustomIconPath `
+            -IconLabel $effectiveIconLabel `
+            -NoDesktop:(-not $createDesktopShortcut)
+
+        Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
+    }
+    catch {
+        if ($dataDirMoved -and (Test-Path -LiteralPath $newUserDataDir -PathType Container) -and -not (Test-Path -LiteralPath $oldUserDataDir)) {
+            try {
+                [System.IO.Directory]::Move($newUserDataDir, $oldUserDataDir)
+            }
+            catch {
+                Write-Warning ("Rollback of moved profile data directory '{0}' back to '{1}' failed: {2}" -f $newUserDataDir, $oldUserDataDir, $_.Exception.Message)
+            }
+        }
+        if (-not $sameSlug) {
+            if (Test-Path -LiteralPath $newLauncherExePath -PathType Leaf) {
+                Remove-Item -LiteralPath $newLauncherExePath -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path -LiteralPath $paths.LaunchersDir -PathType Container) {
+                $newIconRegex = '^claude-{0}(?:-[0-9a-f]{{8}})?\.ico$' -f [regex]::Escape($newSlug)
+                foreach ($stray in @(Get-ChildItem -LiteralPath $paths.LaunchersDir -Filter ('claude-{0}*.ico' -f $newSlug) -File -ErrorAction SilentlyContinue)) {
+                    if ($stray.Name -imatch $newIconRegex) {
+                        Remove-Item -LiteralPath $stray.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+        throw
+    }
+
+    # Update state.json if lastUsedProfile pointed to the old slug
+    $stateUpdated = $false
+    if ((-not $sameSlug) -and (Test-Path -LiteralPath $paths.StatePath -PathType Leaf)) {
+        $state = Get-ClaudeFixState -StatePath $paths.StatePath
+        if ([string]::Equals([string]$state.lastUsedProfile, $oldSlug, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $state.lastUsedProfile = $newSlug
+            $state.lastUpdatedAt = (Get-Date).ToUniversalTime().ToString('o')
+            Save-ClaudeFixState -State $state -StatePath $paths.StatePath
+            $stateUpdated = $true
+        }
+    }
+
+    # Regenerate paired Claude Code CLI shims when slug changes
+    $shimsUpdated = $false
+    $shimResult = $null
+    if ((-not $sameSlug) -and (-not [string]::IsNullOrWhiteSpace([string]$target.claudeConfigDir))) {
+        $resolvedCli = $CliPath
+        if ([string]::IsNullOrWhiteSpace($resolvedCli)) {
+            $cliCheck = Resolve-ClaudeCodeCli
+            if ($cliCheck.Found) {
+                $resolvedCli = [string]$cliCheck.Path
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($resolvedCli)) {
+            $shimResult = New-ProfileCliShim `
+                -Slug $newSlug `
+                -ClaudeConfigDir ([string]$target.claudeConfigDir) `
+                -BinDir $paths.BinDir `
+                -CliPath $resolvedCli
+            $shimsUpdated = $true
+        }
+        else {
+            Write-Warning ("Profile '{0}' has paired CLAUDE_CONFIG_DIR '{1}', but Claude Code CLI was not found on PATH. Run 'claude-fix config-dir {2} `"{1}`"' after installing Claude Code CLI to regenerate shims." -f $trimmedNewName, $target.claudeConfigDir, $newSlug)
+        }
+
+        $oldShimRem = Remove-ProfileCliShim -Slug $oldSlug -BinDir $paths.BinDir
+        foreach ($rp in @($oldShimRem.RemovedPaths)) {
+            $removedFiles.Add($rp) | Out-Null
+        }
+    }
+
+    # Clean up old shortcuts that differ from the newly created shortcut paths (or old Desktop shortcut when --no-desktop was passed)
+    $createdShortcuts = @()
+    if ($null -ne $artifacts -and $null -ne $artifacts.Shortcuts -and $null -ne $artifacts.Shortcuts.CreatedPaths) {
+        $createdShortcuts = @($artifacts.Shortcuts.CreatedPaths)
+    }
+    foreach ($oldLnk in @($oldShortcutPaths.StartMenuShortcut, $oldShortcutPaths.DesktopShortcut)) {
+        $isStillActive = $false
+        foreach ($activeLnk in $createdShortcuts) {
+            if ([string]::Equals($oldLnk, [string]$activeLnk, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $isStillActive = $true
+                break
+            }
+        }
+        if (-not $isStillActive -and (Test-Path -LiteralPath $oldLnk -PathType Leaf)) {
+            Remove-Item -LiteralPath $oldLnk -Force
+            $removedFiles.Add($oldLnk) | Out-Null
+        }
+    }
+
+    # Clean up old launcher binary and old icon versions when slug changed (confined strictly to LaunchersDir, SEC-12)
+    if (-not $sameSlug) {
+        foreach ($oldSpec in @(
+                @{ Path = $oldLauncherExePath; Extensions = @('.exe') },
+                @{ Path = $oldIconPath; Extensions = @('.ico') }
+            )) {
+            $oldArt = $oldSpec.Path
+            if (
+                -not [string]::IsNullOrWhiteSpace($oldArt) -and
+                -not [string]::Equals($oldArt, [string]$target.launcherExePath, [System.StringComparison]::OrdinalIgnoreCase) -and
+                -not [string]::Equals($oldArt, [string]$target.iconPath, [System.StringComparison]::OrdinalIgnoreCase) -and
+                (Test-Path -LiteralPath $oldArt -PathType Leaf)
+            ) {
+                if (Test-SafeManagedLauncherArtifact -ArtifactPath $oldArt -LaunchersDir $paths.LaunchersDir -AllowedExtensions $oldSpec.Extensions) {
+                    Remove-Item -LiteralPath $oldArt -Force -ErrorAction SilentlyContinue
+                    $removedFiles.Add($oldArt) | Out-Null
+                }
+                else {
+                    Write-Warning ("Refusing to delete managed profile artifact outside launchers directory: '{0}'" -f $oldArt)
+                }
+            }
+        }
+
+        if (Test-Path -LiteralPath $paths.LaunchersDir -PathType Container) {
+            $oldIconRegex = '^claude-{0}(?:-[0-9a-f]{{8}})?\.ico$' -f [regex]::Escape($oldSlug)
+            foreach ($oldIco in @(Get-ChildItem -LiteralPath $paths.LaunchersDir -Filter ('claude-{0}*.ico' -f $oldSlug) -File -ErrorAction SilentlyContinue)) {
+                if (
+                    $oldIco.Name -imatch $oldIconRegex -and
+                    -not [string]::Equals($oldIco.FullName, [string]$target.iconPath, [System.StringComparison]::OrdinalIgnoreCase)
+                ) {
+                    Remove-Item -LiteralPath $oldIco.FullName -Force -ErrorAction SilentlyContinue
+                    $removedFiles.Add($oldIco.FullName) | Out-Null
+                }
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Profile        = $target
+        Renamed        = $true
+        OldName        = $oldName
+        OldSlug        = $oldSlug
+        NewName        = [string]$target.name
+        NewSlug        = [string]$target.slug
+        OldUserDataDir = $oldUserDataDir
+        NewUserDataDir = [string]$target.userDataDir
+        DataDirMoved   = $dataDirMoved
+        IconPreserved  = $iconPreserved
+        StateUpdated   = $stateUpdated
+        ShimsUpdated   = $shimsUpdated
+        ShimResult     = $shimResult
+        RemovedFiles   = @($removedFiles.ToArray())
+        Artifacts      = $artifacts
+    }
+}
+
 Export-ModuleMember -Function @(
     'Test-SafeProfilePurgePath',
     'Remove-ProfileDirectory',
@@ -929,5 +1350,6 @@ Export-ModuleMember -Function @(
     'Remove-ClaudeFixManagedProfile',
     'Import-ClaudeFixDefaultProfile',
     'Set-ClaudeFixProfileIcon',
-    'Start-ClaudeFixProfile'
+    'Start-ClaudeFixProfile',
+    'Rename-ClaudeFixManagedProfile'
 )

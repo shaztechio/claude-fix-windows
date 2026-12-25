@@ -397,4 +397,298 @@ class MockClaude {
         Test-Path -LiteralPath $outsideIco -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath $work2Icon -PathType Leaf | Should -BeTrue
     }
+
+    It 'Renames a profile end-to-end (moves default data dir, updates LocalAppData, launcher, shortcuts, shims, state, and regenerates default badge)' {
+        $cliCfgDir = Join-Path $script:WorkRoot 'claude-code-work'
+        $mockCli = Join-Path $script:WorkRoot 'mock-claude-cli.cmd'
+        Set-Content -LiteralPath $mockCli -Value '@echo off'
+
+        $created = New-ClaudeFixManagedProfile `
+            -Name 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -ClaudeConfigDir $cliCfgDir `
+            -Color '#4A90D9' `
+            -IsolateLocalAppData `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $oldProf = $created.Profile
+        $oldIconHash = (Get-FileHash -LiteralPath $oldProf.iconPath -Algorithm SHA256).Hash
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $origCreatedAt = (Get-ClaudeFixProfile -Config (Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot) -NameOrSlug 'work').createdAt
+
+        # Seed profile data, LocalAppData, CLI shims, state.json, and a sibling profile ("Work 2")
+        Set-Content -LiteralPath (Join-Path $oldProf.userDataDir 'Preferences') -Value '{"account":"work"}'
+        Set-Content -LiteralPath (Join-Path $oldProf.localAppDataDir 'marker.txt') -Value 'local'
+        $null = New-ProfileCliShim -Slug 'work' -ClaudeConfigDir $cliCfgDir -BinDir $paths.BinDir -CliPath $mockCli
+        $null = Update-ClaudeFixLastUsedProfile -Slug 'work' -StatePath $paths.StatePath
+
+        $sibling = New-ClaudeFixManagedProfile `
+            -Name 'Work 2' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -NoDesktop `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+        $siblingIcon = $sibling.Profile.iconPath
+
+        # Refuse renaming while lockfile is held
+        $lockPath = Join-Path $oldProf.userDataDir 'lockfile'
+        Set-Content -LiteralPath $lockPath -Value ''
+        $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            { Rename-ClaudeFixManagedProfile -NameOrSlug 'Work' -NewName 'Acme Corp' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot -CliPath $mockCli } | Should -Throw '*running*'
+        }
+        finally {
+            $fs.Close()
+        }
+        Remove-Item -LiteralPath $lockPath -Force
+
+        # Perform rename
+        $renamed = Rename-ClaudeFixManagedProfile `
+            -NameOrSlug 'Work' `
+            -NewName 'Acme Corp' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -CliPath $mockCli
+
+        $renamed.Renamed | Should -BeTrue
+        $renamed.OldName | Should -Be 'Work'
+        $renamed.OldSlug | Should -Be 'work'
+        $renamed.NewName | Should -Be 'Acme Corp'
+        $renamed.NewSlug | Should -Be 'acme-corp'
+        $renamed.DataDirMoved | Should -BeTrue
+        $renamed.IconPreserved | Should -BeFalse
+        $renamed.StateUpdated | Should -BeTrue
+        $renamed.ShimsUpdated | Should -BeTrue
+
+        $newProf = $renamed.Profile
+        $newProf.createdAt | Should -Be $origCreatedAt
+        $newProf.userDataDir | Should -Be (Join-Path $script:ProfilesRoot 'acme-corp')
+        $newProf.localAppDataDir | Should -Be (Join-Path $script:ProfilesRoot 'acme-corp\LocalAppData')
+        Test-Path -LiteralPath (Join-Path $newProf.userDataDir 'Preferences') -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $newProf.localAppDataDir 'marker.txt') -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $oldProf.userDataDir | Should -BeFalse
+
+        # Launcher, icon (regenerated badge), shortcuts, and sibling icon check
+        Test-Path -LiteralPath $newProf.launcherExePath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $oldProf.launcherExePath | Should -BeFalse
+        $newProf.iconPath | Should -Match 'claude-acme-corp-[0-9a-f]{8}\.ico$'
+        Test-Path -LiteralPath $newProf.iconPath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $oldProf.iconPath | Should -BeFalse
+        (Get-FileHash -LiteralPath $newProf.iconPath -Algorithm SHA256).Hash | Should -Not -Be $oldIconHash
+        Test-Path -LiteralPath $siblingIcon -PathType Leaf | Should -BeTrue
+
+        $newStartLnk = Join-Path $script:StartMenu 'Claude Fix\Claude (Acme Corp).lnk'
+        $newDeskLnk = Join-Path $script:Desktop 'Claude (Acme Corp).lnk'
+        Test-Path -LiteralPath $newStartLnk -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $newDeskLnk -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $created.Artifacts.Shortcuts.StartMenuShortcut | Should -BeFalse
+        Test-Path -LiteralPath $created.Artifacts.Shortcuts.DesktopShortcut | Should -BeFalse
+        Get-ShortcutAppUserModelId -ShortcutPath $newStartLnk | Should -Be 'ClaudeFix.Profile.acme-corp'
+
+        # State and CLI shims updated
+        (Get-ClaudeFixState -StatePath $paths.StatePath).lastUsedProfile | Should -Be 'acme-corp'
+        Test-Path -LiteralPath (Join-Path $paths.BinDir 'claude-work.cmd') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $paths.BinDir 'claude-work.ps1') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $paths.BinDir 'claude-acme-corp.cmd') -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $paths.BinDir 'claude-acme-corp.ps1') -PathType Leaf | Should -BeTrue
+
+        # Execute the newly compiled claude-acme-corp.exe against a mock Claude.exe
+        $probeFile = Join-Path $script:WorkRoot 'rename-probe.txt'
+        $mockCs = Join-Path $script:WorkRoot 'MockClaudeRename.cs'
+        $mockExe = Join-Path $script:WorkRoot 'MockClaudeRename.exe'
+        @'
+using System;
+using System.IO;
+class MockClaudeRename {
+    static int Main(string[] args) {
+        string probe = Environment.GetEnvironmentVariable("CLAUDE_FIX_PROBE_FILE");
+        if (!string.IsNullOrEmpty(probe)) {
+            File.WriteAllLines(probe, new string[] {
+                "ARGS=" + string.Join("|", args),
+                "CLAUDE_CONFIG_DIR=" + (Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? ""),
+                "LOCALAPPDATA=" + (Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "")
+            });
+        }
+        return 0;
+    }
+}
+'@ | Set-Content -LiteralPath $mockCs -Encoding UTF8
+        $null = Invoke-CscCompile -SourceFiles @($mockCs) -OutputPath $mockExe -Target exe
+
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $cfg.claudeExePath = $mockExe
+        Save-ClaudeFixConfig -Config $cfg -ConfigPath $paths.ConfigPath
+
+        $env:CLAUDE_FIX_PROBE_FILE = $probeFile
+        try {
+            $proc = Start-Process -FilePath $newProf.launcherExePath -ArgumentList @('--no-reassert', '--silent') -PassThru -Wait
+            $proc.ExitCode | Should -Be 0
+        }
+        finally {
+            Remove-Item Env:CLAUDE_FIX_PROBE_FILE -ErrorAction SilentlyContinue
+        }
+
+        $probeLines = Get-Content -LiteralPath $probeFile
+        $probeLines[0] | Should -Be ('ARGS=--user-data-dir=' + $newProf.userDataDir)
+        $probeLines[1] | Should -Be ('CLAUDE_CONFIG_DIR=' + $cliCfgDir)
+        $probeLines[2] | Should -Be ('LOCALAPPDATA=' + $newProf.localAppDataDir)
+    }
+
+    It 'Preserves custom icons automatically, honors --keep-icon, --keep-data-dir, custom userDataDir, and supports case-only renames' {
+        $pngPath = Join-Path $script:WorkRoot 'brand.png'
+        Add-Type -AssemblyName System.Drawing
+        $bmp = New-Object System.Drawing.Bitmap(32, 32)
+        try {
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try { $g.Clear([System.Drawing.Color]::MediumSeaGreen) } finally { $g.Dispose() }
+            $bmp.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        finally {
+            $bmp.Dispose()
+        }
+
+        # 1. Profile with custom PNG icon and --no-desktop
+        $p1 = New-ClaudeFixManagedProfile `
+            -Name 'brand' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -IconPath $pngPath `
+            -NoDesktop `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $customHash = (Get-FileHash -LiteralPath $p1.Profile.iconPath -Algorithm SHA256).Hash
+
+        # Case-only rename ("brand" -> "Brand") preserves slug, icon, and updates shortcut casing
+        $caseRes = Rename-ClaudeFixManagedProfile `
+            -NameOrSlug 'brand' `
+            -NewName 'Brand' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot
+
+        $caseRes.Renamed | Should -BeTrue
+        $caseRes.NewName | Should -Be 'Brand'
+        $caseRes.NewSlug | Should -Be 'brand'
+        $caseRes.DataDirMoved | Should -BeFalse
+        $caseRes.IconPreserved | Should -BeTrue
+        (Get-FileHash -LiteralPath $caseRes.Profile.iconPath -Algorithm SHA256).Hash | Should -Be $customHash
+        $actualLnkName = (Get-ChildItem -LiteralPath (Join-Path $script:StartMenu 'Claude Fix') -Filter 'Claude (*).lnk').Name
+        $actualLnkName | Should -BeExactly 'Claude (Brand).lnk'
+        Test-Path -LiteralPath (Join-Path $script:Desktop 'Claude (Brand).lnk') | Should -BeFalse
+
+        # Rename to a different slug with --keep-data-dir still preserves custom icon and keeps old data dir
+        $keepRes = Rename-ClaudeFixManagedProfile `
+            -NameOrSlug 'Brand' `
+            -NewName 'Partner' `
+            -KeepDataDir `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot
+
+        $keepRes.DataDirMoved | Should -BeFalse
+        $keepRes.Profile.userDataDir | Should -Be (Join-Path $script:ProfilesRoot 'brand')
+        $keepRes.IconPreserved | Should -BeTrue
+        (Get-FileHash -LiteralPath $keepRes.Profile.iconPath -Algorithm SHA256).Hash | Should -Be $customHash
+
+        # 2. Profile with custom userDataDir is never moved, and --keep-icon preserves default badge
+        $customDir = Join-Path $script:WorkRoot 'MyCustomData'
+        $p2 = New-ClaudeFixManagedProfile `
+            -Name 'Beta' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -UserDataDir $customDir `
+            -NoDesktop `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $betaBadgeHash = (Get-FileHash -LiteralPath $p2.Profile.iconPath -Algorithm SHA256).Hash
+
+        $keepBadgeRes = Rename-ClaudeFixManagedProfile `
+            -NameOrSlug 'Beta' `
+            -NewName 'Gamma' `
+            -KeepIcon `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot
+
+        $keepBadgeRes.DataDirMoved | Should -BeFalse
+        $keepBadgeRes.Profile.userDataDir | Should -Be $customDir
+        $keepBadgeRes.IconPreserved | Should -BeTrue
+        (Get-FileHash -LiteralPath $keepBadgeRes.Profile.iconPath -Algorithm SHA256).Hash | Should -Be $betaBadgeHash
+    }
+
+    It 'Validates rename errors and runs CLI rename with --json' {
+        $null = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'One', 'Two',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+
+        # Missing arg returns exit code 2
+        $badArgs = Invoke-ClaudeFixCli -SubCommand 'rename' -SubArgs @(
+            'One',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot
+        )
+        $badArgs | Should -Be 2
+
+        # Collision with existing profile throws
+        { Rename-ClaudeFixManagedProfile -NameOrSlug 'One' -NewName 'Two' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*already exists*'
+
+        # Invalid slug and reserved slug throw
+        { Rename-ClaudeFixManagedProfile -NameOrSlug 'One' -NewName '!!!' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*valid slug*'
+        { Rename-ClaudeFixManagedProfile -NameOrSlug 'One' -NewName 'router' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*valid slug*'
+
+        # Same exact name throws
+        { Rename-ClaudeFixManagedProfile -NameOrSlug 'One' -NewName 'One' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*already has*'
+
+        # Conflicting --keep-icon and --color throws
+        { Rename-ClaudeFixManagedProfile -NameOrSlug 'One' -NewName 'Three' -KeepIcon -Color '#112233' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*Cannot combine*'
+
+        # Existing destination data folder blocks move unless --keep-data-dir
+        $occupiedDir = Join-Path $script:ProfilesRoot 'occupied'
+        New-Item -ItemType Directory -Path $occupiedDir -Force | Out-Null
+        { Rename-ClaudeFixManagedProfile -NameOrSlug 'One' -NewName 'Occupied' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*already exists*'
+
+        # CLI rename with --json succeeds
+        $cliOut = @(Invoke-ClaudeFixCli -SubCommand 'rename' -SubArgs @(
+            'One', 'Primary',
+            '--json',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        ))
+        $cliOut[-1] | Should -Be 0
+        $parsed = ($cliOut[0..($cliOut.Count - 2)] -join "`n") | ConvertFrom-Json
+        $parsed.Renamed | Should -BeTrue
+        $parsed.OldName | Should -Be 'One'
+        $parsed.NewName | Should -Be 'Primary'
+        $parsed.NewSlug | Should -Be 'primary'
+        $parsed.DataDirMoved | Should -BeTrue
+    }
 }

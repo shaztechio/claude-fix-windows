@@ -71,6 +71,14 @@ Available Commands:
     --no-desktop            Skip creating/updating Desktop .lnk shortcut
   remove <Name>           Remove a profile launcher, icon, shortcuts, and config entry
     --purge-data            Also delete the profile's userDataDir / localAppDataDir
+  rename <Name> <NewName> Rename a profile, update shortcuts/launcher/shims, and move default data dir
+    --keep-data-dir         Keep the existing userDataDir path instead of moving it to the new slug
+    --keep-icon             Keep the current .ico file instead of regenerating a default letter badge
+    --color <#Hex>          Regenerate colored badge .ico with a new hex color (#RRGGBB)
+    --icon <Path>           Replace icon from a custom .ico/.png/.jpg/.bmp/.gif/.exe file
+    --label <Char>          Regenerate colored badge .ico with a custom letter/character
+    --no-desktop            Remove/skip the Desktop .lnk shortcut
+    --cli-path <Path>       Explicit path to Claude Code CLI executable for regenerating shims
   import-default <Name>   Copy existing default Claude Desktop profile into an isolated profile
     --color <#Hex>          Custom badge hex color (#RRGGBB)
     --icon <Path>           Custom .ico/.png/.jpg/.bmp image file
@@ -122,7 +130,7 @@ Available Commands:
   version                 Show version information
 
 Global Options:
-  --json                  Output structured JSON (supported by doctor, list, status, export, import, tray)
+  --json                  Output structured JSON (supported by doctor, list, status, rename, export, import, tray)
   --install-root <Path>   Override installation root (default: %USERPROFILE%\.claude-fix)
   --profiles-root <Path>  Override profiles root (default: %APPDATA%\Claude-Profiles)
 "@
@@ -164,6 +172,8 @@ function ConvertFrom-CliArgumentList {
     $force = $false
     $keepInTaskbar = $false
     $noKeepInTaskbar = $false
+    $keepDataDir = $false
+    $keepIcon = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -226,6 +236,12 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--no-keep-in-taskbar|-NoKeepInTaskbar)$' {
                 $noKeepInTaskbar = $true
+            }
+            '^(--keep-data-dir|-KeepDataDir)$' {
+                $keepDataDir = $true
+            }
+            '^(--keep-icon|-KeepIcon)$' {
+                $keepIcon = $true
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
@@ -312,6 +328,8 @@ function ConvertFrom-CliArgumentList {
         Force               = $force
         KeepInTaskbar       = $keepInTaskbar
         NoKeepInTaskbar     = $noKeepInTaskbar
+        KeepDataDir         = $keepDataDir
+        KeepIcon            = $keepIcon
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -535,6 +553,61 @@ function Invoke-ClaudeFixCli {
             }
             catch {
                 Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
+        'rename' {
+            if ($opts.Positional.Count -ne 2) {
+                Write-Host 'Usage: claude-fix rename <Profile> <NewName> [--keep-data-dir] [--keep-icon] [--color <#Hex>] [--icon <Path>] [--label <Char>] [--no-desktop] [--cli-path <Path>]' -ForegroundColor Yellow
+                return 2
+            }
+
+            try {
+                $res = Rename-ClaudeFixManagedProfile `
+                    -NameOrSlug $opts.Positional[0] `
+                    -NewName $opts.Positional[1] `
+                    -KeepDataDir:$opts.KeepDataDir `
+                    -KeepIcon:$opts.KeepIcon `
+                    -Color $opts.Color `
+                    -IconPath $opts.IconPath `
+                    -IconLabel $opts.IconLabel `
+                    -NoDesktop:$opts.NoDesktop `
+                    -CliPath $opts.CliPath `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -StartMenuProgramsDir $opts.StartMenuDir `
+                    -DesktopDir $opts.DesktopDir `
+                    -CSharpSourceRoot $script:CSharpSourceRoot
+
+                if ($opts.AsJson) {
+                    Write-Output ($res | ConvertTo-Json -Depth 6)
+                    return 0
+                }
+
+                $p = $res.Profile
+                Write-Host ("Renamed profile '{0}' ({1}) -> '{2}' ({3})" -f $res.OldName, $res.OldSlug, $p.name, $p.slug) -ForegroundColor Green
+                if ($res.DataDirMoved) {
+                    Write-Host ("  Data Dir:  {0} -> {1}" -f $res.OldUserDataDir, $p.userDataDir)
+                }
+                else {
+                    Write-Host ("  Data Dir:  {0} (unchanged)" -f $p.userDataDir)
+                }
+                Write-Host ("  Launcher:  {0}" -f $p.launcherExePath)
+                Write-Host ("  Icon:      {0} ({1})" -f $p.iconPath, $p.color)
+                foreach ($lnk in @($res.Artifacts.Shortcuts.CreatedPaths)) {
+                    Write-Host ("  Shortcut:  {0}" -f $lnk)
+                }
+                if ($res.ShimsUpdated -and $null -ne $res.ShimResult) {
+                    Write-Host ("  CLI Shims: {0}, {1}" -f $res.ShimResult.CmdShimPath, $res.ShimResult.PsShimPath)
+                }
+                if (-not [string]::Equals($res.OldSlug, $p.slug, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    Write-Host '  Tip:       If the old profile was pinned to your Windows Taskbar, unpin the old icon and pin the new one.' -ForegroundColor Yellow
+                }
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
