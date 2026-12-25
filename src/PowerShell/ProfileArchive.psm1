@@ -922,6 +922,27 @@ function Export-ClaudeFixProfile {
     }
 }
 
+function Resolve-PreReplaceBackupPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Slug,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$BackupPath = ''
+    )
+    $timestamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $defaultFileName = 'claude-profile-{0}-backup-{1}.zip' -f $Slug, $timestamp
+    if ([string]::IsNullOrWhiteSpace($BackupPath)) {
+        return (Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $defaultFileName))))
+    }
+    $candidate = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($BackupPath))
+    if (Test-Path -LiteralPath $candidate -PathType Container) {
+        return (Format-NormalizedPath -Path (Join-Path $candidate $defaultFileName))
+    }
+    return $candidate
+}
+
 function Import-ClaudeFixProfile {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -931,6 +952,14 @@ function Import-ClaudeFixProfile {
         [string]$Name = '',
 
         [switch]$Replace,
+
+        [switch]$Backup,
+
+        [string]$BackupPath = '',
+
+        [switch]$IncludeCache,
+
+        [switch]$Force,
 
         [string]$UserDataDir = '',
 
@@ -960,6 +989,11 @@ function Import-ClaudeFixProfile {
 
         [string]$UserProfile = $env:USERPROFILE
     )
+    $wantsBackup = [bool]($Backup -or -not [string]::IsNullOrWhiteSpace($BackupPath))
+    if ($wantsBackup -and -not $Replace) {
+        throw 'Option --backup / --backup-path can only be used with --replace.'
+    }
+
     $info = Get-ClaudeFixArchiveInfo -ArchivePath $ArchivePath
 
     $resolvedName = $Name.Trim()
@@ -1019,6 +1053,8 @@ function Import-ClaudeFixProfile {
             Replaced                   = ($null -ne $existing)
             ArchivePath                = $info.ArchivePath
             ArchiveFormat              = $info.Format
+            BackupPath                 = $null
+            BackupResult               = $null
             FilesExtracted             = 0
             LocalAppDataFilesExtracted = 0
             ClaudeConfigFilesExtracted = 0
@@ -1100,9 +1136,30 @@ function Import-ClaudeFixProfile {
         $profileObj = $null
         $shimResult = $null
         $claudeConfigRestored = $false
+        $backupResult = $null
+        $resolvedBackupPath = $null
 
         if ($isReplacing) {
             $profileObj = $existing
+
+            if ($wantsBackup -and -not [string]::IsNullOrWhiteSpace([string]$profileObj.userDataDir) -and (Test-Path -LiteralPath ([string]$profileObj.userDataDir) -PathType Container)) {
+                $backupTargetPath = Resolve-PreReplaceBackupPath -Slug ([string]$profileObj.slug) -BackupPath $BackupPath
+                $includeExistingCliCfg = (
+                    -not [string]::IsNullOrWhiteSpace($ClaudeConfigDir) -and
+                    -not [string]::IsNullOrWhiteSpace([string]$profileObj.claudeConfigDir) -and
+                    (Test-Path -LiteralPath ([string]$profileObj.claudeConfigDir) -PathType Container)
+                )
+                $backupResult = Export-ClaudeFixProfile `
+                    -NameOrSlug ([string]$profileObj.slug) `
+                    -OutputPath $backupTargetPath `
+                    -IncludeCache:$IncludeCache `
+                    -IncludeClaudeConfig:$includeExistingCliCfg `
+                    -Force:$Force `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot
+                $resolvedBackupPath = $backupResult.OutputPath
+            }
+
             if (-not [string]::IsNullOrWhiteSpace($Color)) {
                 $profileObj.color = $Color.ToUpperInvariant()
             }
@@ -1209,6 +1266,8 @@ function Import-ClaudeFixProfile {
             Replaced                   = $isReplacing
             ArchivePath                = $info.ArchivePath
             ArchiveFormat              = $info.Format
+            BackupPath                 = $resolvedBackupPath
+            BackupResult               = $backupResult
             FilesExtracted             = $userDataCount
             LocalAppDataFilesExtracted = $localAppDataCount
             ClaudeConfigFilesExtracted = $claudeConfigCount
@@ -1236,10 +1295,23 @@ function Import-ClaudeFixArchiveToDefault {
 
         [switch]$Replace,
 
+        [switch]$Backup,
+
+        [string]$BackupPath = '',
+
+        [switch]$IncludeCache,
+
+        [switch]$Force,
+
         [string]$LocalAppData = $env:LOCALAPPDATA,
 
         [string]$AppData = $env:APPDATA
     )
+    $wantsBackup = [bool]($Backup -or -not [string]::IsNullOrWhiteSpace($BackupPath))
+    if ($wantsBackup -and -not $Replace) {
+        throw 'Option --backup / --backup-path can only be used with --replace.'
+    }
+
     $info = Get-ClaudeFixArchiveInfo -ArchivePath $ArchivePath
 
     $resolvedTarget = ''
@@ -1276,6 +1348,8 @@ function Import-ClaudeFixArchiveToDefault {
             Replaced       = $hasExistingItems
             ArchivePath    = $info.ArchivePath
             ArchiveFormat  = $info.Format
+            BackupPath     = $null
+            BackupResult   = $null
             TargetPath     = $resolvedTarget
             TargetKind     = $targetKind
             FilesExtracted = 0
@@ -1297,6 +1371,21 @@ function Import-ClaudeFixArchiveToDefault {
             $zip.Dispose()
         }
 
+        $backupResult = $null
+        $resolvedBackupPath = $null
+        if ($wantsBackup -and $hasExistingItems) {
+            $backupTargetPath = Resolve-PreReplaceBackupPath -Slug 'default' -BackupPath $BackupPath
+            $backupResult = Export-ClaudeFixProfile `
+                -DefaultProfile `
+                -SourceDataDir $resolvedTarget `
+                -OutputPath $backupTargetPath `
+                -IncludeCache:$IncludeCache `
+                -Force:$Force `
+                -LocalAppData $LocalAppData `
+                -AppData $AppData
+            $resolvedBackupPath = $backupResult.OutputPath
+        }
+
         $null = Copy-StagedDirectoryWithRollback -StagedDir $stageUserData -TargetDir $resolvedTarget -ReplaceExisting:$hasExistingItems
 
         return [pscustomobject]@{
@@ -1304,6 +1393,8 @@ function Import-ClaudeFixArchiveToDefault {
             Replaced       = $hasExistingItems
             ArchivePath    = $info.ArchivePath
             ArchiveFormat  = $info.Format
+            BackupPath     = $resolvedBackupPath
+            BackupResult   = $backupResult
             TargetPath     = $resolvedTarget
             TargetKind     = $targetKind
             FilesExtracted = $uRes.FilesExtracted

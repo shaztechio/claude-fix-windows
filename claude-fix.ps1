@@ -87,6 +87,10 @@ Available Commands:
                           Import a .zip archive as a managed profile or restore to the default profile
     --default               Restore the archive into the default Claude Desktop profile directory
     --replace               Overwrite an existing stopped managed profile or non-empty default profile
+    --backup                Before replacing, export current contents to a timestamped backup .zip (or --backup=<Path>)
+    --backup-path <Path>    Export pre-replace backup .zip to a specific file or directory (implies --backup)
+    --include-cache         When used with --backup, include Chromium caches in the pre-replace backup
+    --force                 When used with --backup-path, overwrite an existing backup .zip file
     --target-dir <Path>     Explicit default profile directory to restore into (with --default)
     --color <#Hex>          Custom badge hex color (#RRGGBB; managed profiles only)
     --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (managed profiles only)
@@ -137,6 +141,7 @@ function ConvertFrom-CliArgumentList {
     $userDataDir = ''
     $sourceDir = ''
     $targetDir = ''
+    $backupPath = ''
     $cliPath = ''
     $isolateLocalAppData = $false
     $noDesktop = $false
@@ -149,6 +154,7 @@ function ConvertFrom-CliArgumentList {
     $includeCache = $false
     $includeClaudeConfig = $false
     $replace = $false
+    $backup = $false
     $force = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
@@ -192,6 +198,17 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--replace|-Replace)$' {
                 $replace = $true
+            }
+            '^(--backup|-Backup)$' {
+                $backup = $true
+            }
+            '^--backup=(.+)$' {
+                $backup = $true
+                $backupPath = $Matches[1]
+            }
+            '^(--backup-path|-BackupPath)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --backup-path requires a file or directory path.' }
+                $i++; $backup = $true; $backupPath = $argList[$i]
             }
             '^(--force|-Force)$' {
                 $force = $true
@@ -264,6 +281,7 @@ function ConvertFrom-CliArgumentList {
         UserDataDir         = $userDataDir
         SourceDir           = $sourceDir
         TargetDir           = $targetDir
+        BackupPath          = $backupPath
         CliPath             = $cliPath
         IsolateLocalAppData = $isolateLocalAppData
         NoDesktop           = $noDesktop
@@ -276,6 +294,7 @@ function ConvertFrom-CliArgumentList {
         IncludeCache        = $includeCache
         IncludeClaudeConfig = $includeClaudeConfig
         Replace             = $replace
+        Backup              = $backup
         Force               = $force
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
@@ -599,9 +618,14 @@ function Invoke-ClaudeFixCli {
         }
 
         'import' {
+            if (($opts.Backup -or -not [string]::IsNullOrWhiteSpace($opts.BackupPath)) -and -not $opts.Replace) {
+                Write-Error 'Option --backup / --backup-path can only be used with --replace.' -ErrorAction Continue
+                return 2
+            }
+
             if ($opts.UseDefault) {
                 if ($opts.Positional.Count -ne 1) {
-                    Write-Host 'Usage: claude-fix import <ZipPath> --default [--target-dir <Path>] [--replace]' -ForegroundColor Yellow
+                    Write-Host 'Usage: claude-fix import <ZipPath> --default [--target-dir <Path>] [--replace] [--backup] [--backup-path <Path>]' -ForegroundColor Yellow
                     return 2
                 }
                 if (
@@ -621,7 +645,11 @@ function Invoke-ClaudeFixCli {
                     $res = Import-ClaudeFixArchiveToDefault `
                         -ArchivePath $opts.Positional[0] `
                         -TargetDataDir $opts.TargetDir `
-                        -Replace:$opts.Replace
+                        -Replace:$opts.Replace `
+                        -Backup:$opts.Backup `
+                        -BackupPath $opts.BackupPath `
+                        -IncludeCache:$opts.IncludeCache `
+                        -Force:$opts.Force
 
                     if ($opts.AsJson) {
                         Write-Output ($res | ConvertTo-Json -Depth 6)
@@ -631,6 +659,9 @@ function Invoke-ClaudeFixCli {
                     $verb = if ($res.Replaced) { 'Restored' } else { 'Imported' }
                     Write-Host ("{0} archive into default Claude Desktop profile ({1})" -f $verb, $res.TargetKind) -ForegroundColor Green
                     Write-Host ("  Archive:   {0} ({1})" -f $res.ArchivePath, $res.ArchiveFormat)
+                    if (-not [string]::IsNullOrWhiteSpace([string]$res.BackupPath)) {
+                        Write-Host ("  Backup:    {0}" -f $res.BackupPath)
+                    }
                     Write-Host ("  Target:    {0} ({1} file(s) extracted)" -f $res.TargetPath, $res.FilesExtracted)
                     return 0
                 }
@@ -641,7 +672,7 @@ function Invoke-ClaudeFixCli {
             }
             else {
                 if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
-                    Write-Host 'Usage: claude-fix import <ZipPath> [Name] [--replace] [--color <#Hex>] [--icon <Path>] [--label <Char>] [--claude-config-dir <Path>] [--user-data-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
+                    Write-Host 'Usage: claude-fix import <ZipPath> [Name] [--replace] [--backup] [--backup-path <Path>] [--color <#Hex>] [--icon <Path>] [--label <Char>] [--claude-config-dir <Path>] [--user-data-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
                     return 2
                 }
                 if (-not [string]::IsNullOrWhiteSpace($opts.TargetDir)) {
@@ -657,6 +688,10 @@ function Invoke-ClaudeFixCli {
                         -ArchivePath $zipPath `
                         -Name $importName `
                         -Replace:$opts.Replace `
+                        -Backup:$opts.Backup `
+                        -BackupPath $opts.BackupPath `
+                        -IncludeCache:$opts.IncludeCache `
+                        -Force:$opts.Force `
                         -UserDataDir $opts.UserDataDir `
                         -IsolateLocalAppData:$opts.IsolateLocalAppData `
                         -ClaudeConfigDir $opts.ClaudeConfigDir `
@@ -679,6 +714,9 @@ function Invoke-ClaudeFixCli {
                     $verb = if ($res.Replaced) { 'Replaced' } else { 'Imported' }
                     Write-Host ("{0} profile '{1}' (slug: {2}) from archive" -f $verb, $p.name, $p.slug) -ForegroundColor Green
                     Write-Host ("  Archive:   {0} ({1})" -f $res.ArchivePath, $res.ArchiveFormat)
+                    if (-not [string]::IsNullOrWhiteSpace([string]$res.BackupPath)) {
+                        Write-Host ("  Backup:    {0}" -f $res.BackupPath)
+                    }
                     Write-Host ("  Data Dir:  {0} ({1} file(s) extracted)" -f $p.userDataDir, $res.FilesExtracted)
                     Write-Host ("  Launcher:  {0}" -f $p.launcherExePath)
                     foreach ($lnk in @($res.Artifacts.Shortcuts.CreatedPaths)) {

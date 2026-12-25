@@ -48,7 +48,7 @@ claude-fix launch Work
 claude-fix export Work "C:\Backups\work.zip"
 claude-fix export --default "C:\Backups\default.zip"
 claude-fix import "C:\Backups\default.zip" Personal
-claude-fix import "C:\Backups\work.zip" --default --replace
+claude-fix import "C:\Backups\work.zip" --default --replace --backup
 
 # Change a profile's taskbar & shortcut icon anytime (custom .png/.ico or badge color/letter)
 claude-fix icon Work "C:\path\to\company-logo.png"
@@ -74,7 +74,7 @@ claude-fix doctor
 | `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
 | `claude-fix import-default <Name>` | Copy your existing default Claude Desktop profile into an isolated profile without altering the original (`--color`, `--icon`, `--label`, `--no-desktop`) |
 | `claude-fix export <Profile\|--default> [ZipPath]` | Export a managed profile or the default Claude Desktop profile to a `.zip` archive, excluding regenerable caches by default (`--default`, `--include-cache`, `--include-claude-config`, `--source-dir`, `--force`, `--json`) |
-| `claude-fix import <ZipPath> [Name\|--default]` | Import a `.zip` archive as a managed profile or restore it to the default Claude Desktop profile (`--default`, `--replace`, `--target-dir`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`, `--json`) |
+| `claude-fix import <ZipPath> [Name\|--default]` | Import a `.zip` archive as a managed profile or restore it to the default Claude Desktop profile (`--default`, `--replace`, `--backup`, `--backup-path`, `--target-dir`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`, `--json`) |
 | `claude-fix launch <Name>` | Launch a profile's isolated Claude Desktop window (alias: `open`) |
 | `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp` or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
 | `claude-fix list [--json]` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` |

@@ -216,12 +216,18 @@ Describe 'Managed profile ZIP export and import' {
         Test-Path -LiteralPath (Join-Path $restoredCliDir 'settings.json') -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath $impCopy.Profile.launcherExePath -PathType Leaf | Should -BeTrue
 
-        # Replace existing profile removes stale files and restores archive contents
+        # --backup without --replace must fail
+        { Import-ClaudeFixProfile -ArchivePath $zipDefaultPath -Backup -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -NoDesktop -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop -CSharpSourceRoot $script:CSharpRoot -UserProfile $script:WorkRoot } | Should -Throw '*--replace*'
+
+        # Replace existing profile with -Backup exports pre-replace contents first, removes stale files, and restores archive contents
         $staleFile = Join-Path $prof.userDataDir 'stale-before-replace.txt'
         Set-Content -LiteralPath $staleFile -Value 'old'
+        $managedBackupZip = Join-Path $script:OutDir 'work-pre-replace.zip'
         $impReplace = Import-ClaudeFixProfile `
             -ArchivePath $zipDefaultPath `
             -Replace `
+            -Backup `
+            -BackupPath $managedBackupZip `
             -NoDesktop `
             -InstallRoot $script:InstallRoot `
             -ProfilesRoot $script:ProfilesRoot `
@@ -233,6 +239,12 @@ Describe 'Managed profile ZIP export and import' {
         $impReplace.Imported | Should -BeTrue
         $impReplace.Replaced | Should -BeTrue
         $impReplace.Profile.name | Should -Be 'Work'
+        $impReplace.BackupPath | Should -Be $managedBackupZip
+        Test-Path -LiteralPath $managedBackupZip -PathType Leaf | Should -BeTrue
+        $bakEntries = @()
+        $zb = [System.IO.Compression.ZipFile]::OpenRead($managedBackupZip)
+        try { $bakEntries = @($zb.Entries | ForEach-Object { $_.FullName }) } finally { $zb.Dispose() }
+        $bakEntries | Should -Contain 'user-data/stale-before-replace.txt'
         Test-Path -LiteralPath $staleFile | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $prof.userDataDir 'Preferences') -PathType Leaf | Should -BeTrue
     }
@@ -348,16 +360,25 @@ Describe 'Default Claude Desktop profile export and restore (--default)' {
             $fs.Close()
         }
 
-        # Restore with -Replace
+        # Restore with -Replace and -Backup (saves current drifted default profile to backup zip first)
+        $defaultBackupZip = Join-Path $script:WorkRoot 'default-pre-replace.zip'
         $restored = Import-ClaudeFixArchiveToDefault `
             -ArchivePath $zipPath `
             -Replace `
+            -Backup `
+            -BackupPath $defaultBackupZip `
             -LocalAppData $script:LocalApp `
             -AppData $script:RoamingApp
 
         $restored.Imported | Should -BeTrue
         $restored.Replaced | Should -BeTrue
         $restored.TargetKind | Should -Be 'MsixClaudeData'
+        $restored.BackupPath | Should -Be $defaultBackupZip
+        Test-Path -LiteralPath $defaultBackupZip -PathType Leaf | Should -BeTrue
+        $defBakEntries = @()
+        $zdb = [System.IO.Compression.ZipFile]::OpenRead($defaultBackupZip)
+        try { $defBakEntries = @($zdb.Entries | ForEach-Object { $_.FullName }) } finally { $zdb.Dispose() }
+        $defBakEntries | Should -Contain 'user-data/extra-drift.txt'
         (Get-Content -LiteralPath (Join-Path $script:DefaultData 'Preferences') -Raw).Trim() | Should -Be '{"account":"main"}'
         Test-Path -LiteralPath (Join-Path $script:DefaultData 'extra-drift.txt') | Should -BeFalse
     }
@@ -396,18 +417,30 @@ Describe 'Default Claude Desktop profile export and restore (--default)' {
         )
         $badCode | Should -Be 2
 
-        # Restore via CLI into explicit --target-dir with --default --replace
+        # --backup without --replace must exit 2
+        $noReplaceCode = Invoke-ClaudeFixCli -SubCommand 'import' -SubArgs @(
+            $zipPath,
+            '--default',
+            '--backup',
+            '--target-dir', $script:DefaultData
+        )
+        $noReplaceCode | Should -Be 2
+
+        # Restore via CLI into explicit --target-dir with --default --replace --backup=<path>
         $restoreTarget = Join-Path $script:WorkRoot 'RestoredDefault\Claude'
         New-Item -ItemType Directory -Path $restoreTarget -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $restoreTarget 'old.txt') -Value 'old'
+        $cliBackupZip = Join-Path $script:WorkRoot 'cli-pre-replace-backup.zip'
 
         $resCode = Invoke-ClaudeFixCli -SubCommand 'import' -SubArgs @(
             $zipPath,
             '--default',
             '--target-dir', $restoreTarget,
-            '--replace'
+            '--replace',
+            ('--backup=' + $cliBackupZip)
         )
         $resCode | Should -Be 0
+        Test-Path -LiteralPath $cliBackupZip -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $restoreTarget 'Preferences') -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $restoreTarget 'old.txt') | Should -BeFalse
     }
