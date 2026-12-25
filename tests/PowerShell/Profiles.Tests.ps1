@@ -296,5 +296,35 @@ class MockClaude {
         )
         $rebuildCode | Should -Be 0
         Test-Path -LiteralPath (Join-Path $script:InstallRoot 'launchers\claude-design.exe') -PathType Leaf | Should -BeTrue
+
+        # Apply --default icon (using an isolated default icon source PNG) and reject conflicting flags
+        $defaultPng = Join-Path $script:WorkRoot 'claude-default.png'
+        $bmp2 = New-Object System.Drawing.Bitmap(32, 32)
+        try {
+            $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+            try { $g2.Clear([System.Drawing.Color]::DarkOrange) } finally { $g2.Dispose() }
+            $bmp2.Save($defaultPng, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        finally {
+            $bmp2.Dispose()
+        }
+
+        $defRes = Set-ClaudeFixProfileIcon `
+            -NameOrSlug 'Design' `
+            -UseDefaultIcon `
+            -DefaultIconSourcePath $defaultPng `
+            -NoDesktop `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot
+        $defRes.Updated | Should -BeTrue
+        $defRes.Profile.iconPath | Should -Not -Be $pngIconPath
+        $defRes.Profile.iconPath | Should -Match 'claude-design-[0-9a-f]{8}\.ico$'
+        Test-Path -LiteralPath $defRes.Profile.iconPath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $pngIconPath | Should -BeFalse
+
+        { Set-ClaudeFixProfileIcon -NameOrSlug 'Design' -UseDefaultIcon -Color '#112233' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -CSharpSourceRoot $script:CSharpRoot } | Should -Throw
     }
 }

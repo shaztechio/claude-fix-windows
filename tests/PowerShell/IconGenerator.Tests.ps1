@@ -103,4 +103,20 @@ Describe 'IconGenerator' {
         Set-Content -LiteralPath $badExt -Value 'hello'
         { ConvertTo-ProfileIconFromImage -SourcePath $badExt -OutputPath (Join-Path $dir 'y.ico') } | Should -Throw
     }
+
+    It 'Extracts an embedded icon from a Windows executable (.exe) into a valid multi-resolution .ico' {
+        $exePath = Join-Path $env:WINDIR 'System32\notepad.exe'
+        Test-Path -LiteralPath $exePath -PathType Leaf | Should -BeTrue
+
+        $outIco = Join-Path $TestDrive ('from-exe-' + [guid]::NewGuid().ToString('N') + '.ico')
+        $res = ConvertTo-ProfileIconFromImage -SourcePath $exePath -OutputPath $outIco
+        $res.Created | Should -BeTrue
+        $res.Converted | Should -BeTrue
+        Test-Path -LiteralPath $outIco -PathType Leaf | Should -BeTrue
+
+        $bytes = [System.IO.File]::ReadAllBytes($outIco)
+        [BitConverter]::ToUInt16($bytes, 0) | Should -Be 0
+        [BitConverter]::ToUInt16($bytes, 2) | Should -Be 1
+        [BitConverter]::ToUInt16($bytes, 4) | Should -Be 4
+    }
 }

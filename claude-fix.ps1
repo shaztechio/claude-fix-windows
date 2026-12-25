@@ -62,6 +62,7 @@ Available Commands:
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
   launch <Name>           Launch a profile's isolated Claude Desktop window (alias: open)
   icon <Name> [ImagePath] Change a profile's icon (.ico/.png/.jpg/.bmp) or badge color/label and rebuild launcher
+    --default               Use the official Claude Desktop app icon
     --color <#Hex>          Regenerate colored badge .ico with a new hex color (#RRGGBB)
     --label <Char>          Regenerate colored badge .ico with a custom letter/character
     --rebuild               Recompile launcher WinExe and refresh shortcuts keeping current icon
@@ -124,6 +125,7 @@ function ConvertFrom-CliArgumentList {
     $forceRestore = $false
     $removeSpike = $false
     $rebuild = $false
+    $useDefault = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -154,6 +156,9 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--rebuild|-Rebuild)$' {
                 $rebuild = $true
+            }
+            '^(--default|-Default)$' {
+                $useDefault = $true
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
@@ -226,6 +231,7 @@ function ConvertFrom-CliArgumentList {
         ForceRestore        = $forceRestore
         RemoveSpike         = $removeSpike
         Rebuild             = $rebuild
+        UseDefault          = $useDefault
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -392,7 +398,7 @@ function Invoke-ClaudeFixCli {
 
         'icon' {
             if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
-                Write-Host 'Usage: claude-fix icon <Profile> [<ImageOrIcoPath>] [--color <#Hex>] [--label <Char>] [--rebuild] [--no-desktop]' -ForegroundColor Yellow
+                Write-Host 'Usage: claude-fix icon <Profile> [<ImageOrIcoPath>] [--default] [--color <#Hex>] [--label <Char>] [--rebuild] [--no-desktop]' -ForegroundColor Yellow
                 return 2
             }
 
@@ -404,6 +410,7 @@ function Invoke-ClaudeFixCli {
                     -Color $opts.Color `
                     -Label $opts.IconLabel `
                     -Rebuild:$opts.Rebuild `
+                    -UseDefaultIcon:$opts.UseDefault `
                     -NoDesktop:$opts.NoDesktop `
                     -InstallRoot $paths.InstallRoot `
                     -ProfilesRoot $paths.ProfilesRoot `

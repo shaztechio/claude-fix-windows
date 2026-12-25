@@ -44,8 +44,9 @@ claude-fix import-default Personal
 # Launch a profile from the terminal (or from Start Menu -> Claude Fix)
 claude-fix launch Work
 
-# Change a profile's taskbar & shortcut icon anytime (custom .png/.ico or badge color/letter)
+# Change a profile's taskbar & shortcut icon anytime (custom .png/.ico, official Claude icon, or badge color/letter)
 claude-fix icon Work "C:\path\to\company-logo.png"
+claude-fix icon Personal --default
 claude-fix icon Personal --color "#2EA8A8" --label "P"
 
 # See profiles, running state, and OAuth router status
@@ -68,7 +69,7 @@ claude-fix doctor
 | `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
 | `claude-fix import-default <Name>` | Copy your existing default Claude Desktop profile into an isolated profile without altering the original (`--color`, `--icon`, `--label`, `--no-desktop`) |
 | `claude-fix launch <Name>` | Launch a profile's isolated Claude Desktop window (alias: `open`) |
-| `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp` or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
+| `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp`/`.exe`, use the official Claude icon (`--default`), or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
 | `claude-fix list [--json]` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` |
 | `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
 | `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair a Claude Code `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>` commands |
