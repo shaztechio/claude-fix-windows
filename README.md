@@ -6,6 +6,17 @@ Requires **Windows 10/11** with zero external dependencies and no administrator 
 
 ---
 
+## Key Features
+
+- **Separate Windows Taskbar icons per profile:** Each profile gets its own colored letter badge (or any custom `.png`/`.ico`/`.jpg` image) and distinct Windows taskbar identity, so Work, Personal, and Client never collapse into a single generic button—and every profile can be **pinned to the taskbar** independently.
+- **Custom system tray icons & unified tray switcher:** Running profiles automatically update their system tray icon and **`Claude (<Name>)`** hover tooltip so you can tell accounts apart in the notification area at a glance. Run `claude-fix tray start` for an optional unified profile switcher menu (launch, focus, or quit any profile) that also keeps closed (`X`) profiles visible in the taskbar.
+- **Profile Chooser for browser OAuth & connector sign-in:** When you log in to Claude or connect an integration (Gmail, Calendar, Slack, MCP) in your browser, `claude-fix` intercepts the `claude://` callback and opens a Profile Chooser showing live **Running / Stopped** status, last-used preselection, and `1`–`9` instant keyboard shortcuts (or routes automatically when only one profile is running):
+
+  ![Claude Fix Profile Chooser for claude:// sign-in and connector callbacks](docs/images/profile-chooser.png)
+- **Full isolation, Claude Code pairing & portable backups:** Run multiple accounts side-by-side without modifying official Claude Desktop, pair each profile with its own `CLAUDE_CONFIG_DIR` (`claude-<slug>` CLI shims), and back up or restore profiles with `claude-fix export` / `import`.
+
+---
+
 ## Quick Start (30 Seconds)
 
 ### Option 1 — One-Line PowerShell Install (Recommended)
