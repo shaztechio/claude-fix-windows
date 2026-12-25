@@ -49,6 +49,8 @@ Describe 'Registry backup, enable, disable, and uninstall.ps1 compatibility' {
         $en.BackupResult.Created | Should -BeTrue
         $en.ProtocolStatus.ProgIdRegistered | Should -BeTrue
         $en.ProtocolStatus.HkcuFallbackPointsToRouter | Should -BeTrue
+        $en.ProtocolStatus.ProgIdCommand | Should -Match '-- "%1"$'
+        $en.ProtocolStatus.ClassesClaudeCommand | Should -Match '-- "%1"$'
 
         # Second enable must NOT overwrite the existing backup snapshot
         $en2 = Enable-ClaudeFixOAuthRouter `
@@ -219,5 +221,44 @@ class MockClaude {
             -RegistrySoftwareRoot $script:RegRoot
         $offCode | Should -Be 0
         Test-Path -LiteralPath $routerExe | Should -BeFalse
+    }
+
+    It 'Handles malformed backup value entries gracefully and respects third-party claude:// guard on values (SEC-16)' {
+        $origCmdKey = Join-Path $script:RegRoot 'Classes\claude\shell\open\command'
+        New-Item -Path $origCmdKey -Force | Out-Null
+        Set-ItemProperty -LiteralPath $origCmdKey -Name '(Default)' -Value '"C:\ThirdParty\Handler.exe" "%1"'
+
+        $backupPath = Join-Path $script:InstallRoot 'registry-backup.json'
+        $badBackup = [ordered]@{
+            schemaVersion = 1
+            capturedAt    = (Get-Date).ToUniversalTime().ToString('o')
+            keys          = @()
+            values        = @(
+                [ordered]@{
+                    relativePath = 'Classes\claude\shell\open\command'
+                    name         = ''
+                    existed      = $true
+                    kind         = 'String'
+                    value        = '"C:\Original\Claude.exe" "%1"'
+                },
+                [ordered]@{
+                    relativePath = 'RegisteredApplications'
+                    name         = 'ClaudeFix'
+                    existed      = $true
+                    kind         = 'Binary'
+                    value        = 'NOT-VALID-BASE64!!!'
+                }
+            )
+        }
+        ($badBackup | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $backupPath -Encoding UTF8
+
+        $res = Restore-ClaudeFixRegistry `
+            -BackupPath $backupPath `
+            -RegistrySoftwareRoot $script:RegRoot `
+            -RouterExePath (Join-Path $script:InstallRoot 'claude-router.exe') `
+            -WarningAction SilentlyContinue
+
+        $res.SkippedCount | Should -Be 2
+        (Get-ItemProperty -LiteralPath $origCmdKey).'(default)' | Should -Be '"C:\ThirdParty\Handler.exe" "%1"'
     }
 }

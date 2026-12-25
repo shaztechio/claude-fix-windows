@@ -171,7 +171,8 @@ function Stop-ClaudeFixTray {
 
     if (Test-Path -LiteralPath $paths.TrayExePath -PathType Leaf) {
         try {
-            $stopProc = Start-Process -FilePath $paths.TrayExePath -ArgumentList @('--install-root', $paths.InstallRoot, '--stop') -PassThru -WindowStyle Hidden
+            $stopArgs = '--install-root {0} --stop' -f (ConvertTo-Win32CommandLineArgument -Argument $paths.InstallRoot -AlwaysQuote)
+            $stopProc = Start-Process -FilePath $paths.TrayExePath -ArgumentList $stopArgs -PassThru -WindowStyle Hidden
             if ($null -ne $stopProc) {
                 $null = $stopProc.WaitForExit(3000)
             }
@@ -256,17 +257,17 @@ function Start-ClaudeFixTray {
         }
     }
 
-    $argList = New-Object 'System.Collections.Generic.List[string]'
-    $argList.Add('--install-root') | Out-Null
-    $argList.Add($paths.InstallRoot) | Out-Null
+    $argParts = New-Object 'System.Collections.Generic.List[string]'
+    $argParts.Add('--install-root') | Out-Null
+    $argParts.Add((ConvertTo-Win32CommandLineArgument -Argument $paths.InstallRoot -AlwaysQuote)) | Out-Null
     if ($KeepInTaskbar) {
-        $argList.Add('--keep-in-taskbar') | Out-Null
+        $argParts.Add('--keep-in-taskbar') | Out-Null
     }
     elseif ($NoKeepInTaskbar) {
-        $argList.Add('--no-keep-in-taskbar') | Out-Null
+        $argParts.Add('--no-keep-in-taskbar') | Out-Null
     }
 
-    $null = Start-Process -FilePath $paths.TrayExePath -ArgumentList @($argList.ToArray())
+    $null = Start-Process -FilePath $paths.TrayExePath -ArgumentList ($argParts -join ' ')
 
     return [pscustomobject]@{
         Started        = $true
@@ -290,9 +291,13 @@ function Set-ClaudeFixTrayAutostart {
 
         [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp')
     )
+    if ($RunRegistryPath -notmatch '^HKCU:\\.+') {
+        throw ("RunRegistryPath must start with 'HKCU:\'. Got: '{0}'" -f $RunRegistryPath)
+    }
+
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     if ($Enable) {
-        $command = '"{0}" --install-root "{1}"' -f $paths.TrayExePath, $paths.InstallRoot
+        $command = '{0} --install-root {1}' -f (ConvertTo-Win32CommandLineArgument -Argument $paths.TrayExePath -AlwaysQuote), (ConvertTo-Win32CommandLineArgument -Argument $paths.InstallRoot -AlwaysQuote)
         if (-not $PSCmdlet.ShouldProcess($RunRegistryPath, ("Enable autostart value '{0}' = {1}" -f $script:TrayAutostartValueName, $command))) {
             return [pscustomobject]@{
                 AutostartEnabled = $false

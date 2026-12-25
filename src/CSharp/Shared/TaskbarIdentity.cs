@@ -42,6 +42,16 @@ namespace ClaudeFix.Shared
 
         private static readonly uint[] TrayUidProbeOrder = new uint[] { 3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10 };
 
+        private sealed class CachedIconHandles
+        {
+            public string CacheKey;
+            public IntPtr BigIcon;
+            public IntPtr SmallIcon;
+        }
+
+        private static readonly object IconCacheLock = new object();
+        private static readonly Dictionary<string, CachedIconHandles> WindowIconCache = new Dictionary<string, CachedIconHandles>(StringComparer.OrdinalIgnoreCase);
+
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
         private struct PROPERTYKEY
         {
@@ -236,9 +246,72 @@ namespace ClaudeFix.Shared
         }
 
         /// <summary>
+        /// Verifies that a process looks like a Claude Desktop executable (not an unrelated app or bundled CLI).
+        /// </summary>
+        public static bool IsVerifiedClaudeDesktopProcess(Process proc)
+        {
+            if (proc == null)
+            {
+                return false;
+            }
+            try
+            {
+                string name = proc.ProcessName ?? string.Empty;
+                if (!string.Equals(name, "Claude", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(name, "claude-desktop", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    ProcessModule mod = proc.MainModule;
+                    if (mod != null && !string.IsNullOrEmpty(mod.FileName))
+                    {
+                        string path = mod.FileName.Replace('/', '\\');
+                        if (path.IndexOf("\\claude-code\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            path.IndexOf("\\Anthropic.ClaudeCode", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Reading MainModule can fail on MSIX/protected processes; ProcessName match still holds.
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool IsVerifiedClaudeDesktopPid(int pid)
+        {
+            if (pid <= 0)
+            {
+                return false;
+            }
+            try
+            {
+                using (Process proc = Process.GetProcessById(pid))
+                {
+                    return IsVerifiedClaudeDesktopProcess(proc);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Deterministically locates the Electron browser process PID owning a given
-        /// --user-data-dir by matching Chromium's HWND_MESSAGE Chrome_MessageWindow title.
-        /// Zero WMI, instantaneous, and unaffected by renderer/GPU/claude-code child processes.
+        /// --user-data-dir by matching Chromium's HWND_MESSAGE Chrome_MessageWindow title
+        /// and verifying the owning process is Claude Desktop (SEC-17).
         /// </summary>
         public static int FindBrowserPidForUserDataDir(string userDataDir)
         {
@@ -265,7 +338,7 @@ namespace ClaudeFix.Shared
                 {
                     uint pid;
                     GetWindowThreadProcessId(h, out pid);
-                    if (pid > 0)
+                    if (pid > 0 && IsVerifiedClaudeDesktopPid((int)pid))
                     {
                         return (int)pid;
                     }
@@ -547,6 +620,10 @@ namespace ClaudeFix.Shared
             {
                 using (Process proc = Process.GetProcessById(pid))
                 {
+                    if (!IsVerifiedClaudeDesktopProcess(proc))
+                    {
+                        return false;
+                    }
                     if (!proc.HasExited)
                     {
                         proc.Kill();
@@ -780,20 +857,85 @@ namespace ClaudeFix.Shared
             return match;
         }
 
+        private static CachedIconHandles GetOrLoadWindowIcons(string iconPath)
+        {
+            string normPath = NormalizeUserDataDir(iconPath);
+            long stampTicks = 0;
+            try
+            {
+                stampTicks = File.GetLastWriteTimeUtc(normPath).Ticks;
+            }
+            catch
+            {
+            }
+            string cacheKey = normPath + "|" + stampTicks.ToString();
+
+            lock (IconCacheLock)
+            {
+                CachedIconHandles existing;
+                if (WindowIconCache.TryGetValue(normPath, out existing))
+                {
+                    if (string.Equals(existing.CacheKey, cacheKey, StringComparison.Ordinal))
+                    {
+                        return existing;
+                    }
+                    if (existing.BigIcon != IntPtr.Zero)
+                    {
+                        try { DestroyIcon(existing.BigIcon); } catch { }
+                    }
+                    if (existing.SmallIcon != IntPtr.Zero)
+                    {
+                        try { DestroyIcon(existing.SmallIcon); } catch { }
+                    }
+                    WindowIconCache.Remove(normPath);
+                }
+
+                IntPtr hBig = LoadImage(IntPtr.Zero, normPath, IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
+                IntPtr hSmall = LoadImage(IntPtr.Zero, normPath, IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+                CachedIconHandles created = new CachedIconHandles
+                {
+                    CacheKey = cacheKey,
+                    BigIcon = hBig,
+                    SmallIcon = hSmall
+                };
+                WindowIconCache[normPath] = created;
+                return created;
+            }
+        }
+
+        public static void ClearCachedWindowIcons()
+        {
+            lock (IconCacheLock)
+            {
+                foreach (CachedIconHandles item in WindowIconCache.Values)
+                {
+                    if (item == null) { continue; }
+                    if (item.BigIcon != IntPtr.Zero)
+                    {
+                        try { DestroyIcon(item.BigIcon); } catch { }
+                    }
+                    if (item.SmallIcon != IntPtr.Zero)
+                    {
+                        try { DestroyIcon(item.SmallIcon); } catch { }
+                    }
+                }
+                WindowIconCache.Clear();
+            }
+        }
+
         private static void ApplyWindowIcons(IntPtr hwnd, string iconPath)
         {
             try
             {
-                IntPtr hBig = LoadImage(IntPtr.Zero, iconPath, IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
-                IntPtr hSmall = LoadImage(IntPtr.Zero, iconPath, IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+                CachedIconHandles icons = GetOrLoadWindowIcons(iconPath);
                 IntPtr result;
-                if (hBig != IntPtr.Zero)
+                if (icons.BigIcon != IntPtr.Zero)
                 {
-                    SendMessageTimeout(hwnd, WM_SETICON, new IntPtr(1), hBig, SMTO_ABORTIFHUNG, 3000, out result);
+                    SendMessageTimeout(hwnd, WM_SETICON, new IntPtr(1), icons.BigIcon, SMTO_ABORTIFHUNG, 3000, out result);
                 }
-                if (hSmall != IntPtr.Zero)
+                if (icons.SmallIcon != IntPtr.Zero)
                 {
-                    SendMessageTimeout(hwnd, WM_SETICON, IntPtr.Zero, hSmall, SMTO_ABORTIFHUNG, 3000, out result);
+                    SendMessageTimeout(hwnd, WM_SETICON, IntPtr.Zero, icons.SmallIcon, SMTO_ABORTIFHUNG, 3000, out result);
                 }
             }
             catch

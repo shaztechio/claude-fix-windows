@@ -18,6 +18,10 @@ foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Profiles', 'Shims')) 
 $script:ArchiveFormatId = 'claude-fix-profile-archive'
 $script:ArchiveSchemaVersion = 1
 $script:ArchiveManifestName = 'claude-fix-export.json'
+$script:MaxArchiveManifestBytes = 10MB
+$script:MaxArchiveIconBytes = 5MB
+$script:MaxArchiveEntryCount = 50000
+$script:MaxArchiveExtractedBytes = 8GB
 $script:AlwaysSkipFileNames = @(
     'lockfile',
     'SingletonLock',
@@ -53,6 +57,32 @@ function Initialize-ZipCompressionAssembly {
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
 }
 
+function Copy-StreamBounded {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.IO.Stream]$SourceStream,
+
+        [Parameter(Mandatory = $true)]
+        [System.IO.Stream]$DestinationStream,
+
+        [Parameter(Mandatory = $true)]
+        [int64]$MaxBytes,
+
+        [int64]$AlreadyCopiedBytes = 0,
+
+        [string]$ContextLabel = 'archive stream'
+    )
+    $buffer = New-Object byte[] 65536
+    $copied = [int64]0
+    while (($read = $SourceStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $copied += $read
+        if (($AlreadyCopiedBytes + $copied) -gt $MaxBytes) {
+            throw ("{0} exceeds maximum allowed size ({1} bytes) (SEC-15)." -f $ContextLabel, $MaxBytes)
+        }
+        $DestinationStream.Write($buffer, 0, $read)
+    }
+    return $copied
+}
 function Test-ArchiveSafeEntryPath {
     param(
         [AllowNull()]
@@ -62,14 +92,17 @@ function Test-ArchiveSafeEntryPath {
     if ([string]::IsNullOrWhiteSpace($EntryFullName)) {
         return $false
     }
-    if ($EntryFullName.IndexOf([char]0) -ge 0) {
-        return $false
-    }
     if ($EntryFullName.StartsWith('/') -or $EntryFullName.StartsWith('\')) {
         return $false
     }
     if ($EntryFullName -match '^[A-Za-z]:') {
         return $false
+    }
+    foreach ($ch in $EntryFullName.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -le 0x1F -or $code -eq 0x7F) {
+            return $false
+        }
     }
 
     $normalized = $EntryFullName.Replace('\', '/')
@@ -78,6 +111,8 @@ function Test-ArchiveSafeEntryPath {
         return $false
     }
 
+    $invalidSegmentChars = [char[]]@('<', '>', ':', '"', '|', '?', '*')
+    $reservedDevicePattern = '^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)'
     $segments = @($trimmed -split '/')
     foreach ($seg in $segments) {
         if ([string]::IsNullOrWhiteSpace($seg)) {
@@ -86,7 +121,17 @@ function Test-ArchiveSafeEntryPath {
         if ($seg -eq '.' -or $seg -eq '..') {
             return $false
         }
-        if ($seg.IndexOf(':') -ge 0) {
+        if ($seg.IndexOfAny($invalidSegmentChars) -ge 0) {
+            return $false
+        }
+        if ($seg.EndsWith(' ') -or $seg.EndsWith('.')) {
+            return $false
+        }
+        $cleanSeg = $seg.TrimEnd('.', ' ')
+        if ([string]::IsNullOrWhiteSpace($cleanSeg) -or $cleanSeg -eq '.' -or $cleanSeg -eq '..') {
+            return $false
+        }
+        if ($seg -match $reservedDevicePattern) {
             return $false
         }
     }
@@ -139,22 +184,7 @@ function Test-SafeDefaultTargetDir {
         return $false
     }
 
-    $protected = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($envName in @(
-            'SystemDrive', 'WINDIR', 'SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)',
-            'ProgramW6432', 'ProgramData', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP'
-        )) {
-        $v = [System.Environment]::GetEnvironmentVariable($envName)
-        if (-not [string]::IsNullOrWhiteSpace($v)) {
-            $protected.Add($v) | Out-Null
-        }
-    }
-    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'Packages')) | Out-Null
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Out-Null
-    }
+    $protected = Get-ProtectedSystemDirectoryPath
 
     $normFullPrefix = $normFull + '\'
     foreach ($prot in $protected) {
@@ -374,7 +404,12 @@ function Get-ClaudeFixArchiveInfo {
         $hasClaudeConfig = $false
         $fileEntryNames = New-Object 'System.Collections.Generic.List[string]'
 
+        $entryCount = 0
         foreach ($entry in $zip.Entries) {
+            $entryCount++
+            if ($entryCount -gt $script:MaxArchiveEntryCount) {
+                throw ("Archive exceeds maximum allowed entry count ({0}) (SEC-15)." -f $script:MaxArchiveEntryCount)
+            }
             if (-not (Test-ArchiveSafeEntryPath -EntryFullName $entry.FullName)) {
                 throw ("Archive contains an unsafe entry path: '{0}'" -f $entry.FullName)
             }
@@ -404,12 +439,16 @@ function Get-ClaudeFixArchiveInfo {
         }
 
         if ($null -ne $manifestEntry) {
-            $reader = New-Object System.IO.StreamReader($manifestEntry.Open(), [System.Text.Encoding]::UTF8)
+            $manifestText = ''
+            $manifestSrc = $manifestEntry.Open()
+            $manifestMem = New-Object System.IO.MemoryStream
             try {
-                $manifestText = $reader.ReadToEnd()
+                $null = Copy-StreamBounded -SourceStream $manifestSrc -DestinationStream $manifestMem -MaxBytes $script:MaxArchiveManifestBytes -ContextLabel 'Archive manifest'
+                $manifestText = [System.Text.Encoding]::UTF8.GetString($manifestMem.ToArray())
             }
             finally {
-                $reader.Dispose()
+                $manifestMem.Dispose()
+                $manifestSrc.Dispose()
             }
             $manifest = $manifestText | ConvertFrom-Json -ErrorAction Stop
             if ($null -eq $manifest -or -not $manifest.PSObject.Properties['format'] -or [string]$manifest.format -ne $script:ArchiveFormatId) {
@@ -498,7 +537,11 @@ function Expand-ZipPrefixToDirectory {
         [string]$EntryPrefix,
 
         [Parameter(Mandatory = $true)]
-        [string]$DestinationDir
+        [string]$DestinationDir,
+
+        [int64]$MaxTotalBytes = $script:MaxArchiveExtractedBytes,
+
+        [int]$MaxEntries = $script:MaxArchiveEntryCount
     )
     $normDst = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($DestinationDir))
     if (-not (Test-Path -LiteralPath $normDst)) {
@@ -512,6 +555,7 @@ function Expand-ZipPrefixToDirectory {
     }
 
     $extracted = 0
+    $totalExtractedBytes = [int64]0
     $skipped = New-Object 'System.Collections.Generic.List[string]'
 
     foreach ($entry in $ZipArchive.Entries) {
@@ -541,6 +585,10 @@ function Expand-ZipPrefixToDirectory {
             continue
         }
 
+        if ($extracted -ge $MaxEntries) {
+            throw ("Archive extraction exceeds maximum allowed file count ({0}) (SEC-15)." -f $MaxEntries)
+        }
+
         $winRelPath = $relPath.Replace('/', '\')
         $destFile = [System.IO.Path]::GetFullPath((Join-Path $normDst $winRelPath))
         if (-not $destFile.StartsWith($normDstPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -560,7 +608,7 @@ function Expand-ZipPrefixToDirectory {
         try {
             $srcStream = $entry.Open()
             $dstStream = [System.IO.File]::Open($destFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-            $srcStream.CopyTo($dstStream)
+            $totalExtractedBytes += Copy-StreamBounded -SourceStream $srcStream -DestinationStream $dstStream -MaxBytes $MaxTotalBytes -AlreadyCopiedBytes $totalExtractedBytes -ContextLabel 'Archive extraction'
             $extracted++
         }
         finally {
@@ -594,7 +642,7 @@ function Copy-StagedDirectoryWithRollback {
     try {
         if ($ReplaceExisting -and $hasExistingItems) {
             $rollbackDir = Join-Path ([System.IO.Path]::GetTempPath()) ('claude-fix-rollback-' + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $rollbackDir -Force | Out-Null
+            $null = New-ProtectedDirectory -Path $rollbackDir
             $null = Copy-ProfileDataDirectory -SourceDir $normTarget -DestinationDir $rollbackDir
             $null = Clear-DirectoryContentsSafely -LiteralPath $normTarget
         }
@@ -1078,6 +1126,7 @@ function Import-ClaudeFixProfile {
     $claudeConfigCount = 0
 
     try {
+        $null = New-ProtectedDirectory -Path $stageRoot -UserProfile $UserProfile
         New-Item -ItemType Directory -Path $stageUserData -Force | Out-Null
         $zip = [System.IO.Compression.ZipFile]::OpenRead($info.ArchivePath)
         try {
@@ -1101,7 +1150,7 @@ function Import-ClaudeFixProfile {
                     try {
                         $srcIco = $icoEntry.Open()
                         $dstIco = [System.IO.File]::Open($stageIconPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-                        $srcIco.CopyTo($dstIco)
+                        $null = Copy-StreamBounded -SourceStream $srcIco -DestinationStream $dstIco -MaxBytes $script:MaxArchiveIconBytes -ContextLabel 'Archive icon.ico'
                     }
                     finally {
                         if ($null -ne $dstIco) { $dstIco.Dispose() }
@@ -1361,6 +1410,7 @@ function Import-ClaudeFixArchiveToDefault {
     $stageUserData = Join-Path $stageRoot 'user-data'
 
     try {
+        $null = New-ProtectedDirectory -Path $stageRoot
         New-Item -ItemType Directory -Path $stageUserData -Force | Out-Null
         $zip = [System.IO.Compression.ZipFile]::OpenRead($info.ArchivePath)
         try {
@@ -1411,6 +1461,7 @@ function Import-ClaudeFixArchiveToDefault {
 Export-ModuleMember -Function @(
     'Test-ArchiveSafeEntryPath',
     'Test-SafeDefaultTargetDir',
+    'Expand-ZipPrefixToDirectory',
     'Get-ClaudeFixArchiveInfo',
     'Export-ClaudeFixProfile',
     'Import-ClaudeFixProfile',

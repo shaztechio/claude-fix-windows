@@ -21,6 +21,23 @@ Describe 'Shims security guards (SEC-W3)' {
         { New-ProfileCliShim -Slug 'work' -ClaudeConfigDir 'C:\Cfg" & calc' -BinDir $binDir -CliPath 'C:\Cli\claude.exe' } | Should -Throw
         { New-ProfileCliShim -Slug 'work' -ClaudeConfigDir ("C:\Cfg`ncalc") -BinDir $binDir -CliPath 'C:\Cli\claude.exe' } | Should -Throw
         { New-ProfileCliShim -Slug 'work' -ClaudeConfigDir 'C:\Cfg' -BinDir $binDir -CliPath 'claude.exe' } | Should -Throw
+        { New-ProfileCliShim -Slug 'work' -ClaudeConfigDir 'C:\' -BinDir $binDir -CliPath 'C:\Cli\claude.exe' } | Should -Throw
+        { New-ProfileCliShim -Slug 'work' -ClaudeConfigDir 'C:\Cfg' -BinDir $binDir -CliPath 'C:\Cli%TEMP%\claude.cmd' } | Should -Throw
+        { New-ProfileCliShim -Slug 'work' -ClaudeConfigDir 'C:\Cfg' -BinDir $binDir -CliPath 'C:\Cli^bad\claude.cmd' } | Should -Throw
+        { New-ProfileCliShim -Slug 'fix' -ClaudeConfigDir 'C:\Cfg' -BinDir $binDir -CliPath 'C:\Cli\claude.exe' } | Should -Throw
+        { New-ProfileCliShim -Slug 'router' -ClaudeConfigDir 'C:\Cfg' -BinDir $binDir -CliPath 'C:\Cli\claude.exe' } | Should -Throw
+    }
+
+    It 'Uses full System32 powershell.exe path and DisableDelayedExpansion in main shim and setup.cmd (SEC-09)' {
+        $binDir = Join-Path $TestDrive ('shim-main-' + [guid]::NewGuid().ToString('N'))
+        $mainRes = New-ClaudeFixMainShim -EntryPointScriptPath $script:CliScript -BinDir $binDir
+        $mainCmd = Get-Content -LiteralPath $mainRes.CmdShimPath -Raw
+        $mainCmd | Should -Match 'setlocal DisableDelayedExpansion'
+        $mainCmd | Should -Match '%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'
+
+        $setupCmd = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'setup.cmd') -Raw
+        $setupCmd | Should -Match 'setlocal DisableDelayedExpansion'
+        $setupCmd | Should -Match '%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'
     }
 }
 
@@ -49,7 +66,7 @@ class MockClaudeCli {
     }
 
     It 'Generates .cmd and .ps1 shims that set CLAUDE_CONFIG_DIR, pass args, preserve caller env, and propagate exit codes' {
-        $cfgDir = Join-Path $script:WorkRoot "O'Brien & Co %TEAM% Work"
+        $cfgDir = Join-Path $script:WorkRoot "O'Brien & Co %TEAM% !PATH! Work"
         New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
 
         $res = New-ProfileCliShim `
@@ -62,8 +79,8 @@ class MockClaudeCli {
         Test-Path -LiteralPath $res.CmdShimPath -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath $res.PsShimPath -PathType Leaf | Should -BeTrue
 
-        # Execute .cmd shim via cmd.exe
-        $cmdOut = & cmd.exe /c "`"$($res.CmdShimPath)`" alpha beta"
+        # Execute .cmd shim via cmd.exe WITH DelayedExpansion enabled (/V:ON) to verify SEC-09
+        $cmdOut = & cmd.exe /V:ON /c "`"$($res.CmdShimPath)`" alpha beta"
         $LASTEXITCODE | Should -Be 0
         $cmdOut[0] | Should -Be ('CFG=' + $cfgDir)
         $cmdOut[1] | Should -Be 'ARGS=alpha|beta'

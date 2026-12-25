@@ -327,4 +327,74 @@ class MockClaude {
 
         { Set-ClaudeFixProfileIcon -NameOrSlug 'Design' -UseDefaultIcon -Color '#112233' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -CSharpSourceRoot $script:CSharpRoot } | Should -Throw
     }
+
+    It 'Protects special folders in Test-SafeProfilePurgePath, confines launcher/icon artifacts to launchers dir (SEC-12), and avoids sibling icon prefix collisions' {
+        Test-SafeProfilePurgePath -Path ([System.Environment]::GetFolderPath('Desktop')) | Should -BeFalse
+        Test-SafeProfilePurgePath -Path ([System.Environment]::GetFolderPath('MyDocuments')) | Should -BeFalse
+
+        $work = New-ClaudeFixManagedProfile `
+            -Name 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -NoDesktop `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $work2 = New-ClaudeFixManagedProfile `
+            -Name 'Work 2' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -NoDesktop `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $work.Created | Should -BeTrue
+        $work2Icon = $work2.Profile.iconPath
+        Test-Path -LiteralPath $work2Icon -PathType Leaf | Should -BeTrue
+
+        # Updating Work icon must NOT delete sibling Work 2 icon (prefix collision fix)
+        $null = Set-ClaudeFixProfileIcon `
+            -NameOrSlug 'Work' `
+            -Color '#2EA8A8' `
+            -NoDesktop `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot
+        Test-Path -LiteralPath $work2Icon -PathType Leaf | Should -BeTrue
+
+        # Tamper config.json to point Work's launcherExePath and iconPath outside launchers\
+        $outsideExe = Join-Path $script:WorkRoot 'outside-app.exe'
+        $outsideIco = Join-Path $script:WorkRoot 'outside-doc.ico'
+        Set-Content -LiteralPath $outsideExe -Value 'do-not-run-or-delete'
+        Set-Content -LiteralPath $outsideIco -Value 'do-not-delete'
+
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $wp = Get-ClaudeFixProfile -Config $cfg -NameOrSlug 'work'
+        $wp.launcherExePath = $outsideExe
+        $wp.iconPath = $outsideIco
+        Save-ClaudeFixConfig -Config $cfg -ConfigPath $paths.ConfigPath
+
+        # Start-ClaudeFixProfile must refuse executing outside launchers\
+        { Start-ClaudeFixProfile -NameOrSlug 'Work' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot } | Should -Throw '*SEC-12*'
+
+        # Remove-ClaudeFixManagedProfile must NOT delete files outside launchers\ and must NOT delete Work 2's icon
+        $null = Remove-ClaudeFixManagedProfile `
+            -NameOrSlug 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -WarningAction SilentlyContinue
+
+        Test-Path -LiteralPath $outsideExe -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $outsideIco -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $work2Icon -PathType Leaf | Should -BeTrue
+    }
 }

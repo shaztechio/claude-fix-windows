@@ -571,6 +571,10 @@ function Restore-ClaudeFixRegistry {
                     continue
                 }
                 $normRel = $rel.Replace('/', '\').TrimEnd('\')
+                if ($skipClaudeProto -and ($normRel -match '^Classes\\claude($|\\)')) {
+                    $skippedCount++
+                    continue
+                }
                 if ($normRel -ieq 'RegisteredApplications' -and $vName -ieq 'ClaudeFix') {
                     $hasRegAppBackupEntry = $true
                 }
@@ -581,14 +585,21 @@ function Restore-ClaudeFixRegistry {
                     $vVal = if ($entry.PSObject.Properties['value']) { $entry.value } else { '' }
                     $vk = ConvertTo-ValidatedKind -KindText $vKindText
                     if ($null -eq $vk) {
+                        Write-Warning ("Skipping unsupported registry value kind '{0}' for '{1}' [{2}]." -f $vKindText, $fullSubKey, $vName)
                         $skippedCount++
                         continue
                     }
                     if ($PSCmdlet.ShouldProcess(('HKCU:\{0} [{1}]' -f $fullSubKey, $vName), 'Restore registry value from backup')) {
-                        $clr = ConvertTo-ClrRegistryValue -Kind $vk -Value $vVal
-                        $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($fullSubKey)
-                        try { $k.SetValue($vName, $clr, $vk) } finally { $k.Dispose() }
-                        $restoredCount++
+                        try {
+                            $clr = ConvertTo-ClrRegistryValue -Kind $vk -Value $vVal
+                            $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($fullSubKey)
+                            try { $k.SetValue($vName, $clr, $vk) } finally { $k.Dispose() }
+                            $restoredCount++
+                        }
+                        catch {
+                            Write-Warning ("Skipping malformed registry value '{0}' [{1}]: {2}" -f $fullSubKey, $vName, $_.Exception.Message)
+                            $skippedCount++
+                        }
                     }
                 }
                 else {
@@ -673,7 +684,7 @@ function Enable-ClaudeFixOAuthRouter {
     }
 
     $backupResult = Backup-ClaudeFixRegistry -BackupPath $paths.RegistryBackupPath -RegistrySoftwareRoot $RegistrySoftwareRoot
-    $commandString = '"{0}" "%1"' -f $routerExe
+    $commandString = '"{0}" -- "%1"' -f $routerExe
 
     if ($PSCmdlet.ShouldProcess(('HKCU:\' + $softwareSubKey), 'Register ClaudeFix.Router ProgID, Default Apps Capabilities, and HKCU claude:// fallback')) {
         # 1. Named ProgID: Classes\ClaudeFix.Router

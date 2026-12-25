@@ -92,6 +92,54 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function ConvertTo-Win32CommandLineArgument {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Argument = '',
+
+        [switch]$AlwaysQuote
+    )
+    if ($null -eq $Argument) {
+        return '""'
+    }
+    if ($Argument.IndexOfAny([char[]]@([char]0, [char]10, [char]13)) -ge 0) {
+        throw 'Command-line argument contains disallowed control characters (NUL, CR, or LF).'
+    }
+    if ($Argument.Length -eq 0) {
+        return '""'
+    }
+    if (-not $AlwaysQuote -and $Argument -notmatch '[\s"]') {
+        return $Argument
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    $null = $sb.Append('"')
+    $backslashes = 0
+    foreach ($ch in $Argument.ToCharArray()) {
+        if ($ch -eq '\') {
+            $backslashes++
+        }
+        elseif ($ch -eq '"') {
+            $null = $sb.Append('\', ($backslashes * 2) + 1)
+            $null = $sb.Append('"')
+            $backslashes = 0
+        }
+        else {
+            if ($backslashes -gt 0) {
+                $null = $sb.Append('\', $backslashes)
+                $backslashes = 0
+            }
+            $null = $sb.Append($ch)
+        }
+    }
+    if ($backslashes -gt 0) {
+        $null = $sb.Append('\', $backslashes * 2)
+    }
+    $null = $sb.Append('"')
+    return $sb.ToString()
+}
+
 function Format-NormalizedPath {
     param(
         [AllowNull()]
@@ -1017,7 +1065,7 @@ function Get-RunningClaudeProcessMatch {
                     $exeNorm.StartsWith($installPrefix, [System.StringComparison]::OrdinalIgnoreCase)
                 )
             )
-            $isClaudeOrRouter = ($pName -ieq 'Claude.exe' -or $pName -ieq 'claude-router.exe')
+            $isClaudeOrRouter = ($pName -ieq 'Claude.exe' -or $pName -ieq 'claude-desktop.exe' -or $pName -ieq 'claude-router.exe' -or $pName -ieq 'claude-tray.exe')
             if (-not $isClaudeOrRouter -and -not $isOwnedLauncherExe) {
                 continue
             }
@@ -1330,7 +1378,8 @@ function Invoke-ClaudeFixUninstall {
     if ($runningTrays.Count -gt 0 -and $PSCmdlet.ShouldProcess($trayExe, 'Stop running claude-tray.exe')) {
         if (Test-Path -LiteralPath $trayExe -PathType Leaf) {
             try {
-                $stopProc = Start-Process -FilePath $trayExe -ArgumentList @('--install-root', $InstallRoot, '--stop') -PassThru -WindowStyle Hidden
+                $stopArgs = '--install-root {0} --stop' -f (ConvertTo-Win32CommandLineArgument -Argument $InstallRoot -AlwaysQuote)
+                $stopProc = Start-Process -FilePath $trayExe -ArgumentList $stopArgs -PassThru -WindowStyle Hidden
                 if ($null -ne $stopProc) { $null = $stopProc.WaitForExit(3000) }
             }
             catch {
@@ -1357,7 +1406,7 @@ function Invoke-ClaudeFixUninstall {
             $runProp = Get-ItemProperty -LiteralPath $runKeyPath -Name 'ClaudeFixTray' -ErrorAction SilentlyContinue
             if ($null -ne $runProp -and $runProp.PSObject.Properties['ClaudeFixTray']) {
                 $runVal = [string]$runProp.ClaudeFixTray
-                if ($runVal.IndexOf($InstallRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                if (Test-PathBoundaryMatch -Text $runVal -TargetPath $InstallRoot) {
                     if ($PSCmdlet.ShouldProcess($runKeyPath, 'Remove ClaudeFixTray autostart value')) {
                         Remove-ItemProperty -LiteralPath $runKeyPath -Name 'ClaudeFixTray' -ErrorAction SilentlyContinue
                         Write-Host '[tray] Removed ClaudeFixTray Windows startup entry.'

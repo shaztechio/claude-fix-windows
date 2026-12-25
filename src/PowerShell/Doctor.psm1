@@ -400,6 +400,9 @@ function Invoke-ClaudeFixDoctor {
         $profileCount = @($config.profiles).Count
         $runningCount = 0
         $outsidePaths = New-Object 'System.Collections.Generic.List[string]'
+        if (-not [string]::IsNullOrWhiteSpace($paths.InstallRoot) -and -not (Test-PathInsideUserProfile -Path $paths.InstallRoot -UserProfile $UserProfile)) {
+            $outsidePaths.Add($paths.InstallRoot) | Out-Null
+        }
         foreach ($prof in @($config.profiles)) {
             if ($null -eq $prof) { continue }
             if (-not [string]::IsNullOrWhiteSpace([string]$prof.userDataDir)) {

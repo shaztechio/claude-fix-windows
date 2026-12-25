@@ -115,3 +115,72 @@ All forward-looking security controls tracked for [PLAN.md](PLAN.md) Phases 1–
 - `[x]` **SEC-W2 — Custom profile/config directory ACLs (`Phase 1 & 2`):** Resolved in [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`New-ProtectedDirectory`) and [`src/PowerShell/Doctor.psm1`](src/PowerShell/Doctor.psm1). When creating profile or `CLAUDE_CONFIG_DIR` directories outside `%USERPROFILE%`, NTFS ACLs are protected and restricted to `SYSTEM`, `BUILTIN\Administrators`, and the current user SID (removing inherited `Authenticated Users` Modify). Verified in [`tests/PowerShell/Config.Tests.ps1`](tests/PowerShell/Config.Tests.ps1).
 - `[x]` **SEC-W3 — `.cmd` / `.ps1` shim injection & `PATH` hijacking (`Phase 1, 2 & 4`):** Resolved across [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`Test-ValidProfileSlug`), static template-free [`src/CSharp/Launcher/Program.cs`](src/CSharp/Launcher/Program.cs), and [`src/PowerShell/Shims.psm1`](src/PowerShell/Shims.psm1). Enforces `^[a-z0-9][a-z0-9-]{0,62}$`, rejects unsafe control/quote characters in shim paths, escapes `%` in `.cmd` and `'` in `.ps1`, uses `setlocal`, and invokes the full absolute path to the resolved Claude Code CLI (preventing current-directory binary hijacking and `WindowsApps` alias shadowing). Verified in [`tests/PowerShell/Shims.Tests.ps1`](tests/PowerShell/Shims.Tests.ps1).
 - `[x]` **SEC-W4 — Profile `.zip` export/import Zip Slip & target directory safety:** Resolved in [`src/PowerShell/ProfileArchive.psm1`](src/PowerShell/ProfileArchive.psm1) (`Test-ArchiveSafeEntryPath`, `Test-SafeDefaultTargetDir`, `Clear-DirectoryContentsSafely`, `Copy-StagedDirectoryWithRollback`). Rejects traversal (`..`), rooted/drive-prefixed/null-byte ZIP entries, and reparse-point ancestors before extraction; stages extractions in temp and uses rollback-protected replacement; requires `--replace` before overwriting existing profiles or non-empty default directories; enforces running-profile lockfile guards; and warns users that archives contain sensitive session/MCP configuration data. Verified in [`tests/PowerShell/ProfileArchive.Tests.ps1`](tests/PowerShell/ProfileArchive.Tests.ps1).
+
+---
+
+## Comprehensive Security Review (2026-12-25)
+
+- **Review Date:** 2026-12-25
+- **Reviewed Baseline:** `main` @ `0014863`
+- **Scope:** Full repository (`install-web.ps1`, `install.ps1`, `setup.cmd`, `claude-fix.ps1`, `uninstall.ps1`, `scripts/spike-isolation.ps1`, all `src/PowerShell/*.psm1`, all `src/CSharp/**/*.cs`, and `.github/workflows/{ci,release}.yml`).
+
+### Medium Severity (Resolved)
+
+#### SEC-09 — CWD binary hijacking & `cmd.exe` parsing edge cases in `.cmd` shims and `setup.cmd`
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Shims.psm1`](src/PowerShell/Shims.psm1), [`setup.cmd`](setup.cmd)
+- **Risk:** Bare `powershell.exe` in `claude-fix.cmd` and `setup.cmd` allows `cmd.exe` current-working-directory executable hijacking (CWE-427). Plain `setlocal` inherits `DelayedExpansion` (`!VAR!` expansion on paths containing `!`), `call "{0}" %*` double-expands `%` (and doubles `^`) on `.cmd`/`.bat` CLI targets, and trailing backslashes escape closing quotes under Win32 argv parsing.
+- **Remediation:** Invoke `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"` in `claude-fix.cmd` and `setup.cmd`, enforce `setlocal DisableDelayedExpansion` across all `.cmd` files, reject drive roots / trailing backslashes and `%`/`^` in `.cmd`/`.bat` CLI paths, and handle `.ps1` CLI targets safely.
+
+#### SEC-10 — Unvalidated version/repository inputs & unprotected `Expand-Archive` in `install-web.ps1`
+- **Status:** `[x]` Resolved
+- **Locations:** [`install-web.ps1`](install-web.ps1)
+- **Risk:** `$Repository` and resolved `$tag` (from `-Version`, `$env:CLAUDE_FIX_VERSION`, or GitHub API `tag_name`) were interpolated into download URLs and local filenames without format validation, and `Expand-Archive` extracted archives without Zip Slip / Windows reserved-name validation.
+- **Remediation:** Strictly validate `$Repo` (`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`) and `$tag` (`^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$`), and extract via `Expand-ReleaseArchiveSafely` (`System.IO.Compression.ZipFile` with entry-path validation and entry/byte caps). Note that `SHA256SUMS.txt` is fetched from the same GitHub Release origin (verifying transport/download integrity rather than independent publisher signing).
+
+#### SEC-11 — Unquoted `Start-Process -ArgumentList` splitting & autostart command quoting in `Tray.psm1` and `uninstall.ps1`
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Tray.psm1`](src/PowerShell/Tray.psm1), [`uninstall.ps1`](uninstall.ps1)
+- **Risk:** Passing an unquoted array to `Start-Process -ArgumentList @('--install-root', $paths.InstallRoot, ...)` splits paths containing spaces into multiple tokens (breaking start/stop and allowing flag injection). `Set-ClaudeFixTrayAutostart` lacked Win32 quoting and `HKCU:\` prefix enforcement on `-RunRegistryPath`, and `uninstall.ps1` matched `ClaudeFixTray` using raw `.IndexOf($InstallRoot)` instead of a path boundary.
+- **Remediation:** Escape arguments via `ConvertTo-Win32CommandLineArgument` before invoking `Start-Process` or writing `HKCU\...\Run\ClaudeFixTray`, enforce `HKCU:\` on `-RunRegistryPath`, and use `Test-PathBoundaryMatch` in `uninstall.ps1`.
+
+#### SEC-12 — Unbounded `config.json` artifact deletion/execution & inconsistent protected-directory lists
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Profiles.psm1`](src/PowerShell/Profiles.psm1), [`src/PowerShell/ProfileArchive.psm1`](src/PowerShell/ProfileArchive.psm1), [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1), [`src/CSharp/Tray/Program.cs`](src/CSharp/Tray/Program.cs)
+- **Risk:** `Remove-ClaudeFixManagedProfile`, `Start-ClaudeFixProfile`, and `claude-tray.exe` acted on `launcherExePath` / `iconPath` from `config.json` without verifying containment under `<InstallRoot>\launchers\`. Additionally, `Test-SafeProfilePurgePath` and `Test-SafeDefaultTargetDir` omitted user special folders (`Desktop`, `MyDocuments`, `Programs`, `StartMenu`, `Startup`, `%LOCALAPPDATA%\Microsoft`).
+- **Remediation:** Confine managed launcher/icon deletion and execution strictly to `<InstallRoot>\launchers\` (rejecting reparse points and unexpected extensions), and unify protected system/special folder checks via `Get-ProtectedSystemDirectoryPath` in `Config.psm1`.
+
+#### SEC-13 — Missing ACL hardening for non-default `InstallRoot` & archive staging directories, plus `New-ProtectedDirectory` TOCTOU
+- **Status:** `[x]` Resolved
+- **Locations:** [`install.ps1`](install.ps1), [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1), [`src/PowerShell/ProfileArchive.psm1`](src/PowerShell/ProfileArchive.psm1), [`src/PowerShell/Doctor.psm1`](src/PowerShell/Doctor.psm1)
+- **Risk:** Installing outside `%USERPROFILE%` created `<InstallRoot>` without NTFS ACL restriction, and `ProfileArchive.psm1` staged sensitive profile exports/rollbacks under `%TEMP%` without ACL checks. `New-ProtectedDirectory` also had a create-then-`Set-Acl` race window and did not reject pre-existing reparse points.
+- **Remediation:** Harden `$normInstall` via `New-ProtectedDirectory` in `install.ps1` before copying files, protect `$stageRoot` and `$rollbackDir` in `ProfileArchive.psm1`, flag `InstallRoot` outside `%USERPROFILE%` in `Doctor.psm1`, create protected directories atomically with `DirectorySecurity`, and refuse `Set-Acl` on reparse points.
+
+---
+
+### Low Severity & Integrity Hardening (Resolved)
+
+#### SEC-14 — Release workflow least-privilege token scope & `inputs.tag` validation
+- **Status:** `[x]` Resolved
+- **Locations:** [`.github/workflows/release.yml`](.github/workflows/release.yml)
+- **Remediation:** Validate `$tag` strictly against `^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$` before path/output usage (eliminating `GITHUB_ENV` newline injection and path traversal), and split `build-and-test` (`permissions: contents: read`) from `publish-release` (`permissions: contents: write`) using SHA-pinned `actions/upload-artifact` and `actions/download-artifact`.
+
+#### SEC-15 — Archive decompression bounds (CWE-409), Windows filename edge cases & MCP trust boundary
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/ProfileArchive.psm1`](src/PowerShell/ProfileArchive.psm1)
+- **Remediation:** Added bounded stream copying with entry-count and size caps (10 MB manifest, 5 MB `icon.ico`, 50,000 entries, 8 GB extraction ceiling) and hardened `Test-ArchiveSafeEntryPath` to reject control chars, invalid Windows filename characters (`< > : " | ? *`), trailing dots/spaces, and Windows DOS device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+- **Trust Boundary Note:** Profile `.zip` archives contain `claude_desktop_config.json`, which specifies local MCP server commands executed by Claude Desktop. Only import archives you created or fully trust.
+
+#### SEC-16 — `Registry.psm1` value-restore parity, `--` protocol delimiter & `IsValidClaudeUri` tightening
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Registry.psm1`](src/PowerShell/Registry.psm1), [`src/CSharp/Launcher/Program.cs`](src/CSharp/Launcher/Program.cs), [`src/CSharp/Shared/ProcessLauncher.cs`](src/CSharp/Shared/ProcessLauncher.cs)
+- **Remediation:** Wrapped `Restore-ClaudeFixRegistry` value restoration in `try/catch` and enforced `$skipClaudeProto` on `Classes\claude*` value entries; registered protocol commands as `"{0}" -- "%1"` in both `Registry.psm1` and `Launcher/Program.cs` (verifying `ClaudeFix.Router` targets the same router binary before re-asserting); and rejected `"`, C1 control chars (`U+0080`–`U+009F`), and URIs exceeding 16 KB in `ProcessLauncher.IsValidClaudeUri`.
+
+#### SEC-17 — `TaskbarIdentity.cs` process verification before `Kill()` & `HICON` handle-leak elimination
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/CSharp/Shared/TaskbarIdentity.cs`](src/CSharp/Shared/TaskbarIdentity.cs), [`src/CSharp/Tray/Program.cs`](src/CSharp/Tray/Program.cs)
+- **Remediation:** Verified target process name/module (`Claude` / `claude-desktop`, excluding `claude-code` CLI binaries) in `FindBrowserPidForUserDataDir` and immediately prior to `Process.Kill()` in `QuitRunningProfile`; cached and cleaned up `HICON` handles in `TaskbarIdentity.cs` (plus bold menu font caching and atomic temp cleanup in `Tray/Program.cs`) to eliminate handle exhaustion.
+
+#### Additional Integrity Fixes
+- **Reserved profile slugs:** Reserved `fix`, `router`, `tray`, and `desktop` in [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`Test-ValidProfileSlug`) so profile shims/launchers cannot collide with `claude-fix`, `claude-router`, `claude-tray`, or `claude-desktop`.
+- **Exact icon cleanup matching:** Replaced `claude-<slug>*.ico` wildcard deletion in [`src/PowerShell/Profiles.psm1`](src/PowerShell/Profiles.psm1) with strict regex matching (`^claude-<slug>(?:-[0-9a-f]{8})?\.ico$`) so sibling profiles sharing a prefix (e.g., `work` vs. `work-2`) never delete each other's icons.

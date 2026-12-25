@@ -60,25 +60,7 @@ function Test-SafeProfilePurgePath {
         return $false
     }
 
-    $protected = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($envName in @(
-            'SystemDrive', 'WINDIR', 'SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)',
-            'ProgramW6432', 'ProgramData', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP'
-        )) {
-        $v = [System.Environment]::GetEnvironmentVariable($envName)
-        if (-not [string]::IsNullOrWhiteSpace($v)) {
-            $protected.Add($v) | Out-Null
-        }
-    }
-    if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
-        $protected.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
-    }
-    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'Packages')) | Out-Null
-        $protected.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Out-Null
-    }
+    $protected = Get-ProtectedSystemDirectoryPath -IncludeDefaultClaudeDir
 
     $normFullPrefix = $normFull + '\'
     foreach ($prot in $protected) {
@@ -96,6 +78,42 @@ function Test-SafeProfilePurgePath {
         }
     }
 
+    return $true
+}
+
+function Test-SafeManagedLauncherArtifact {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$ArtifactPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$LaunchersDir,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$AllowedExtensions
+    )
+    if ([string]::IsNullOrWhiteSpace($ArtifactPath)) {
+        return $false
+    }
+    if (-not (Test-PathWithinDirectory -Path $ArtifactPath -BaseDirectory $LaunchersDir)) {
+        return $false
+    }
+    $ext = ([System.IO.Path]::GetExtension($ArtifactPath)).ToLowerInvariant()
+    if ($AllowedExtensions -notcontains $ext) {
+        return $false
+    }
+    if (Test-Path -LiteralPath $ArtifactPath) {
+        try {
+            $item = Get-Item -LiteralPath $ArtifactPath -Force -ErrorAction Stop
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                return $false
+            }
+        }
+        catch {
+            return $false
+        }
+    }
     return $true
 }
 
@@ -371,10 +389,10 @@ function Invoke-BuildProfileArtifact {
                     Remove-Item -LiteralPath $stagingIcon -Force -ErrorAction SilentlyContinue
                 }
 
-                # Remove any stale previous icon versions for this profile
-                $pattern = 'claude-{0}*.ico' -f $ProfileObject.slug
-                foreach ($oldIco in @(Get-ChildItem -LiteralPath $launchersDir -Filter $pattern -File -ErrorAction SilentlyContinue)) {
-                    if (-not [string]::Equals($oldIco.FullName, $versionedIconPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                # Remove any stale previous icon versions for this profile only (avoid sibling prefix collisions)
+                $staleIconRegex = '^claude-{0}(?:-[0-9a-f]{{8}})?\.ico$' -f [regex]::Escape([string]$ProfileObject.slug)
+                foreach ($oldIco in @(Get-ChildItem -LiteralPath $launchersDir -Filter ('claude-{0}*.ico' -f $ProfileObject.slug) -File -ErrorAction SilentlyContinue)) {
+                    if ($oldIco.Name -imatch $staleIconRegex -and -not [string]::Equals($oldIco.FullName, $versionedIconPath, [System.StringComparison]::OrdinalIgnoreCase)) {
                         Remove-Item -LiteralPath $oldIco.FullName -Force -ErrorAction SilentlyContinue
                     }
                 }
@@ -567,15 +585,25 @@ function Remove-ClaudeFixManagedProfile {
         $removedFiles.Add($p) | Out-Null
     }
 
-    foreach ($artifactPath in @([string]$target.launcherExePath, [string]$target.iconPath)) {
+    foreach ($artifactSpec in @(
+            @{ Path = [string]$target.launcherExePath; Extensions = @('.exe') },
+            @{ Path = [string]$target.iconPath; Extensions = @('.ico') }
+        )) {
+        $artifactPath = $artifactSpec.Path
         if (-not [string]::IsNullOrWhiteSpace($artifactPath) -and (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
-            Remove-Item -LiteralPath $artifactPath -Force
-            $removedFiles.Add($artifactPath) | Out-Null
+            if (Test-SafeManagedLauncherArtifact -ArtifactPath $artifactPath -LaunchersDir $paths.LaunchersDir -AllowedExtensions $artifactSpec.Extensions) {
+                Remove-Item -LiteralPath $artifactPath -Force
+                $removedFiles.Add($artifactPath) | Out-Null
+            }
+            else {
+                Write-Warning ("Refusing to delete managed profile artifact outside launchers directory: '{0}'" -f $artifactPath)
+            }
         }
     }
 
     if (Test-Path -LiteralPath $paths.LaunchersDir -PathType Container) {
-        $staleIcons = @(Get-ChildItem -LiteralPath $paths.LaunchersDir -Filter ('claude-{0}*.ico' -f $target.slug) -File -ErrorAction SilentlyContinue)
+        $staleIconRegex = '^claude-{0}(?:-[0-9a-f]{{8}})?\.ico$' -f [regex]::Escape([string]$target.slug)
+        $staleIcons = @(Get-ChildItem -LiteralPath $paths.LaunchersDir -Filter ('claude-{0}*.ico' -f $target.slug) -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -imatch $staleIconRegex })
         foreach ($si in $staleIcons) {
             Remove-Item -LiteralPath $si.FullName -Force -ErrorAction SilentlyContinue
             $removedFiles.Add($si.FullName) | Out-Null
@@ -843,6 +871,9 @@ function Start-ClaudeFixProfile {
     $launcherExe = [string]$profileObj.launcherExePath
     if ([string]::IsNullOrWhiteSpace($launcherExe) -or -not (Test-Path -LiteralPath $launcherExe -PathType Leaf)) {
         throw ("Launcher executable not found for profile '{0}' at '{1}'. Run 'claude-fix icon {2} --rebuild' to compile it." -f $profileObj.name, $launcherExe, $profileObj.slug)
+    }
+    if (-not (Test-SafeManagedLauncherArtifact -ArtifactPath $launcherExe -LaunchersDir $paths.LaunchersDir -AllowedExtensions @('.exe'))) {
+        throw ("Refusing to execute launcher outside managed launchers directory '{0}': '{1}' (SEC-12)." -f $paths.LaunchersDir, $launcherExe)
     }
 
     if (-not $PSCmdlet.ShouldProcess($launcherExe, ('Launch Claude Desktop profile {0}' -f $profileObj.name))) {
