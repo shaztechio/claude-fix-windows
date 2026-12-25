@@ -40,6 +40,7 @@ Import-Module (Join-Path $script:ModuleRoot 'Doctor.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Profiles.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'ProfileArchive.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Registry.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'Tray.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Setup.psm1') -Force
 
 function Get-ClaudeFixUsageText {
@@ -103,6 +104,10 @@ Available Commands:
   oauth-router <action>   Manage claude:// OAuth router: on | off | status
     --open-default-apps     Open Windows Default Apps settings when UserChoice needs updating
     --force-restore         Restore backed-up Classes\claude even if overwritten by another app
+  tray <action>           Manage unified claude-fix tray switcher: start | stop | status | autostart <on|off>
+    --rebuild               Recompile claude-tray.exe before starting
+    --keep-in-taskbar       Keep closed (hidden-to-tray) profiles minimized in taskbar (default)
+    --no-keep-in-taskbar    Allow closed profiles to hide completely into system tray
   config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims (use "default" to clear)
     --cli-path <Path>       Explicit path to Claude Code CLI executable
   clean                   Remove all claude-fix artifacts, shortcuts, PATH entry, and restore registry
@@ -117,7 +122,7 @@ Available Commands:
   version                 Show version information
 
 Global Options:
-  --json                  Output structured JSON (supported by doctor, list, status, export, import)
+  --json                  Output structured JSON (supported by doctor, list, status, export, import, tray)
   --install-root <Path>   Override installation root (default: %USERPROFILE%\.claude-fix)
   --profiles-root <Path>  Override profiles root (default: %APPDATA%\Claude-Profiles)
 "@
@@ -157,6 +162,8 @@ function ConvertFrom-CliArgumentList {
     $replace = $false
     $backup = $false
     $force = $false
+    $keepInTaskbar = $false
+    $noKeepInTaskbar = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -213,6 +220,12 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--force|-Force)$' {
                 $force = $true
+            }
+            '^(--keep-in-taskbar|-KeepInTaskbar)$' {
+                $keepInTaskbar = $true
+            }
+            '^(--no-keep-in-taskbar|-NoKeepInTaskbar)$' {
+                $noKeepInTaskbar = $true
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
@@ -297,6 +310,8 @@ function ConvertFrom-CliArgumentList {
         Replace             = $replace
         Backup              = $backup
         Force               = $force
+        KeepInTaskbar       = $keepInTaskbar
+        NoKeepInTaskbar     = $noKeepInTaskbar
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -889,6 +904,108 @@ function Invoke-ClaudeFixCli {
                     }
                     default {
                         Write-Host 'Usage: claude-fix oauth-router <on|off|status> [--open-default-apps] [--force-restore]' -ForegroundColor Yellow
+                        return 2
+                    }
+                }
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+        'tray' {
+            $action = if ($opts.Positional.Count -gt 0) { $opts.Positional[0].Trim().ToLowerInvariant() } else { 'status' }
+            $runRegPath = Join-Path $RegistrySoftwareRoot 'Microsoft\Windows\CurrentVersion\Run'
+            try {
+                switch ($action) {
+                    'start' {
+                        $res = Start-ClaudeFixTray `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -CSharpSourceRoot $script:CSharpSourceRoot `
+                            -Rebuild:$opts.Rebuild `
+                            -KeepInTaskbar:$opts.KeepInTaskbar `
+                            -NoKeepInTaskbar:$opts.NoKeepInTaskbar
+
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        if ($res.AlreadyRunning) {
+                            Write-Host ('claude-fix tray switcher is already running: {0}' -f $res.TrayExePath) -ForegroundColor Yellow
+                        }
+                        else {
+                            Write-Host ('Started claude-fix tray switcher: {0}' -f $res.TrayExePath) -ForegroundColor Green
+                        }
+                        return 0
+                    }
+                    'stop' {
+                        $res = Stop-ClaudeFixTray `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot
+
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        if ($res.WasRunning) {
+                            Write-Host 'Stopped claude-fix tray switcher.' -ForegroundColor Green
+                        }
+                        else {
+                            Write-Host 'claude-fix tray switcher is not running.' -ForegroundColor Yellow
+                        }
+                        return 0
+                    }
+                    'status' {
+                        $st = Get-ClaudeFixTrayStatus `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -RunRegistryPath $runRegPath
+
+                        if ($opts.AsJson) {
+                            Write-Output ($st | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host 'claude-fix Tray Switcher Status'
+                        Write-Host ('  Running:          {0}' -f $st.Running)
+                        if (@($st.ProcessIds).Count -gt 0) {
+                            Write-Host ('  PID(s):           {0}' -f (@($st.ProcessIds) -join ', '))
+                        }
+                        Write-Host ('  Binary:           {0} (Exists={1})' -f $st.TrayExePath, $st.TrayBinaryExists)
+                        Write-Host ('  Autostart:        {0}' -f $st.AutostartEnabled)
+                        return 0
+                    }
+                    'autostart' {
+                        if ($opts.Positional.Count -lt 2) {
+                            Write-Host 'Usage: claude-fix tray autostart <on|off>' -ForegroundColor Yellow
+                            return 2
+                        }
+                        $mode = $opts.Positional[1].Trim().ToLowerInvariant()
+                        if ($mode -notin @('on', 'off')) {
+                            Write-Host 'Usage: claude-fix tray autostart <on|off>' -ForegroundColor Yellow
+                            return 2
+                        }
+                        $res = Set-ClaudeFixTrayAutostart `
+                            -Enable:($mode -eq 'on') `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -RunRegistryPath $runRegPath `
+                            -CSharpSourceRoot $script:CSharpSourceRoot
+
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        if ($res.AutostartEnabled) {
+                            Write-Host ('Enabled claude-fix tray autostart on Windows sign-in: {0}' -f $res.AutostartCommand) -ForegroundColor Green
+                        }
+                        else {
+                            Write-Host 'Disabled claude-fix tray autostart.' -ForegroundColor Green
+                        }
+                        return 0
+                    }
+                    default {
+                        Write-Host 'Usage: claude-fix tray <start|stop|status|autostart <on|off>> [--rebuild] [--keep-in-taskbar|--no-keep-in-taskbar]' -ForegroundColor Yellow
                         return 2
                     }
                 }

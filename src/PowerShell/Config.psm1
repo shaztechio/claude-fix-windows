@@ -53,6 +53,8 @@ function Get-ClaudeFixPath {
         StatePath          = (Join-Path $normInstall 'state.json')
         RegistryBackupPath = (Join-Path $normInstall 'registry-backup.json')
         RouterExePath      = (Join-Path $normInstall 'claude-router.exe')
+        TrayExePath        = (Join-Path $normInstall 'claude-tray.exe')
+        TrayIconPath       = (Join-Path $normInstall 'claude-tray.ico')
         ProfilesRoot       = $normProfiles
     }
 }

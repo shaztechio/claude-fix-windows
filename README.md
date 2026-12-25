@@ -55,6 +55,10 @@ claude-fix icon Work "C:\path\to\company-logo.png"
 claude-fix icon Personal --default
 claude-fix icon Personal --color "#2EA8A8" --label "P"
 
+# Optional unified system tray switcher (labeled profile menu + keeps closed profiles in taskbar)
+claude-fix tray start
+claude-fix tray autostart on
+
 # See profiles, running state, and OAuth router status
 claude-fix list
 claude-fix status
@@ -82,6 +86,7 @@ claude-fix doctor
 | `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
 | `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair a Claude Code `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>` commands |
 | `claude-fix oauth-router <on\|off\|status>` | Enable, disable, or inspect `claude://` OAuth & connector link routing (`--open-default-apps`, `--force-restore`) |
+| `claude-fix tray <start\|stop\|status\|autostart>` | Start/stop the unified `claude-fix` system tray switcher (`start`, `stop`, `status`, `autostart on\|off`, `--rebuild`, `--keep-in-taskbar`, `--no-keep-in-taskbar`, `--json`) |
 | `claude-fix doctor [--json]` | Diagnose Claude Desktop discovery, `claude://` Default Apps settings, `PATH`, and Claude Code CLI setup |
 | `claude-fix remove <Name> [--purge-data]` | Remove a profile's shortcuts, launcher, and shims (preserves profile data unless `--purge-data`) |
 | `claude-fix clean [--purge-data]` | Uninstall `claude-fix`, remove shortcuts and `PATH`, and restore Windows registry settings |
@@ -91,7 +96,7 @@ claude-fix doctor
 ## Good to Know
 
 - **Default Apps for `claude://` links:** On Windows 10/11, if browser sign-in or connector links keep opening the wrong window, run `claude-fix oauth-router on --open-default-apps` and select **Claude Fix Router** under **Choose defaults by link type → `claude`**.
-- **Separate taskbar buttons & custom icons:** Each profile launcher automatically assigns a distinct Windows `AppUserModelID` (`ClaudeFix.Profile.<slug>`) and `RelaunchIconResource` to its window so every profile gets its own taskbar icon, colored badge (or custom `.png`/`.ico`), and **Pin to taskbar** support. Use `claude-fix icon <Name> ...` to change an icon anytime.
+- **Separate taskbar buttons, custom tray icons & tray switcher:** Each profile launcher assigns a distinct Windows `AppUserModelID` (`ClaudeFix.Profile.<slug>`), `RelaunchIconResource`, and system tray icon + **`Claude (<Name>)`** hover tooltip so every profile gets its own taskbar button, tray icon, and **Pin to taskbar** support. Use `claude-fix icon <Name> ...` to change an icon anytime, or run `claude-fix tray start` for a unified labeled profile switcher tray menu that also keeps closed (`X`) profiles minimized in the taskbar.
 - **Where files are stored:** Launchers, shims, and configuration live in `%USERPROFILE%\.claude-fix`, and isolated profile data lives in `%APPDATA%\Claude-Profiles`. Your official Claude Desktop installation is never modified.
 - **Exporting & importing `.zip` backups:** `claude-fix export` skips lockfiles and regenerable Chromium caches (`Cache`, `Code Cache`, `GPUCache`, `logs`, etc.) by default—pass `--include-cache` for a full dump or `--include-claude-config` to also bundle a paired `CLAUDE_CONFIG_DIR`. On the same Windows user and PC, sign-in sessions and cookies restore intact; on a different PC or Windows account, settings and MCP configs (`claude_desktop_config.json`) transfer cleanly while Chromium DPAPI-encrypted cookies will simply require signing in again. Store `.zip` backups securely.
 

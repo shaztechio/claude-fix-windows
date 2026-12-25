@@ -85,9 +85,11 @@ jobs:
           $sharedCs = @(Get-ChildItem -Path './src/CSharp/Shared' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
           $launcherSrc = (Resolve-Path './src/CSharp/Launcher/Program.cs').Path
           $routerCs = @(Get-ChildItem -Path './src/CSharp/Router' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $traySrc = (Resolve-Path './src/CSharp/Tray/Program.cs').Path
 
           $launcherExe = Join-Path $distDir 'claude-launcher.exe'
           $routerExe = Join-Path $distDir 'claude-router.exe'
+          $trayExe = Join-Path $distDir 'claude-tray.exe'
 
           & $csc /nologo /target:winexe /optimize+ /out:$launcherExe /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll @sharedCs $launcherSrc
           if ($LASTEXITCODE -ne 0) { throw "Launcher compilation failed with exit code $LASTEXITCODE." }
@@ -95,12 +97,16 @@ jobs:
           & $csc /nologo /target:winexe /optimize+ /out:$routerExe /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sharedCs @routerCs
           if ($LASTEXITCODE -ne 0) { throw "Router compilation failed with exit code $LASTEXITCODE." }
 
+          & $csc /nologo /target:winexe /optimize+ /out:$trayExe /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sharedCs $traySrc
+          if ($LASTEXITCODE -ne 0) { throw "Tray compilation failed with exit code $LASTEXITCODE." }
+
           foreach ($item in @('claude-fix.ps1', 'install.ps1', 'setup.cmd', 'uninstall.ps1', 'LICENSE', 'README.md', 'SECURITY.md')) {
             Copy-Item -LiteralPath $item -Destination (Join-Path $stageDir $item) -Force
           }
           Copy-Item -LiteralPath 'src' -Destination (Join-Path $stageDir 'src') -Recurse -Force
           Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $prebuiltDir 'claude-launcher.exe') -Force
           Copy-Item -LiteralPath $routerExe -Destination (Join-Path $prebuiltDir 'claude-router.exe') -Force
+          Copy-Item -LiteralPath $trayExe -Destination (Join-Path $prebuiltDir 'claude-tray.exe') -Force
 
           $webInstallerDist = Join-Path $distDir 'install-web.ps1'
           Copy-Item -LiteralPath 'install-web.ps1' -Destination $webInstallerDist -Force
@@ -109,7 +115,7 @@ jobs:
           Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -Force
 
           $hashLines = New-Object 'System.Collections.Generic.List[string]'
-          foreach ($artifact in @($zipPath, $launcherExe, $routerExe, $webInstallerDist)) {
+          foreach ($artifact in @($zipPath, $launcherExe, $routerExe, $trayExe, $webInstallerDist)) {
             $h = Get-FileHash -LiteralPath $artifact -Algorithm SHA256
             $hashLines.Add(('{0}  {1}' -f $h.Hash.ToLowerInvariant(), (Split-Path -Path $artifact -Leaf))) | Out-Null
           }

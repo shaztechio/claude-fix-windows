@@ -1316,6 +1316,57 @@ function Invoke-ClaudeFixUninstall {
         Write-Host '[path] Skipped (-SkipUserPath).'
     }
 
+    # 3b. Stop claude-tray.exe and remove autostart entry (if present)
+    $trayExe = Join-Path $InstallRoot 'claude-tray.exe'
+    $normTrayExe = Format-NormalizedPath -Path $trayExe
+    $runningTrays = @(Get-Process -Name 'claude-tray' -ErrorAction SilentlyContinue | Where-Object {
+            try {
+                [string]::Equals((Format-NormalizedPath -Path ([string]$_.Path)), $normTrayExe, [System.StringComparison]::OrdinalIgnoreCase)
+            }
+            catch {
+                $false
+            }
+        })
+    if ($runningTrays.Count -gt 0 -and $PSCmdlet.ShouldProcess($trayExe, 'Stop running claude-tray.exe')) {
+        if (Test-Path -LiteralPath $trayExe -PathType Leaf) {
+            try {
+                $stopProc = Start-Process -FilePath $trayExe -ArgumentList @('--install-root', $InstallRoot, '--stop') -PassThru -WindowStyle Hidden
+                if ($null -ne $stopProc) { $null = $stopProc.WaitForExit(3000) }
+            }
+            catch {
+                Write-Verbose ("Tray graceful stop failed: {0}" -f $_.Exception.Message)
+            }
+        }
+        Start-Sleep -Milliseconds 300
+        foreach ($tp in $runningTrays) {
+            try {
+                if (-not $tp.HasExited) {
+                    Stop-Process -Id $tp.Id -Force -ErrorAction SilentlyContinue
+                }
+            }
+            catch {
+                Write-Verbose ("Could not stop claude-tray PID {0}: {1}" -f $tp.Id, $_.Exception.Message)
+            }
+        }
+        Write-Host '[tray] Stopped running claude-tray.exe.'
+    }
+
+    if (-not $SkipRegistry) {
+        $runKeyPath = Join-Path $RegistrySoftwareRoot 'Microsoft\Windows\CurrentVersion\Run'
+        if (Test-Path -LiteralPath $runKeyPath) {
+            $runProp = Get-ItemProperty -LiteralPath $runKeyPath -Name 'ClaudeFixTray' -ErrorAction SilentlyContinue
+            if ($null -ne $runProp -and $runProp.PSObject.Properties['ClaudeFixTray']) {
+                $runVal = [string]$runProp.ClaudeFixTray
+                if ($runVal.IndexOf($InstallRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    if ($PSCmdlet.ShouldProcess($runKeyPath, 'Remove ClaudeFixTray autostart value')) {
+                        Remove-ItemProperty -LiteralPath $runKeyPath -Name 'ClaudeFixTray' -ErrorAction SilentlyContinue
+                        Write-Host '[tray] Removed ClaudeFixTray Windows startup entry.'
+                    }
+                }
+            }
+        }
+    }
+
     # 4. InstallRoot
     if (Test-Path -LiteralPath $InstallRoot) {
         $installProcCheck = Get-RunningClaudeProcessMatch -TargetPaths @($InstallRoot) -InstallRoot $InstallRoot
