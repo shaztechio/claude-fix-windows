@@ -39,6 +39,7 @@ Import-Module (Join-Path $script:ModuleRoot 'Shims.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Doctor.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Profiles.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Registry.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'Setup.psm1') -Force
 
 function Get-ClaudeFixUsageText {
     return @"
@@ -49,6 +50,8 @@ Usage:
   claude-fix <command> [options]
 
 Available Commands:
+  setup                   Guided interactive setup (import/create profiles + enable OAuth router)
+    --no-desktop            Skip creating Desktop .lnk shortcut(s)
   create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
     --color <#Hex>          Custom badge hex color (#RRGGBB; single profile only)
     --claude-config-dir <P> Pair a CLAUDE_CONFIG_DIR path (single profile only)
@@ -261,6 +264,24 @@ function Invoke-ClaudeFixCli {
     $paths = Get-ClaudeFixPath -InstallRoot $opts.InstallRoot -ProfilesRoot $opts.ProfilesRoot
 
     switch ($normalizedCmd) {
+        'setup' {
+            try {
+                $null = Invoke-ClaudeFixSetup `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -RegistrySoftwareRoot $RegistrySoftwareRoot `
+                    -StartMenuProgramsDir $opts.StartMenuDir `
+                    -DesktopDir $opts.DesktopDir `
+                    -CSharpSourceRoot $script:CSharpSourceRoot `
+                    -NoDesktop:$opts.NoDesktop
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
         'create' {
             if ($opts.Positional.Count -eq 0) {
                 Write-Host 'Usage: claude-fix create <Name...> [--color <#Hex>] [--claude-config-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow

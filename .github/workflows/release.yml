@@ -95,18 +95,21 @@ jobs:
           & $csc /nologo /target:winexe /optimize+ /out:$routerExe /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sharedCs @routerCs
           if ($LASTEXITCODE -ne 0) { throw "Router compilation failed with exit code $LASTEXITCODE." }
 
-          foreach ($item in @('claude-fix.ps1', 'install.ps1', 'uninstall.ps1', 'LICENSE', 'README.md', 'SECURITY.md')) {
+          foreach ($item in @('claude-fix.ps1', 'install.ps1', 'setup.cmd', 'uninstall.ps1', 'LICENSE', 'README.md', 'SECURITY.md')) {
             Copy-Item -LiteralPath $item -Destination (Join-Path $stageDir $item) -Force
           }
           Copy-Item -LiteralPath 'src' -Destination (Join-Path $stageDir 'src') -Recurse -Force
           Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $prebuiltDir 'claude-launcher.exe') -Force
           Copy-Item -LiteralPath $routerExe -Destination (Join-Path $prebuiltDir 'claude-router.exe') -Force
 
+          $webInstallerDist = Join-Path $distDir 'install-web.ps1'
+          Copy-Item -LiteralPath 'install-web.ps1' -Destination $webInstallerDist -Force
+
           $zipPath = Join-Path $distDir ('claude-fix-windows-' + $tag + '.zip')
           Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -Force
 
           $hashLines = New-Object 'System.Collections.Generic.List[string]'
-          foreach ($artifact in @($zipPath, $launcherExe, $routerExe)) {
+          foreach ($artifact in @($zipPath, $launcherExe, $routerExe, $webInstallerDist)) {
             $h = Get-FileHash -LiteralPath $artifact -Algorithm SHA256
             $hashLines.Add(('{0}  {1}' -f $h.Hash.ToLowerInvariant(), (Split-Path -Path $artifact -Leaf))) | Out-Null
           }

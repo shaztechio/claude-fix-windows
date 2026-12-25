@@ -35,11 +35,14 @@
 .PARAMETER OpenDefaultApps
     When used with -EnableOAuthRouter, open ms-settings:defaultapps if UserChoice points elsewhere.
 
+.PARAMETER Interactive
+    After installing, run the guided setup wizard to import/create profiles and enable OAuth routing.
+
 .EXAMPLE
     .\install.ps1
 
 .EXAMPLE
-    .\install.ps1 -EnableOAuthRouter -OpenDefaultApps
+    .\install.ps1 -Interactive
 
 .EXAMPLE
     .\install.ps1 -WhatIf
@@ -50,7 +53,7 @@ param(
 
     [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
 
-    [string]$SourceRoot = $PSScriptRoot,
+    [string]$SourceRoot = '',
 
     [string]$RegistrySoftwareRoot = 'HKCU:\Software',
 
@@ -60,7 +63,9 @@ param(
 
     [switch]$EnableOAuthRouter,
 
-    [switch]$OpenDefaultApps
+    [switch]$OpenDefaultApps,
+
+    [switch]$Interactive
 )
 
 Set-StrictMode -Version Latest
@@ -286,8 +291,13 @@ function Invoke-ClaudeFixInstall {
 
         [switch]$WithOAuthRouter,
 
-        [switch]$LaunchDefaultApps
+        [switch]$LaunchDefaultApps,
+
+        [switch]$RunInteractiveSetup
     )
+    if ([string]::IsNullOrWhiteSpace($SourceRootDir)) {
+        $SourceRootDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { (Get-Location).Path }
+    }
     $normInstall = Format-InstallerPath -Path ([System.IO.Path]::GetFullPath($TargetInstallRoot))
     $normProfiles = Format-InstallerPath -Path ([System.IO.Path]::GetFullPath($TargetProfilesRoot))
     $normSource = Format-InstallerPath -Path ([System.IO.Path]::GetFullPath($SourceRootDir))
@@ -311,8 +321,16 @@ function Invoke-ClaudeFixInstall {
     $shimRes = New-ClaudeFixMainShim -EntryPointScriptPath $entryScript -BinDir $binDir -WhatIf:$WhatIfPreference
 
     $pathRes = $null
+    $sessionPathUpdated = $false
     if (-not $NoUserPath) {
         $pathRes = Add-ClaudeFixUserPath -BinDir $binDir -EnvironmentSubKey $TargetEnvironmentSubKey -WhatIf:$WhatIfPreference
+        if (-not $WhatIfPreference -and [string]::Equals($TargetEnvironmentSubKey, 'Environment', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $sessionCheck = Add-PathValueSegment -PathValue $env:PATH -EntryToAdd $binDir
+            if ($sessionCheck.Changed) {
+                $env:PATH = $sessionCheck.Value
+                $sessionPathUpdated = $true
+            }
+        }
     }
 
     $routerRes = $null
@@ -345,33 +363,58 @@ function Invoke-ClaudeFixInstall {
         Write-Host ('[router]  OAuth router enabled ({0}).' -f $routerRes.ProtocolStatus.EffectiveStatus) -ForegroundColor Green
     }
 
-    Write-Host ''
-    Write-Host 'Next steps (open a new terminal if PATH was updated):' -ForegroundColor Cyan
-    Write-Host '  claude-fix doctor'
-    Write-Host '  claude-fix create Work Personal'
-    Write-Host '  claude-fix oauth-router on'
+    $setupRes = $null
+    if ($RunInteractiveSetup) {
+        if ($PSCmdlet.ShouldProcess('claude-fix setup', 'Run guided interactive setup wizard')) {
+            Import-Module (Join-Path $moduleBase 'Setup.psm1') -Force
+            $csharpSrc = if ($copied) { Join-Path $appDir 'src\CSharp' } else { Join-Path $normSource 'src\CSharp' }
+            $setupRes = Invoke-ClaudeFixSetup `
+                -InstallRoot $normInstall `
+                -ProfilesRoot $normProfiles `
+                -RegistrySoftwareRoot $TargetRegistrySoftwareRoot `
+                -CSharpSourceRoot $csharpSrc `
+                -SkipOAuthRouter:$WithOAuthRouter `
+                -WhatIf:$WhatIfPreference
+        }
+    }
+    else {
+        Write-Host ''
+        if ($sessionPathUpdated) {
+            Write-Host 'Ready! "claude-fix" is available in this terminal now:' -ForegroundColor Cyan
+        }
+        else {
+            Write-Host 'Next steps:' -ForegroundColor Cyan
+        }
+        Write-Host '  claude-fix setup              Guided setup (recommended)'
+        Write-Host '  claude-fix create Work Personal'
+        Write-Host '  claude-fix oauth-router on'
+    }
 
     return [pscustomobject]@{
-        InstallRoot  = $normInstall
-        AppDir       = $appDir
-        BinDir       = $binDir
-        EntryScript  = $entryScript
-        Copied       = $copied
-        MainShims    = $shimRes
-        UserPath     = $pathRes
-        OAuthRouter  = $routerRes
+        InstallRoot        = $normInstall
+        AppDir             = $appDir
+        BinDir             = $binDir
+        EntryScript        = $entryScript
+        Copied             = $copied
+        MainShims          = $shimRes
+        UserPath           = $pathRes
+        SessionPathUpdated = $sessionPathUpdated
+        OAuthRouter        = $routerRes
+        SetupResult        = $setupRes
     }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
+    $resolvedSourceRoot = if (-not [string]::IsNullOrWhiteSpace($SourceRoot)) { $SourceRoot } else { $PSScriptRoot }
     $null = Invoke-ClaudeFixInstall `
         -TargetInstallRoot $InstallRoot `
         -TargetProfilesRoot $ProfilesRoot `
-        -SourceRootDir $SourceRoot `
+        -SourceRootDir $resolvedSourceRoot `
         -TargetRegistrySoftwareRoot $RegistrySoftwareRoot `
         -TargetEnvironmentSubKey $EnvironmentRegistrySubKey `
         -NoUserPath:$SkipUserPath `
         -WithOAuthRouter:$EnableOAuthRouter `
         -LaunchDefaultApps:$OpenDefaultApps `
+        -RunInteractiveSetup:$Interactive `
         -WhatIf:$WhatIfPreference
 }
