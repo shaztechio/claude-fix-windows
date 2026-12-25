@@ -19,7 +19,7 @@ Describe 'Setup input parsing helpers' {
         $spaces = ConvertFrom-ProfileNameInput -InputText 'Work Personal'
         $spaces | Should -Be @('Work', 'Personal')
 
-        (ConvertFrom-ProfileNameInput -InputText '   ').Count | Should -Be 0
+        @(ConvertFrom-ProfileNameInput -InputText '   ').Count | Should -Be 0
     }
 
     It 'Interprets yes/no responses with defaults' {
