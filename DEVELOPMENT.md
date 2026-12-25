@@ -9,6 +9,65 @@ Technical specification, Windows internals, local testing, and release verificat
 
 ---
 
+## System Architecture
+
+```mermaid
+flowchart TD
+    subgraph Entry["1. User Entry Points (Windows 10/11 — No Admin)"]
+        LNK["Start Menu / Desktop Shortcuts (.lnk + AppUserModelID)"]
+        Browser["Browser OAuth / Connector Link (claude://...)"]
+        SysTray["Windows System Tray (Switcher Menu & Labeled Icons)"]
+        Terminal["PowerShell / cmd.exe (claude-fix & claude-slug)"]
+    end
+
+    subgraph Control["2. claude-fix Runtime & Control Plane (.claude-fix)"]
+        Launcher["Per-Profile Launcher WinExe (launchers/claude-slug.exe + .ico)"]
+        Router["OAuth Router WinExe (claude-router.exe + WinForms PickerForm)"]
+        TrayExe["Unified Tray Switcher (claude-tray.exe)"]
+        PsCli["PowerShell Control Plane (claude-fix.ps1 + 12 .psm1 modules)"]
+        Shims["Claude Code CLI Shims (bin/claude-slug.cmd & .ps1)"]
+    end
+
+    subgraph Core["3. Shared C# Core, State & HKCU Registry"]
+        SharedCS["Shared C# Core (ProcessLauncher, ProfileDetector, TaskbarIdentity, ConfigModels)"]
+        State["Config & State JSON (config.json, state.json, registry-backup.json)"]
+        Registry["HKCU Registry (ProgID ClaudeFix.Router, Classes/claude, Run, User PATH)"]
+    end
+
+    subgraph Targets["4. Official Apps (Unmodified) & Isolated Storage"]
+        ClaudeDesktop["Official Claude Desktop (MSIX claude-desktop.exe / Legacy)"]
+        Profiles["Isolated Profiles (%APPDATA%/Claude-Profiles/slug — lockfile, DPAPI, MCP)"]
+        ClaudeCode["Paired Claude Code CLI (Resolved claude.exe + CLAUDE_CONFIG_DIR)"]
+    end
+
+    LNK --> Launcher
+    Browser -->|"claude:// %1"| Registry
+    Registry --> Router
+    SysTray --> TrayExe
+    Terminal --> PsCli
+    Terminal --> Shims
+
+    PsCli -.->|"csc.exe compile"| Launcher
+    PsCli -.->|"csc.exe compile"| Router
+    PsCli -.->|"csc.exe compile"| TrayExe
+    PsCli --> State
+    PsCli --> Registry
+    PsCli -.->|"export / import .zip"| Profiles
+
+    Launcher --> SharedCS
+    Router --> SharedCS
+    TrayExe --> SharedCS
+    Router -.->|"lastUsedProfile"| State
+    TrayExe -.->|"poll & settings"| State
+
+    SharedCS -->|"Win32 args + AUMID + tray icon"| ClaudeDesktop
+    SharedCS -.->|"lockfile probe"| Profiles
+    ClaudeDesktop -->|"--user-data-dir & second-instance"| Profiles
+    Shims -->|"CLAUDE_CONFIG_DIR"| ClaudeCode
+```
+
+---
+
 ## Feature Mapping: macOS (`sarhej/claude-fix`) vs. Windows
 
 | Feature | macOS (`claude-fix`) | Windows Equivalent |
