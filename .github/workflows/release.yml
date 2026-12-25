@@ -18,10 +18,12 @@ permissions:
   contents: read
 
 jobs:
-  build-and-release:
+  build-and-test:
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      release_tag: ${{ steps.package.outputs.release_tag }}
     defaults:
       run:
         shell: pwsh
@@ -65,15 +67,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "C# tests failed with exit code $LASTEXITCODE." }
 
       - name: Build pre-built WinExe binaries and release archive
+        id: package
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           $tag = if ($env:GITHUB_REF -like 'refs/tags/*') {
             $env:GITHUB_REF -replace '^refs/tags/', ''
           } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
-            $env:INPUT_TAG
+            $env:INPUT_TAG.Trim()
           } else {
             'v0.0.0-dev'
+          }
+
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$') {
+            throw ("Invalid release tag '{0}'. Expected semantic version tag such as 'v1.0.0'." -f $tag)
           }
 
           $distDir = Join-Path $env:RUNNER_TEMP 'dist'
@@ -126,13 +133,39 @@ jobs:
           Get-ChildItem -LiteralPath $distDir | Format-Table Name, Length -AutoSize
           Get-Content -LiteralPath $sumsPath
 
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('RELEASE_TAG=' + $tag)
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('RELEASE_DIST_DIR=' + $distDir)
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('release_tag=' + $tag)
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-dist
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-dist
+          path: ${{ runner.temp }}/dist
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.build-and-test.outputs.release_tag }}
+          RELEASE_DIST_DIR: ${{ runner.temp }}/dist
         run: |
+          if ($env:RELEASE_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$') {
+            throw ("Invalid release tag '{0}'." -f $env:RELEASE_TAG)
+          }
           $artifacts = @(Get-ChildItem -LiteralPath $env:RELEASE_DIST_DIR -File | Select-Object -ExpandProperty FullName)
           gh release create $env:RELEASE_TAG @artifacts --title ('claude-fix-windows ' + $env:RELEASE_TAG) --generate-notes

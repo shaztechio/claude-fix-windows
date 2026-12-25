@@ -117,4 +117,32 @@ Describe 'Unified claude-fix Tray Switcher (Tray.psm1)' {
             -RunRegistryPath $script:RunRegPath
         $stoppedSt.Running | Should -BeFalse
     }
+
+    It 'Handles InstallRoot paths containing spaces cleanly and rejects non-HKCU RunRegistryPath (SEC-11)' {
+        $spacedInstall = Join-Path $script:WorkRoot 'Install Root With Spaces'
+        New-Item -ItemType Directory -Path $spacedInstall -Force | Out-Null
+
+        { Set-ClaudeFixTrayAutostart -Enable $true -InstallRoot $spacedInstall -ProfilesRoot $script:ProfilesRoot -RunRegistryPath 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -CSharpSourceRoot $script:CSharpRoot } | Should -Throw "*HKCU:\*"
+
+        try {
+            $startRes = Start-ClaudeFixTray `
+                -InstallRoot $spacedInstall `
+                -ProfilesRoot $script:ProfilesRoot `
+                -CSharpSourceRoot $script:CSharpRoot
+            $startRes.Started | Should -BeTrue
+            Start-Sleep -Milliseconds 700
+
+            $st = Get-ClaudeFixTrayStatus -InstallRoot $spacedInstall -ProfilesRoot $script:ProfilesRoot -RunRegistryPath $script:RunRegPath
+            $st.Running | Should -BeTrue
+
+            $stopRes = Stop-ClaudeFixTray -InstallRoot $spacedInstall -ProfilesRoot $script:ProfilesRoot
+            $stopRes.Stopped | Should -BeTrue
+
+            $stAfter = Get-ClaudeFixTrayStatus -InstallRoot $spacedInstall -ProfilesRoot $script:ProfilesRoot -RunRegistryPath $script:RunRegPath
+            $stAfter.Running | Should -BeFalse
+        }
+        finally {
+            $null = Stop-ClaudeFixTray -InstallRoot $spacedInstall -ProfilesRoot $script:ProfilesRoot -ErrorAction SilentlyContinue
+        }
+    }
 }

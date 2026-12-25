@@ -4,7 +4,11 @@
 BeforeAll {
     $script:RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
     $script:InstallScript = Join-Path $script:RepoRoot 'install.ps1'
+    $script:WebInstallScript = Join-Path $script:RepoRoot 'install-web.ps1'
     . $script:InstallScript
+    . $script:WebInstallScript
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
 }
 
 Describe 'Add-PathValueSegment and Add-ClaudeFixUserPath (SEC-04)' {
@@ -94,5 +98,51 @@ Describe 'install.ps1 end-to-end' {
         $verOut = & cmd.exe /c "`"$cmdShim`" --version"
         $LASTEXITCODE | Should -Be 0
         ($verOut -join "`n") | Should -Match 'claude-fix-windows 1\.0\.0'
+    }
+}
+
+Describe 'install-web.ps1 input validation and safe archive extraction (SEC-10)' {
+    It 'Validates repository slug and semantic version tag formats' {
+        Test-ValidReleaseRepository -Repo 'shaztechio/claude-fix-windows' | Should -BeTrue
+        Test-ValidReleaseRepository -Repo '../evil/repo' | Should -BeFalse
+        Test-ValidReleaseRepository -Repo 'owner/repo?foo=bar' | Should -BeFalse
+        Test-ValidReleaseRepository -Repo 'owner/repo/extra' | Should -BeFalse
+
+        Test-ValidReleaseTag -Tag 'v1.0.0' | Should -BeTrue
+        Test-ValidReleaseTag -Tag 'v1.2.3-rc.1' | Should -BeTrue
+        Test-ValidReleaseTag -Tag 'v1.0.0/../../evil' | Should -BeFalse
+        Test-ValidReleaseTag -Tag 'v1.0.0?x=1' | Should -BeFalse
+        Test-ValidReleaseTag -Tag "v1.0.0`nINJECT=1" | Should -BeFalse
+
+        { Resolve-ReleaseTag -Repo 'bad/repo/path' -RequestedVersion 'v1.0.0' } | Should -Throw '*Invalid GitHub repository*'
+        { Resolve-ReleaseTag -Repo 'shaztechio/claude-fix-windows' -RequestedVersion '../evil' } | Should -Throw '*Invalid release version*'
+        Resolve-ReleaseTag -Repo 'shaztechio/claude-fix-windows' -RequestedVersion '1.2.3' | Should -Be 'v1.2.3'
+    }
+
+    It 'Rejects unsafe ZIP entries (Zip Slip and Windows reserved device names) in Expand-ReleaseArchiveSafely' {
+        Test-SafeReleaseArchiveEntryPath -EntryFullName 'install.ps1' | Should -BeTrue
+        Test-SafeReleaseArchiveEntryPath -EntryFullName 'src/PowerShell/Config.psm1' | Should -BeTrue
+        Test-SafeReleaseArchiveEntryPath -EntryFullName '../escaped.ps1' | Should -BeFalse
+        Test-SafeReleaseArchiveEntryPath -EntryFullName 'src/CON.ps1' | Should -BeFalse
+        Test-SafeReleaseArchiveEntryPath -EntryFullName 'src/.. /evil.ps1' | Should -BeFalse
+        Test-SafeReleaseArchiveEntryPath -EntryFullName 'C:\Temp\evil.ps1' | Should -BeFalse
+
+        $root = Join-Path $TestDrive ('webzip-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $evilZip = Join-Path $root 'evil.zip'
+        $extractDir = Join-Path $root 'extract'
+
+        $zip = [System.IO.Compression.ZipFile]::Open($evilZip, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $e = $zip.CreateEntry('../escaped.txt')
+            $w = New-Object System.IO.StreamWriter($e.Open())
+            try { $w.Write('bad') } finally { $w.Dispose() }
+        }
+        finally {
+            $zip.Dispose()
+        }
+
+        { Expand-ReleaseArchiveSafely -ArchivePath $evilZip -DestinationDir $extractDir } | Should -Throw '*unsafe entry path*'
+        Test-Path -LiteralPath (Join-Path $root 'escaped.txt') | Should -BeFalse
     }
 }

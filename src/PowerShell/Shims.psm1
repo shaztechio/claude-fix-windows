@@ -32,7 +32,11 @@ function Test-SafeShimPath {
         if (-not [System.IO.Path]::IsPathRooted($Path)) {
             return $false
         }
-        $null = [System.IO.Path]::GetFullPath($Path)
+        $full = [System.IO.Path]::GetFullPath($Path)
+        # Reject drive roots (e.g. C:\) whose trailing backslash escapes closing quotes under Win32 argv parsing.
+        if ($full -match '^[A-Za-z]:[\\/]?$') {
+            return $false
+        }
         return $true
     }
     catch {
@@ -49,9 +53,13 @@ function ConvertTo-CmdSafeString {
     if (-not (Test-SafeShimPath -Path $Value)) {
         throw ("Path '{0}' is not a valid rooted path safe for shim generation (SEC-W3)." -f $Value)
     }
-    # Inside double-quoted cmd.exe set/call strings (without EnableDelayedExpansion),
+    $normalized = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($Value))
+    if ($normalized.EndsWith('\')) {
+        throw ("Path '{0}' ends with a trailing backslash and is unsafe for shim generation (SEC-09)." -f $Value)
+    }
+    # Inside double-quoted cmd.exe strings with DisableDelayedExpansion enabled,
     # doubling % prevents environment-variable expansion injection.
-    return ([System.IO.Path]::GetFullPath($Value)).Replace('%', '%%')
+    return $normalized.Replace('%', '%%')
 }
 
 function ConvertTo-PsSingleQuotedLiteral {
@@ -62,7 +70,8 @@ function ConvertTo-PsSingleQuotedLiteral {
     if (-not (Test-SafeShimPath -Path $Value)) {
         throw ("Path '{0}' is not a valid rooted path safe for shim generation (SEC-W3)." -f $Value)
     }
-    return ([System.IO.Path]::GetFullPath($Value)).Replace("'", "''")
+    $normalized = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($Value))
+    return $normalized.Replace("'", "''")
 }
 
 function Write-ShimTextFile {
@@ -117,19 +126,32 @@ function New-ProfileCliShim {
         throw ("CLAUDE_CONFIG_DIR path is invalid or unsafe: '{0}'" -f $ClaudeConfigDir)
     }
 
+    $isBatchCli = ($resolvedCli -match '\.(cmd|bat)$')
+    $isPs1Cli = ($resolvedCli -match '\.ps1$')
+    if ($isBatchCli -and ($resolvedCli.Contains('%') -or $resolvedCli.Contains('^'))) {
+        throw ("Batch CLI path '{0}' contains '%' or '^', which cmd.exe CALL re-expands unsafely (SEC-09)." -f $resolvedCli)
+    }
+
     $cmdConfigDir = ConvertTo-CmdSafeString -Value $ClaudeConfigDir
     $cmdCliPath = ConvertTo-CmdSafeString -Value $resolvedCli
     $psConfigDir = ConvertTo-PsSingleQuotedLiteral -Value $ClaudeConfigDir
     $psCliPath = ConvertTo-PsSingleQuotedLiteral -Value $resolvedCli
 
-    $isBatchCli = ($resolvedCli -match '\.(cmd|bat)$')
-    $cmdInvoke = if ($isBatchCli) { 'call "{0}" %*' -f $cmdCliPath } else { '"{0}" %*' -f $cmdCliPath }
+    $cmdInvoke = if ($isBatchCli) {
+        'call "{0}" %*' -f $cmdCliPath
+    }
+    elseif ($isPs1Cli) {
+        '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" %*' -f $cmdCliPath
+    }
+    else {
+        '"{0}" %*' -f $cmdCliPath
+    }
 
     $cmdContent = @(
         '@echo off',
         'rem Copyright (c) 2026 Shazron Abdullah (shaztechio)',
         'rem SPDX-License-Identifier: MIT',
-        'setlocal',
+        'setlocal DisableDelayedExpansion',
         ('set "CLAUDE_CONFIG_DIR={0}"' -f $cmdConfigDir),
         $cmdInvoke,
         'exit /b %ERRORLEVEL%',
@@ -234,8 +256,8 @@ function New-ClaudeFixMainShim {
         '@echo off',
         'rem Copyright (c) 2026 Shazron Abdullah (shaztechio)',
         'rem SPDX-License-Identifier: MIT',
-        'setlocal',
-        ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}" %*' -f $cmdEntry),
+        'setlocal DisableDelayedExpansion',
+        ('"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" %*' -f $cmdEntry),
         'exit /b %ERRORLEVEL%',
         ''
     ) -join "`r`n"

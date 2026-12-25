@@ -308,14 +308,21 @@ function Invoke-ClaudeFixInstall {
 
     Write-Host '=== claude-fix-windows Installer ===' -ForegroundColor Cyan
 
+    # Harden InstallRoot ACLs when installing outside %USERPROFILE% before copying runtime files (SEC-13).
+    $sourceModuleBase = Join-Path $normSource 'src\PowerShell'
+    if (Test-Path -LiteralPath (Join-Path $sourceModuleBase 'Config.psm1') -PathType Leaf) {
+        Import-Module (Join-Path $sourceModuleBase 'Config.psm1') -Force
+        $null = New-ProtectedDirectory -Path $normInstall -WhatIf:$WhatIfPreference
+    }
+
     $copied = Copy-SourceTreeToInstallApp -SourceRootDir $normSource -AppDir $appDir
 
-    $moduleBase = if ($copied) { Join-Path $appDir 'src\PowerShell' } else { Join-Path $normSource 'src\PowerShell' }
+    $moduleBase = if ($copied) { Join-Path $appDir 'src\PowerShell' } else { $sourceModuleBase }
     Import-Module (Join-Path $moduleBase 'Config.psm1') -Force
     Import-Module (Join-Path $moduleBase 'Shims.psm1') -Force
 
     if ($PSCmdlet.ShouldProcess($normInstall, 'Initialize claude-fix directories')) {
-        New-Item -ItemType Directory -Path $normInstall, $binDir, (Join-Path $normInstall 'launchers') -Force | Out-Null
+        New-Item -ItemType Directory -Path $binDir, (Join-Path $normInstall 'launchers') -Force | Out-Null
     }
 
     $shimRes = New-ClaudeFixMainShim -EntryPointScriptPath $entryScript -BinDir $binDir -WhatIf:$WhatIfPreference

@@ -94,6 +94,151 @@ function Test-ReleaseArchiveChecksum {
     }
 }
 
+function Test-ValidReleaseRepository {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Repo
+    )
+    if ([string]::IsNullOrWhiteSpace($Repo)) {
+        return $false
+    }
+    return ($Repo -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+}
+
+function Test-ValidReleaseTag {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Tag
+    )
+    if ([string]::IsNullOrWhiteSpace($Tag)) {
+        return $false
+    }
+    return ($Tag -match '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$')
+}
+
+function Test-SafeReleaseArchiveEntryPath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$EntryFullName
+    )
+    if ([string]::IsNullOrWhiteSpace($EntryFullName)) {
+        return $false
+    }
+    if ($EntryFullName.StartsWith('/') -or $EntryFullName.StartsWith('\') -or $EntryFullName -match '^[A-Za-z]:') {
+        return $false
+    }
+    foreach ($ch in $EntryFullName.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -le 0x1F -or $code -eq 0x7F) {
+            return $false
+        }
+    }
+
+    $normalized = $EntryFullName.Replace('\', '/')
+    $trimmed = $normalized.TrimEnd('/')
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        return $false
+    }
+
+    $reservedPattern = '^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)'
+    foreach ($seg in @($trimmed -split '/')) {
+        if ([string]::IsNullOrWhiteSpace($seg)) {
+            return $false
+        }
+        if ($seg -eq '.' -or $seg -eq '..') {
+            return $false
+        }
+        if ($seg.IndexOfAny([char[]]@('<', '>', ':', '"', '|', '?', '*')) -ge 0) {
+            return $false
+        }
+        if ($seg.EndsWith(' ') -or $seg.EndsWith('.')) {
+            return $false
+        }
+        $cleanSeg = $seg.TrimEnd('.', ' ')
+        if ([string]::IsNullOrWhiteSpace($cleanSeg) -or $cleanSeg -eq '.' -or $cleanSeg -eq '..') {
+            return $false
+        }
+        if ($seg -match $reservedPattern) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+function Expand-ReleaseArchiveSafely {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ArchivePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$DestinationDir
+    )
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+
+    $normDst = ([System.IO.Path]::GetFullPath($DestinationDir)).Replace('/', '\').TrimEnd('\')
+    New-Item -ItemType Directory -Path $normDst -Force | Out-Null
+    $normDstPrefix = $normDst + '\'
+
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $maxEntries = 2000
+        $maxTotalBytes = 100MB
+        $entryCount = 0
+        $totalBytes = [int64]0
+
+        foreach ($entry in $zip.Entries) {
+            $entryCount++
+            if ($entryCount -gt $maxEntries) {
+                throw ("Release archive exceeds maximum allowed entry count ({0})." -f $maxEntries)
+            }
+            if (-not (Test-SafeReleaseArchiveEntryPath -EntryFullName $entry.FullName)) {
+                throw ("Release archive contains an unsafe entry path: '{0}'" -f $entry.FullName)
+            }
+            $normName = $entry.FullName.Replace('\', '/')
+            if ($normName.EndsWith('/') -and [string]::IsNullOrEmpty($entry.Name)) {
+                continue
+            }
+
+            $destFile = [System.IO.Path]::GetFullPath((Join-Path $normDst ($normName.Replace('/', '\'))))
+            if (-not $destFile.StartsWith($normDstPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw ("Release archive entry escapes destination directory: '{0}'" -f $entry.FullName)
+            }
+
+            $parentDir = Split-Path -Path $destFile -Parent
+            if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+                New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+            }
+
+            $srcStream = $null
+            $dstStream = $null
+            try {
+                $srcStream = $entry.Open()
+                $dstStream = [System.IO.File]::Open($destFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                $buffer = New-Object byte[] 65536
+                while (($read = $srcStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $totalBytes += $read
+                    if ($totalBytes -gt $maxTotalBytes) {
+                        throw ("Release archive exceeds maximum allowed uncompressed size ({0} bytes)." -f $maxTotalBytes)
+                    }
+                    $dstStream.Write($buffer, 0, $read)
+                }
+            }
+            finally {
+                if ($null -ne $dstStream) { $dstStream.Dispose() }
+                if ($null -ne $srcStream) { $srcStream.Dispose() }
+            }
+        }
+    }
+    finally {
+        $zip.Dispose()
+    }
+}
+
 function Resolve-ReleaseTag {
     param(
         [Parameter(Mandatory = $true)]
@@ -102,11 +247,21 @@ function Resolve-ReleaseTag {
         [Parameter(Mandatory = $true)]
         [string]$RequestedVersion
     )
+    if (-not (Test-ValidReleaseRepository -Repo $Repo)) {
+        throw ("Invalid GitHub repository '{0}'. Expected '<owner>/<repo>'." -f $Repo)
+    }
+
     if (-not [string]::Equals($RequestedVersion, 'latest', [System.StringComparison]::OrdinalIgnoreCase)) {
-        if ($RequestedVersion.StartsWith('v', [System.StringComparison]::OrdinalIgnoreCase)) {
-            return $RequestedVersion
+        $candidate = if ($RequestedVersion.StartsWith('v', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $RequestedVersion
         }
-        return ('v' + $RequestedVersion)
+        else {
+            'v' + $RequestedVersion
+        }
+        if (-not (Test-ValidReleaseTag -Tag $candidate)) {
+            throw ("Invalid release version '{0}'. Expected semantic version tag such as 'v1.0.0'." -f $RequestedVersion)
+        }
+        return $candidate
     }
 
     $apiUrl = 'https://api.github.com/repos/{0}/releases/latest' -f $Repo
@@ -115,7 +270,11 @@ function Resolve-ReleaseTag {
     if ($null -eq $release -or [string]::IsNullOrWhiteSpace([string]$release.tag_name)) {
         throw ("Could not determine the latest release tag from '{0}'." -f $apiUrl)
     }
-    return [string]$release.tag_name
+    $resolvedTag = ([string]$release.tag_name).Trim()
+    if (-not (Test-ValidReleaseTag -Tag $resolvedTag)) {
+        throw ("GitHub API returned an invalid release tag '{0}'." -f $resolvedTag)
+    }
+    return $resolvedTag
 }
 
 function Invoke-ClaudeFixWebInstall {
@@ -162,6 +321,8 @@ function Invoke-ClaudeFixWebInstall {
         Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -ErrorAction Stop
         Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing -ErrorAction Stop
 
+        # Note: SHA256SUMS.txt is fetched from the same GitHub Release origin, protecting
+        # against download corruption/CDN mismatches (not upstream GitHub account compromise).
         Write-Host 'Verifying SHA256 checksum...'
         $check = Test-ReleaseArchiveChecksum -ArchivePath $zipPath -ChecksumsPath $sumsPath -ArchiveFileName $zipName
         if (-not $check.Valid) {
@@ -169,7 +330,7 @@ function Invoke-ClaudeFixWebInstall {
         }
         Write-Host ('Checksum verified ({0}...).' -f $check.Actual.Substring(0, 12)) -ForegroundColor Green
 
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+        Expand-ReleaseArchiveSafely -ArchivePath $zipPath -DestinationDir $extractDir
         Get-ChildItem -LiteralPath $extractDir -Recurse -File | ForEach-Object {
             Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue
         }

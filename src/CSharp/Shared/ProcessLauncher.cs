@@ -91,13 +91,16 @@ namespace ClaudeFix.Shared
             return sb.ToString();
         }
 
+        public const int MaxClaudeUriLength = 16384;
+
         /// <summary>
-        /// Strictly validates a claude:// deep-link URI (SEC-W1).
-        /// Rejects control chars, whitespace, non-claude schemes, and malformed URIs.
+        /// Strictly validates a claude:// deep-link URI (SEC-W1, SEC-16).
+        /// Rejects control chars (C0/DEL/C1), whitespace, double quotes, oversized strings,
+        /// non-claude schemes, and malformed URIs.
         /// </summary>
         public static bool IsValidClaudeUri(string candidate)
         {
-            if (string.IsNullOrEmpty(candidate))
+            if (string.IsNullOrEmpty(candidate) || candidate.Length > MaxClaudeUriLength)
             {
                 return false;
             }
@@ -110,7 +113,7 @@ namespace ClaudeFix.Shared
             for (int i = 0; i < candidate.Length; i++)
             {
                 char c = candidate[i];
-                if (c <= 0x1F || c == 0x7F || char.IsWhiteSpace(c))
+                if (c <= 0x1F || (c >= 0x7F && c <= 0x9F) || c == '"' || char.IsWhiteSpace(c))
                 {
                     return false;
                 }
