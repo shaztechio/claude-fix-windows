@@ -581,4 +581,62 @@ Describe 'Default Claude Desktop profile export and restore (--default)' {
         { Import-ClaudeFixArchiveToDefault -ArchivePath $evilZip -TargetDataDir $dstDir -Replace } | Should -Throw '*unsafe long-path relativePath*'
         Test-Path -LiteralPath (Join-Path $script:WorkRoot 'EvilLongDst\escaped-long.txt') | Should -BeFalse
     }
+
+    It 'Rejects archive import into a non-empty orphaned directory, conflicting userDataDir, or missing custom icon' {
+        $srcZip = Join-Path $script:WorkRoot 'safe-check.zip'
+        $z = [System.IO.Compression.ZipFile]::Open($srcZip, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $e = $z.CreateEntry('Preferences')
+            $w = New-Object System.IO.StreamWriter($e.Open())
+            try { $w.Write('{"ok":true}') } finally { $w.Dispose() }
+        }
+        finally {
+            $z.Dispose()
+        }
+
+        # Non-empty orphaned directory on disk
+        $orphanDir = Join-Path $script:ProfilesRoot 'occupied-import'
+        New-Item -ItemType Directory -Path $orphanDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $orphanDir 'old.txt') -Value 'stale'
+        { Import-ClaudeFixProfile `
+                -ArchivePath $srcZip `
+                -Name 'Occupied Import' `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot `
+                -UserProfile $script:WorkRoot } | Should -Throw '*already exists and is not empty*'
+
+        # Missing custom icon fails upfront
+        { Import-ClaudeFixProfile `
+                -ArchivePath $srcZip `
+                -Name 'CleanImport' `
+                -IconPath (Join-Path $script:WorkRoot 'missing.ico') `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot `
+                -UserProfile $script:WorkRoot } | Should -Throw '*Icon source file not found*'
+
+        # Existing profile owns the target userDataDir (e.g. after rename --keep-data-dir)
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $null = Add-ClaudeFixProfile -Config $cfg -Name 'AliasOwner' -UserDataDir (Join-Path $script:ProfilesRoot 'taken-slug') -InstallRoot $script:InstallRoot
+        Save-ClaudeFixConfig -Config $cfg -ConfigPath $paths.ConfigPath
+
+        { Import-ClaudeFixProfile `
+                -ArchivePath $srcZip `
+                -Name 'Taken Slug' `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot `
+                -UserProfile $script:WorkRoot } | Should -Throw '*conflicts with existing profile*'
+    }
 }

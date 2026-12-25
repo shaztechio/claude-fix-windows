@@ -691,4 +691,154 @@ class MockClaudeRename {
         $parsed.NewSlug | Should -Be 'primary'
         $parsed.DataDirMoved | Should -BeTrue
     }
+
+    It 'Enforces upfront batch create validation, cross-command userDataDir conflict guards, lockfile check on create, and non-empty target check on import-default' {
+        $null = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'Existing',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+
+        # 1. Batch create with a conflict on the 2nd item must NOT create the 1st item
+        $batchConflictCode = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'FreshFirst', 'Existing',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $batchConflictCode | Should -Be 1
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg1 = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        (Get-ClaudeFixProfile -Config $cfg1 -NameOrSlug 'FreshFirst') | Should -BeNullOrEmpty
+        Test-Path -LiteralPath (Join-Path $script:ProfilesRoot 'freshfirst') | Should -BeFalse
+
+        # 2. Batch create with intra-batch slug collision or reserved slug creates zero profiles
+        $intraDupCode = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'Dup One', 'dup-one!',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $intraDupCode | Should -Be 1
+        (Get-ClaudeFixProfile -Config (Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot) -NameOrSlug 'Dup One') | Should -BeNullOrEmpty
+
+        $reservedBatchCode = Invoke-ClaudeFixCli -SubCommand 'create' -SubArgs @(
+            'CleanName', 'router',
+            '--no-desktop',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot,
+            '--start-menu-dir', $script:StartMenu,
+            '--desktop-dir', $script:Desktop
+        )
+        $reservedBatchCode | Should -Be 1
+        (Get-ClaudeFixProfile -Config (Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot) -NameOrSlug 'CleanName') | Should -BeNullOrEmpty
+
+        # 3. rename --keep-data-dir followed by create with the old name must fail (userDataDir still owned by renamed profile)
+        $null = Rename-ClaudeFixManagedProfile `
+            -NameOrSlug 'Existing' `
+            -NewName 'RenamedKeep' `
+            -KeepDataDir `
+            -NoDesktop `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot
+
+        { New-ClaudeFixManagedProfile `
+                -Name 'Existing' `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot `
+                -UserProfile $script:WorkRoot } | Should -Throw '*conflicts with existing profile*'
+
+        # 4. Missing --icon fails upfront without creating userDataDir
+        { New-ClaudeFixManagedProfile `
+                -Name 'MissingIconProf' `
+                -IconPath (Join-Path $script:WorkRoot 'does-not-exist.png') `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot `
+                -UserProfile $script:WorkRoot } | Should -Throw '*Icon source file not found*'
+        Test-Path -LiteralPath (Join-Path $script:ProfilesRoot 'missingiconprof') | Should -BeFalse
+
+        # 5. Creating a profile pointing at a locked directory fails upfront
+        $lockedDir = Join-Path $script:WorkRoot 'LockedExistingDir'
+        New-Item -ItemType Directory -Path $lockedDir -Force | Out-Null
+        $lockFile = Join-Path $lockedDir 'lockfile'
+        Set-Content -LiteralPath $lockFile -Value ''
+        $fs = [System.IO.File]::Open($lockFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            { New-ClaudeFixManagedProfile `
+                    -Name 'LockedTarget' `
+                    -UserDataDir $lockedDir `
+                    -NoDesktop `
+                    -InstallRoot $script:InstallRoot `
+                    -ProfilesRoot $script:ProfilesRoot `
+                    -StartMenuProgramsDir $script:StartMenu `
+                    -DesktopDir $script:Desktop `
+                    -CSharpSourceRoot $script:CSharpRoot `
+                    -UserProfile $script:WorkRoot } | Should -Throw '*currently in use*'
+        }
+        finally {
+            $fs.Close()
+        }
+
+        # 6. Import-ClaudeFixDefaultProfile refuses copying over a non-empty orphaned target directory
+        $srcDefault = Join-Path $script:WorkRoot 'SrcDef'
+        New-Item -ItemType Directory -Path $srcDefault -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $srcDefault 'Preferences') -Value '{}'
+        $orphanDir = Join-Path $script:ProfilesRoot 'orphan'
+        New-Item -ItemType Directory -Path $orphanDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $orphanDir 'stale.txt') -Value 'old-data'
+
+        { Import-ClaudeFixDefaultProfile `
+                -Name 'Orphan' `
+                -SourceDataDir $srcDefault `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot `
+                -UserProfile $script:WorkRoot } | Should -Throw '*already exists and is not empty*'
+
+        # 7. Rename refuses moving into a destination userDataDir already claimed by another profile in config.json (even if dir doesn't exist on disk)
+        $null = New-ClaudeFixManagedProfile `
+            -Name 'Mover' `
+            -NoDesktop `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+        $cfgClaim = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $claimedPath = Join-Path $script:ProfilesRoot 'claimed-slug'
+        $null = Add-ClaudeFixProfile -Config $cfgClaim -Name 'Claimer' -UserDataDir $claimedPath -InstallRoot $script:InstallRoot
+        Save-ClaudeFixConfig -Config $cfgClaim -ConfigPath $paths.ConfigPath
+
+        { Rename-ClaudeFixManagedProfile `
+                -NameOrSlug 'Mover' `
+                -NewName 'Claimed Slug' `
+                -NoDesktop `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -StartMenuProgramsDir $script:StartMenu `
+                -DesktopDir $script:Desktop `
+                -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*conflicts with existing profile*'
+    }
 }

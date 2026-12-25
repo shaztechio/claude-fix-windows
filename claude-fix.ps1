@@ -418,7 +418,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -440,6 +440,36 @@ function Invoke-ClaudeFixCli {
             }
 
             try {
+                if (-not [string]::IsNullOrWhiteSpace($opts.IconPath) -and -not (Test-Path -LiteralPath $opts.IconPath -PathType Leaf)) {
+                    throw ("Icon source file not found: '{0}'" -f $opts.IconPath)
+                }
+
+                # Pre-validate the entire batch before creating any profile so a later conflict never leaves partial profiles behind.
+                $existingCfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+                $simConfig = [pscustomobject]@{
+                    schemaVersion = $existingCfg.schemaVersion
+                    claudeExePath = $existingCfg.claudeExePath
+                    profilesRoot  = $existingCfg.profilesRoot
+                    profiles      = @($existingCfg.profiles)
+                }
+                foreach ($profileName in $opts.Positional) {
+                    $simProfile = Add-ClaudeFixProfile `
+                        -Config $simConfig `
+                        -Name $profileName `
+                        -UserDataDir $opts.UserDataDir `
+                        -IsolateLocalAppData:$opts.IsolateLocalAppData `
+                        -ClaudeConfigDir $opts.ClaudeConfigDir `
+                        -Color $opts.Color `
+                        -InstallRoot $paths.InstallRoot
+
+                    if (Test-Path -LiteralPath ([string]$simProfile.userDataDir) -PathType Container) {
+                        $simLock = Test-ProfileLockfile -UserDataDir ([string]$simProfile.userDataDir)
+                        if ($simLock.IsRunning) {
+                            throw ("Target profile data directory '{0}' is currently in use by a running Claude Desktop process (lockfile is locked)." -f $simProfile.userDataDir)
+                        }
+                    }
+                }
+
                 foreach ($profileName in $opts.Positional) {
                     $res = New-ClaudeFixManagedProfile `
                         -Name $profileName `
@@ -468,7 +498,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -489,7 +519,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -522,7 +552,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -552,7 +582,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -644,7 +674,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -982,7 +1012,7 @@ function Invoke-ClaudeFixCli {
                 }
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -1084,7 +1114,7 @@ function Invoke-ClaudeFixCli {
                 }
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -1115,7 +1145,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }
@@ -1137,7 +1167,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message
+                Write-Error $_.Exception.Message -ErrorAction Continue
                 return 1
             }
         }

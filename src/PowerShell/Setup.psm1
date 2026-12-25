@@ -169,6 +169,12 @@ function Invoke-ClaudeFixSetup {
             Write-Host ("  [skip] Profile '{0}' already exists." -f $profName) -ForegroundColor Yellow
             continue
         }
+        $candidateDataDir = Join-Path ([string]$latestCfg.profilesRoot) $slugCandidate
+        $setupPathConflict = Find-ProfilePathConflict -Config $latestCfg -UserDataDir $candidateDataDir
+        if ($null -ne $setupPathConflict) {
+            Write-Host ("  [skip] {0}" -f $setupPathConflict.Message) -ForegroundColor Yellow
+            continue
+        }
 
         if ($PSCmdlet.ShouldProcess($profName, 'Create isolated Claude Desktop profile')) {
             $res = New-ClaudeFixManagedProfile `

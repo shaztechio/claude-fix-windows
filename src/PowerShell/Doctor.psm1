@@ -397,6 +397,7 @@ function Invoke-ClaudeFixDoctor {
                     -Remediation 'Fix or back up and remove the malformed config.json file.')) | Out-Null
     }
     else {
+        $integrityIssues = @(Get-ClaudeFixConfigIntegrityIssue -Config $config)
         $profileCount = @($config.profiles).Count
         $runningCount = 0
         $outsidePaths = New-Object 'System.Collections.Generic.List[string]'
@@ -419,7 +420,14 @@ function Invoke-ClaudeFixDoctor {
             }
         }
 
-        if ($outsidePaths.Count -gt 0) {
+        if ($integrityIssues.Count -gt 0) {
+            $checks.Add((ConvertTo-DoctorCheckResult `
+                        -Name 'Configuration' `
+                        -Status 'Fail' `
+                        -Message ("Config integrity conflict(s) detected in '{0}': {1}" -f $paths.ConfigPath, ($integrityIssues -join ' ')) `
+                        -Remediation 'Resolve duplicate profile names/slugs or overlapping data directories in config.json (or remove and recreate conflicting profiles).')) | Out-Null
+        }
+        elseif ($outsidePaths.Count -gt 0) {
             $checks.Add((ConvertTo-DoctorCheckResult `
                         -Name 'Configuration' `
                         -Status 'Warn' `

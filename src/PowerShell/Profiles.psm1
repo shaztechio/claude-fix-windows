@@ -494,6 +494,10 @@ function New-ClaudeFixManagedProfile {
 
         [string]$UserProfile = $env:USERPROFILE
     )
+    if (-not [string]::IsNullOrWhiteSpace($IconPath) -and -not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
+        throw ("Icon source file not found: '{0}'" -f $IconPath)
+    }
+
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
 
@@ -506,6 +510,13 @@ function New-ClaudeFixManagedProfile {
         -ClaudeConfigDir $ClaudeConfigDir `
         -Color $Color `
         -InstallRoot $paths.InstallRoot
+
+    if (Test-Path -LiteralPath ([string]$profileObj.userDataDir) -PathType Container) {
+        $existingLock = Test-ProfileLockfile -UserDataDir ([string]$profileObj.userDataDir)
+        if ($existingLock.IsRunning) {
+            throw ("Target profile data directory '{0}' is currently in use by a running Claude Desktop process (lockfile is locked)." -f $profileObj.userDataDir)
+        }
+    }
 
     if (-not $PSCmdlet.ShouldProcess([string]$profileObj.slug, ('Create managed profile {0}' -f $profileObj.name))) {
         return [pscustomobject]@{
@@ -722,6 +733,10 @@ function Import-ClaudeFixDefaultProfile {
         throw ("Default Claude Desktop profile at '{0}' is currently running (lockfile is locked). Close Claude Desktop first so profile data can be imported cleanly." -f $resolvedSource)
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($IconPath) -and -not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
+        throw ("Icon source file not found: '{0}'" -f $IconPath)
+    }
+
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
 
@@ -731,6 +746,13 @@ function Import-ClaudeFixDefaultProfile {
         -IsolateLocalAppData:$IsolateLocalAppData `
         -Color $Color `
         -InstallRoot $paths.InstallRoot
+
+    if (
+        (Test-Path -LiteralPath ([string]$profileObj.userDataDir) -PathType Container) -and
+        (@(Get-ChildItem -LiteralPath ([string]$profileObj.userDataDir) -Force -ErrorAction SilentlyContinue).Count -gt 0)
+    ) {
+        throw ("Target profile data directory already exists and is not empty: '{0}'. Remove or move it first, or choose a different profile name." -f $profileObj.userDataDir)
+    }
 
     if (-not $PSCmdlet.ShouldProcess([string]$profileObj.userDataDir, ('Import default Claude profile from {0}' -f $resolvedSource))) {
         return [pscustomobject]@{
@@ -1090,6 +1112,14 @@ function Rename-ClaudeFixManagedProfile {
                 $relLocal = $oldLocalAppDataDir.Substring($oldUserDataDir.Length)
                 $newLocalAppDataDir = $newUserDataDir + $relLocal
             }
+        }
+
+        if (-not (Test-SafeManagedProfileDataDir -Path $newUserDataDir -InstallRoot $paths.InstallRoot -ProfilesRoot ([string]$config.profilesRoot))) {
+            throw ("Refusing to move profile data directory to unsafe or protected path: '{0}'." -f $newUserDataDir)
+        }
+        $movePathConflict = Find-ProfilePathConflict -Config $config -UserDataDir $newUserDataDir -LocalAppDataDir ([string]$newLocalAppDataDir) -ExcludeSlug $oldSlug
+        if ($null -ne $movePathConflict) {
+            throw $movePathConflict.Message
         }
     }
 

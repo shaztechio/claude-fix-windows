@@ -144,3 +144,85 @@ Describe 'New-ProtectedDirectory ACL hardening (SEC-W2)' {
         Test-PathWithinDirectory -Path ($base + '-sibling\claude-work.exe') -BaseDirectory $base | Should -BeFalse
     }
 }
+
+Describe 'Profile path safety, collision detection, and config integrity checks' {
+    BeforeEach {
+        $script:WorkRoot = Join-Path $TestDrive ('safe-' + [guid]::NewGuid().ToString('N'))
+        $script:InstallRoot = Join-Path $script:WorkRoot '.claude-fix'
+        $script:ProfilesRoot = Join-Path $script:WorkRoot 'Claude-Profiles'
+        $script:Paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+    }
+
+    It 'Detects path overlaps without false positives on sibling prefixes' {
+        $base = Join-Path $script:ProfilesRoot 'work'
+        Test-PathOverlap -PathA $base -PathB $base | Should -BeTrue
+        Test-PathOverlap -PathA $base -PathB (Join-Path $base 'sub') | Should -BeTrue
+        Test-PathOverlap -PathA (Join-Path $base 'sub') -PathB $base | Should -BeTrue
+        Test-PathOverlap -PathA $base -PathB (Join-Path $script:ProfilesRoot 'work-2') | Should -BeFalse
+    }
+
+    It 'Rejects unsafe, protected, default-Claude, installRoot, and profilesRoot paths in Test-SafeManagedProfileDataDir' {
+        Test-SafeManagedProfileDataDir -Path 'C:\' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path $env:USERPROFILE -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path $env:APPDATA -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path (Join-Path $env:APPDATA 'Claude') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path (Join-Path $env:APPDATA 'Claude\sub') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path (Join-Path $env:LOCALAPPDATA 'Claude-Data\claude_abc') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path $env:WINDIR -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path (Join-Path $env:WINDIR 'System32') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path ([System.Environment]::GetFolderPath('Desktop')) -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path $script:InstallRoot -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path (Join-Path $script:InstallRoot 'nested') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeManagedProfileDataDir -Path $script:ProfilesRoot -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+
+        Test-SafeManagedProfileDataDir -Path (Join-Path $script:ProfilesRoot 'work') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeTrue
+        Test-SafeManagedProfileDataDir -Path (Join-Path $script:WorkRoot 'CustomDir') -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeTrue
+    }
+
+    It 'Rejects duplicate/overlapping userDataDir and localAppDataDir and protected paths in Add-ClaudeFixProfile' {
+        $cfg = Get-ClaudeFixConfig -ConfigPath $script:Paths.ConfigPath -ProfilesRoot $script:Paths.ProfilesRoot
+
+        $parentA = Join-Path $script:WorkRoot 'GroupA'
+        $customA = Join-Path $parentA 'DataA'
+        $customLocalA = Join-Path $script:WorkRoot 'LocalA'
+        $null = Add-ClaudeFixProfile -Config $cfg -Name 'Alpha' -UserDataDir $customA -IsolateLocalAppData -LocalAppDataDir $customLocalA -InstallRoot $script:InstallRoot
+
+        # Exact duplicate userDataDir
+        { Add-ClaudeFixProfile -Config $cfg -Name 'Beta' -UserDataDir $customA -InstallRoot $script:InstallRoot } | Should -Throw '*conflicts with existing profile*'
+
+        # Child or parent overlap on userDataDir
+        { Add-ClaudeFixProfile -Config $cfg -Name 'BetaChild' -UserDataDir (Join-Path $customA 'child') -InstallRoot $script:InstallRoot } | Should -Throw '*conflicts with existing profile*'
+        { Add-ClaudeFixProfile -Config $cfg -Name 'BetaParent' -UserDataDir $parentA -InstallRoot $script:InstallRoot } | Should -Throw '*conflicts with existing profile*'
+        { Add-ClaudeFixProfile -Config $cfg -Name 'BetaWorkRoot' -UserDataDir $script:WorkRoot -InstallRoot $script:InstallRoot } | Should -Throw '*unsafe or protected*'
+
+        # Overlap with another profile's localAppDataDir
+        { Add-ClaudeFixProfile -Config $cfg -Name 'BetaLocal' -UserDataDir $customLocalA -InstallRoot $script:InstallRoot } | Should -Throw '*conflicts with existing profile*'
+        { Add-ClaudeFixProfile -Config $cfg -Name 'BetaLocal2' -IsolateLocalAppData -LocalAppDataDir $customLocalA -InstallRoot $script:InstallRoot } | Should -Throw '*conflicts with existing profile*'
+
+        # Same profile userDataDir == localAppDataDir
+        $customB = Join-Path $script:WorkRoot 'DataB'
+        { Add-ClaudeFixProfile -Config $cfg -Name 'Gamma' -UserDataDir $customB -IsolateLocalAppData -LocalAppDataDir $customB -InstallRoot $script:InstallRoot } | Should -Throw '*same directory*'
+
+        # Protected directory
+        { Add-ClaudeFixProfile -Config $cfg -Name 'DefaultDir' -UserDataDir (Join-Path $env:APPDATA 'Claude') -InstallRoot $script:InstallRoot } | Should -Throw '*unsafe or protected*'
+    }
+
+    It 'Detects duplicate slugs, duplicate names, and overlapping data dirs in Get-ClaudeFixConfigIntegrityIssue' {
+        $sharedDir = Join-Path $script:ProfilesRoot 'shared'
+        $badCfg = [pscustomobject]@{
+            schemaVersion = 1
+            claudeExePath = $null
+            profilesRoot  = $script:ProfilesRoot
+            profiles      = @(
+                [pscustomobject]@{ name = 'Work'; slug = 'work'; userDataDir = $sharedDir; localAppDataDir = $null },
+                [pscustomobject]@{ name = 'work'; slug = 'work'; userDataDir = (Join-Path $sharedDir 'nested'); localAppDataDir = $null }
+            )
+        }
+
+        $issues = @(Get-ClaudeFixConfigIntegrityIssue -Config $badCfg)
+        $issues.Count | Should -BeGreaterOrEqual 3
+        ($issues -join "`n") | Should -Match 'Duplicate profile slug'
+        ($issues -join "`n") | Should -Match 'Duplicate profile name'
+        ($issues -join "`n") | Should -Match 'Overlapping userDataDir'
+    }
+}
