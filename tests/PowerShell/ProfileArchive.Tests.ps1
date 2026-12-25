@@ -459,4 +459,88 @@ Describe 'Default Claude Desktop profile export and restore (--default)' {
         Test-Path -LiteralPath (Join-Path $restoreTarget 'Preferences') -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $restoreTarget 'old.txt') | Should -BeFalse
     }
+
+    It 'Remaps >240-char long-path entries into _long-paths/ for Windows Explorer compatibility and restores them losslessly on import' {
+        $srcDir = Join-Path $script:WorkRoot 'LongPathSrc\Claude'
+        $dstDir = Join-Path $script:WorkRoot 'LongPathDst\Claude'
+        New-Item -ItemType Directory -Path $srcDir, $dstDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $srcDir 'Preferences') -Value '{"ok":true}'
+
+        $deepRel = 'local-agent-mode-sessions\' + ('segment-a-' + ('x' * 70)) + '\' + ('segment-b-' + ('y' * 70)) + '\' + ('segment-c-' + ('z' * 110)) + '\session.jsonl'
+        $deepFull = $srcDir + '\' + $deepRel
+        $deepParent = $deepFull.Substring(0, $deepFull.LastIndexOf('\'))
+        $null = [System.IO.Directory]::CreateDirectory('\\?\' + $deepParent)
+        $fs = [System.IO.File]::Open(('\\?\' + $deepFull), [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $payload = [System.Text.Encoding]::UTF8.GetBytes('{"deep":"restored-losslessly"}')
+            $fs.Write($payload, 0, $payload.Length)
+        }
+        finally {
+            $fs.Dispose()
+        }
+
+        $zipPath = Join-Path $script:WorkRoot 'long-path-export.zip'
+        $exp = Export-ClaudeFixProfile -DefaultProfile -SourceDataDir $srcDir -OutputPath $zipPath
+        $exp.Exported | Should -BeTrue
+        $exp.LongPathEntriesCount | Should -Be 1
+
+        # Every entry inside the ZIP must stay <= 240 chars so Windows Explorer zipfldr opens it cleanly
+        $z = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            foreach ($e in $z.Entries) {
+                $e.FullName.Length | Should -BeLessOrEqual 240
+            }
+            @($z.Entries | Where-Object { $_.FullName -like '_long-paths/*.dat' }).Count | Should -Be 1
+        }
+        finally {
+            $z.Dispose()
+        }
+
+        $imp = Import-ClaudeFixArchiveToDefault -ArchivePath $zipPath -TargetDataDir $dstDir -Replace
+        $imp.Imported | Should -BeTrue
+        $imp.FilesExtracted | Should -Be 2
+
+        $restoredFull = $dstDir + '\' + $deepRel
+        [System.IO.File]::Exists('\\?\' + $restoredFull) | Should -BeTrue
+        [System.IO.File]::ReadAllText(('\\?\' + $restoredFull), [System.Text.Encoding]::UTF8) | Should -Be '{"deep":"restored-losslessly"}'
+
+        # Clean up extended-length temp dirs cleanly
+        [System.IO.Directory]::Delete(('\\?\' + $srcDir), $true)
+        [System.IO.Directory]::Delete(('\\?\' + $dstDir), $true)
+    }
+
+    It 'Rejects malicious path traversal inside manifest longPathEntries' {
+        $evilZip = Join-Path $script:WorkRoot 'evil-longpath.zip'
+        $dstDir = Join-Path $script:WorkRoot 'EvilLongDst\Claude'
+        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+
+        $z = [System.IO.Compression.ZipFile]::Open($evilZip, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $dat = $z.CreateEntry('_long-paths/0001-deadbeef.dat')
+            $w1 = New-Object System.IO.StreamWriter($dat.Open())
+            try { $w1.Write('pwned') } finally { $w1.Dispose() }
+
+            $manifestObj = [ordered]@{
+                format          = 'claude-fix-profile-archive'
+                schemaVersion   = 1
+                sourceType      = 'default'
+                longPathEntries = @(
+                    [ordered]@{
+                        archiveEntry = '_long-paths/0001-deadbeef.dat'
+                        prefix       = 'user-data'
+                        relativePath = '../escaped-long.txt'
+                    }
+                )
+            }
+            $m = $z.CreateEntry('claude-fix-export.json')
+            $w2 = New-Object System.IO.StreamWriter($m.Open())
+            try { $w2.Write((ConvertTo-Json -InputObject $manifestObj -Depth 6)) } finally { $w2.Dispose() }
+        }
+        finally {
+            $z.Dispose()
+        }
+
+        { Import-ClaudeFixArchiveToDefault -ArchivePath $evilZip -TargetDataDir $dstDir -Replace } | Should -Throw '*unsafe long-path relativePath*'
+        Test-Path -LiteralPath (Join-Path $script:WorkRoot 'EvilLongDst\escaped-long.txt') | Should -BeFalse
+    }
 }

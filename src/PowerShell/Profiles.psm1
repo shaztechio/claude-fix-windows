@@ -220,6 +220,23 @@ function Find-DefaultClaudeDataDir {
     }
 }
 
+function ConvertTo-ProfileExtendedPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    if ($Path.StartsWith('\\?\', [System.StringComparison]::Ordinal)) {
+        return $Path
+    }
+    if ($Path.Length -lt 240) {
+        return $Path
+    }
+    if ($Path.StartsWith('\\', [System.StringComparison]::Ordinal)) {
+        return ('\\?\UNC\' + $Path.Substring(2))
+    }
+    return ('\\?\' + $Path)
+}
+
 function Copy-ProfileDataDirectory {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -253,9 +270,7 @@ function Copy-ProfileDataDirectory {
     $filesCopied = 0
     $skipped = New-Object 'System.Collections.Generic.List[string]'
 
-    if (-not (Test-Path -LiteralPath $fullDst)) {
-        New-Item -ItemType Directory -Path $fullDst -Force | Out-Null
-    }
+    $null = [System.IO.Directory]::CreateDirectory((ConvertTo-ProfileExtendedPath -Path $fullDst))
 
     $dirQueue = New-Object 'System.Collections.Generic.Queue[string]'
     $dirQueue.Enqueue('')
@@ -265,11 +280,18 @@ function Copy-ProfileDataDirectory {
         $currSrc = if ([string]::IsNullOrEmpty($relDir)) { $fullSrc } else { Join-Path $fullSrc $relDir }
         $currDst = if ([string]::IsNullOrEmpty($relDir)) { $fullDst } else { Join-Path $fullDst $relDir }
 
-        if (-not (Test-Path -LiteralPath $currDst)) {
-            New-Item -ItemType Directory -Path $currDst -Force | Out-Null
+        $null = [System.IO.Directory]::CreateDirectory((ConvertTo-ProfileExtendedPath -Path $currDst))
+
+        $entries = @()
+        try {
+            $dirInfo = New-Object System.IO.DirectoryInfo((ConvertTo-ProfileExtendedPath -Path $currSrc))
+            $entries = @($dirInfo.GetFileSystemInfos())
+        }
+        catch {
+            Write-Warning ("Skipped unreadable directory '{0}': {1}" -f $relDir, $_.Exception.Message)
+            continue
         }
 
-        $entries = @(Get-ChildItem -LiteralPath $currSrc -Force -ErrorAction SilentlyContinue)
         foreach ($entry in $entries) {
             if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
                 $skipped.Add($entry.FullName) | Out-Null
@@ -277,7 +299,7 @@ function Copy-ProfileDataDirectory {
             }
 
             $childRel = if ([string]::IsNullOrEmpty($relDir)) { $entry.Name } else { Join-Path $relDir $entry.Name }
-            if ($entry.PSIsContainer) {
+            if ($entry -is [System.IO.DirectoryInfo]) {
                 $dirQueue.Enqueue($childRel)
             }
             else {
@@ -285,9 +307,14 @@ function Copy-ProfileDataDirectory {
                     $skipped.Add($childRel) | Out-Null
                     continue
                 }
+                $srcFile = Join-Path $currSrc $entry.Name
                 $dstFile = Join-Path $currDst $entry.Name
                 try {
-                    Copy-Item -LiteralPath $entry.FullName -Destination $dstFile -Force -ErrorAction Stop
+                    [System.IO.File]::Copy(
+                        (ConvertTo-ProfileExtendedPath -Path $srcFile),
+                        (ConvertTo-ProfileExtendedPath -Path $dstFile),
+                        $true
+                    )
                     $filesCopied++
                 }
                 catch {
