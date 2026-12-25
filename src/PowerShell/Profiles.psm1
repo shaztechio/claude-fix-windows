@@ -842,6 +842,7 @@ Export-ModuleMember -Function @(
     'Remove-ProfileDirectory',
     'Find-DefaultClaudeDataDir',
     'Copy-ProfileDataDirectory',
+    'Invoke-BuildProfileArtifact',
     'New-ClaudeFixManagedProfile',
     'Remove-ClaudeFixManagedProfile',
     'Import-ClaudeFixDefaultProfile',

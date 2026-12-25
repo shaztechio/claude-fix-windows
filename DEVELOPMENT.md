@@ -100,6 +100,14 @@ Claude Desktop's MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps
 
 - **Mitigation:** Generated Claude Code profile shims resolve and invoke the actual Claude Code CLI binary/script rather than bare `claude`, or guide users to disable the Desktop App Execution Alias if needed (**Settings → Apps → Advanced app settings → App execution aliases**).
 
+### 7. Profile `.zip` Export & Import Portability (DPAPI & Safety)
+`src/PowerShell/ProfileArchive.psm1` packages and restores profiles using inbox `.NET Framework 4.x` `System.IO.Compression.ZipArchive` (zero external dependencies, no 2 GB PowerShell 5.1 `Compress-Archive` ceiling):
+
+- **Structured format & raw ZIP support:** Exports write `claude-fix-export.json` plus `user-data/` (and optional `local-appdata/`, `icon.ico`, and `claude-config/`). `claude-fix import` accepts both structured archives and plain zipped Claude profile directories (auto-stripping a single wrapper folder when present).
+- **Cache & lock exclusion:** Lockfiles (`lockfile`, `Singleton*`) and NTFS reparse points are always skipped. Regenerable Chromium caches (`Cache`, `Code Cache`, `GPUCache`, `Dawn*Cache`, `GrShaderCache`, `ShaderCache`, `Crashpad`, `CacheStorage`, `ScriptCache`, `blob_storage`, `logs`) are excluded by default unless `--include-cache` is passed.
+- **Safety controls:** Exports refuse to run while the target profile's `lockfile` is locked and write atomically via a temporary file. Imports validate every ZIP entry against Zip Slip path traversal and reparse-point escapes before extraction, stage into a temporary directory first, require `--replace` before overwriting an existing profile or non-empty default profile directory, and perform rollback-protected replacement on failure.
+- **Windows DPAPI boundary:** Because Chromium encrypts `Cookies` and `safeStorage` tokens with Windows DPAPI (`os_crypt.encrypted_key` in `Local State`), importing onto the same Windows user + machine preserves active logins, whereas importing onto a different PC or Windows user preserves settings, extensions, and `claude_desktop_config.json` (MCP servers) while prompting for fresh sign-in.
+
 ---
 
 ## Runtime File Layout
@@ -221,4 +229,5 @@ See [PLAN.md](PLAN.md) for the full phase breakdown and architectural invariants
 - [x] Add Start Menu / Desktop shortcut + custom `.ico` generation
 - [x] Add paired Claude Code `.cmd` / `.ps1` shims (`CLAUDE_CONFIG_DIR`)
 - [x] Support migrating/preserving an existing default profile (`import-default`)
+- [x] Support exporting and importing profile `.zip` archives for both managed profiles and the default Claude Desktop profile (`export` / `import`)
 - [x] Add per-user installer (`install.ps1`) and tagged GitHub Release workflow (`.github/workflows/release.yml`)

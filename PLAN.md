@@ -18,6 +18,8 @@ Expose a single PowerShell entrypoint (`claude-fix`, shimmed in `%USERPROFILE%\.
   Compiles and registers/unregisters `claude-router.exe`, detects Windows `UserChoice` locks, and optionally opens `ms-settings:defaultapps` when one-time user selection is required.
 - `claude-fix import-default <Name>`
   Copies or registers the user's existing default Claude Desktop profile so nothing is lost on adoption.
+- `claude-fix export <Profile|--default> [ZipPath]` / `claude-fix import <ZipPath> [Name|--default]`
+  Exports any managed profile or the default Claude Desktop profile to a `.zip` archive (excluding regenerable caches by default) and imports/restores `.zip` archives into either a managed profile or back over the default Claude Desktop profile.
 - `claude-fix doctor`
   Diagnoses `Claude.exe` type (MSIX vs. legacy), `csc.exe` availability, `UserChoice` vs. `HKCU\Software\Classes\claude`, `%USERPROFILE%\.claude-fix\bin` on `PATH`, and `WindowsApps\Claude.exe` shadowing of the `claude` CLI.
 - `claude-fix remove <Name> [--purge-data]` / `claude-fix clean [--purge-data]` / `uninstall.ps1`
@@ -43,6 +45,8 @@ claude-fix-windows/
 │   │   ├── ClaudeDiscovery.psm1       # Priority discovery: Alias -> MSIX -> Legacy -> override
 │   │   ├── Compiler.psm1              # Inbox .NET 4.x csc.exe wrapper (PS 5.1 & PS 7 compatible)
 │   │   ├── IconGenerator.psm1         # Zero-dependency System.Drawing multi-size .ico generator
+│   │   ├── Profiles.psm1              # Managed profile lifecycle (create, remove, import-default, icon, launch)
+│   │   ├── ProfileArchive.psm1        # Zero-dependency ZIP profile export/import (managed & default profiles)
 │   │   ├── Shortcuts.psm1             # WScript.Shell .lnk creation (Start Menu / Desktop)
 │   │   ├── Registry.psm1              # ProgID, Capabilities, RegisteredApplications, HKCU fallback, UserChoice check
 │   │   ├── Shims.psm1                 # claude-<slug>.cmd/.ps1 shims (avoiding WindowsApps alias)

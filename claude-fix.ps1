@@ -38,6 +38,7 @@ Import-Module (Join-Path $script:ModuleRoot 'Shortcuts.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Shims.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Doctor.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Profiles.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'ProfileArchive.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Registry.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Setup.psm1') -Force
 
@@ -75,6 +76,25 @@ Available Commands:
     --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation
     --no-desktop            Skip creating Desktop .lnk shortcut
     --source-dir <Path>     Explicit default profile directory to copy from
+  export <Prof|--default> [ZipPath]
+                          Export a managed profile or default Claude Desktop profile to a .zip archive
+    --default               Export the default Claude Desktop profile instead of a managed profile
+    --include-cache         Include regenerable Chromium caches (excluded by default)
+    --include-claude-config Also bundle the profile's paired CLAUDE_CONFIG_DIR (managed profiles only)
+    --source-dir <Path>     Explicit default profile directory to export from (with --default)
+    --force                 Overwrite an existing output .zip file
+  import <ZipPath> [Name|--default]
+                          Import a .zip archive as a managed profile or restore to the default profile
+    --default               Restore the archive into the default Claude Desktop profile directory
+    --replace               Overwrite an existing stopped managed profile or non-empty default profile
+    --target-dir <Path>     Explicit default profile directory to restore into (with --default)
+    --color <#Hex>          Custom badge hex color (#RRGGBB; managed profiles only)
+    --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (managed profiles only)
+    --label <Char>          Custom badge character for generated .ico (managed profiles only)
+    --claude-config-dir <P> Pair (and restore bundled) CLAUDE_CONFIG_DIR (managed profiles only)
+    --user-data-dir <Path>  Custom --user-data-dir path (managed profiles only)
+    --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation (managed profiles only)
+    --no-desktop            Skip creating Desktop .lnk shortcut (managed profiles only)
   oauth-router <action>   Manage claude:// OAuth router: on | off | status
     --open-default-apps     Open Windows Default Apps settings when UserChoice needs updating
     --force-restore         Restore backed-up Classes\claude even if overwritten by another app
@@ -92,7 +112,7 @@ Available Commands:
   version                 Show version information
 
 Global Options:
-  --json                  Output structured JSON (supported by doctor, list, status)
+  --json                  Output structured JSON (supported by doctor, list, status, export, import)
   --install-root <Path>   Override installation root (default: %USERPROFILE%\.claude-fix)
   --profiles-root <Path>  Override profiles root (default: %APPDATA%\Claude-Profiles)
 "@
@@ -116,6 +136,7 @@ function ConvertFrom-CliArgumentList {
     $claudeConfigDir = ''
     $userDataDir = ''
     $sourceDir = ''
+    $targetDir = ''
     $cliPath = ''
     $isolateLocalAppData = $false
     $noDesktop = $false
@@ -124,6 +145,11 @@ function ConvertFrom-CliArgumentList {
     $forceRestore = $false
     $removeSpike = $false
     $rebuild = $false
+    $useDefault = $false
+    $includeCache = $false
+    $includeClaudeConfig = $false
+    $replace = $false
+    $force = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -154,6 +180,21 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--rebuild|-Rebuild)$' {
                 $rebuild = $true
+            }
+            '^(--default|-Default)$' {
+                $useDefault = $true
+            }
+            '^(--include-cache|-IncludeCache)$' {
+                $includeCache = $true
+            }
+            '^(--include-claude-config|-IncludeClaudeConfig)$' {
+                $includeClaudeConfig = $true
+            }
+            '^(--replace|-Replace)$' {
+                $replace = $true
+            }
+            '^(--force|-Force)$' {
+                $force = $true
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
@@ -187,6 +228,10 @@ function ConvertFrom-CliArgumentList {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --source-dir requires a path value.' }
                 $i++; $sourceDir = $argList[$i]
             }
+            '^(--target-dir|-TargetDir)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --target-dir requires a path value.' }
+                $i++; $targetDir = $argList[$i]
+            }
             '^(--cli-path|-CliPath)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --cli-path requires a path value.' }
                 $i++; $cliPath = $argList[$i]
@@ -218,6 +263,7 @@ function ConvertFrom-CliArgumentList {
         ClaudeConfigDir     = $claudeConfigDir
         UserDataDir         = $userDataDir
         SourceDir           = $sourceDir
+        TargetDir           = $targetDir
         CliPath             = $cliPath
         IsolateLocalAppData = $isolateLocalAppData
         NoDesktop           = $noDesktop
@@ -226,6 +272,11 @@ function ConvertFrom-CliArgumentList {
         ForceRestore        = $forceRestore
         RemoveSpike         = $removeSpike
         Rebuild             = $rebuild
+        UseDefault          = $useDefault
+        IncludeCache        = $includeCache
+        IncludeClaudeConfig = $includeClaudeConfig
+        Replace             = $replace
+        Force               = $force
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -486,6 +537,165 @@ function Invoke-ClaudeFixCli {
             catch {
                 Write-Error $_.Exception.Message
                 return 1
+            }
+        }
+
+        'export' {
+            $exportName = ''
+            $exportOutput = ''
+            if ($opts.UseDefault) {
+                if ($opts.Positional.Count -gt 1) {
+                    Write-Host 'Usage: claude-fix export --default [OutputZipPath] [--include-cache] [--source-dir <Path>] [--force]' -ForegroundColor Yellow
+                    return 2
+                }
+                if ($opts.Positional.Count -eq 1) {
+                    $exportOutput = $opts.Positional[0]
+                }
+            }
+            else {
+                if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
+                    Write-Host 'Usage: claude-fix export <Profile|--default> [OutputZipPath] [--include-cache] [--include-claude-config] [--source-dir <Path>] [--force]' -ForegroundColor Yellow
+                    return 2
+                }
+                $exportName = $opts.Positional[0]
+                if ($opts.Positional.Count -eq 2) {
+                    $exportOutput = $opts.Positional[1]
+                }
+            }
+
+            try {
+                $res = Export-ClaudeFixProfile `
+                    -NameOrSlug $exportName `
+                    -DefaultProfile:$opts.UseDefault `
+                    -SourceDataDir $opts.SourceDir `
+                    -OutputPath $exportOutput `
+                    -IncludeCache:$opts.IncludeCache `
+                    -IncludeClaudeConfig:$opts.IncludeClaudeConfig `
+                    -Force:$opts.Force `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot
+
+                if ($opts.AsJson) {
+                    Write-Output ($res | ConvertTo-Json -Depth 6)
+                    return 0
+                }
+
+                $targetLabel = if ($opts.UseDefault) { ('default profile ({0})' -f $res.SourceKind) } else { ("profile '{0}' (slug: {1})" -f $res.ProfileName, $res.ProfileSlug) }
+                $sizeKb = [Math]::Round(($res.ArchiveSizeBytes / 1KB), 1)
+                Write-Host ("Exported {0} to {1}" -f $targetLabel, $res.OutputPath) -ForegroundColor Green
+                Write-Host ("  Source:    {0}" -f $res.SourcePath)
+                Write-Host ("  Files:     {0} included, {1} skipped (caches excluded: {2})" -f $res.FilesIncluded, $res.FilesSkipped, $res.CacheExcluded)
+                Write-Host ("  Size:      {0} KB" -f $sizeKb)
+                if ($res.IncludedClaudeConfig) {
+                    Write-Host '  Extras:    Included paired CLAUDE_CONFIG_DIR'
+                }
+                Write-Host '  Note:      Store this archive securely (contains session state and MCP configuration). Session cookies are DPAPI-encrypted to your current Windows user/machine.' -ForegroundColor Yellow
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message -ErrorAction Continue
+                return 1
+            }
+        }
+
+        'import' {
+            if ($opts.UseDefault) {
+                if ($opts.Positional.Count -ne 1) {
+                    Write-Host 'Usage: claude-fix import <ZipPath> --default [--target-dir <Path>] [--replace]' -ForegroundColor Yellow
+                    return 2
+                }
+                if (
+                    -not [string]::IsNullOrWhiteSpace($opts.Color) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.IconPath) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.IconLabel) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.UserDataDir) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.ClaudeConfigDir) -or
+                    $opts.IsolateLocalAppData -or
+                    $opts.NoDesktop
+                ) {
+                    Write-Error 'Managed profile options (--color, --icon, --label, --user-data-dir, --claude-config-dir, --isolate-localappdata, --no-desktop) cannot be used with --default.' -ErrorAction Continue
+                    return 2
+                }
+
+                try {
+                    $res = Import-ClaudeFixArchiveToDefault `
+                        -ArchivePath $opts.Positional[0] `
+                        -TargetDataDir $opts.TargetDir `
+                        -Replace:$opts.Replace
+
+                    if ($opts.AsJson) {
+                        Write-Output ($res | ConvertTo-Json -Depth 6)
+                        return 0
+                    }
+
+                    $verb = if ($res.Replaced) { 'Restored' } else { 'Imported' }
+                    Write-Host ("{0} archive into default Claude Desktop profile ({1})" -f $verb, $res.TargetKind) -ForegroundColor Green
+                    Write-Host ("  Archive:   {0} ({1})" -f $res.ArchivePath, $res.ArchiveFormat)
+                    Write-Host ("  Target:    {0} ({1} file(s) extracted)" -f $res.TargetPath, $res.FilesExtracted)
+                    return 0
+                }
+                catch {
+                    Write-Error $_.Exception.Message -ErrorAction Continue
+                    return 1
+                }
+            }
+            else {
+                if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
+                    Write-Host 'Usage: claude-fix import <ZipPath> [Name] [--replace] [--color <#Hex>] [--icon <Path>] [--label <Char>] [--claude-config-dir <Path>] [--user-data-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
+                    return 2
+                }
+                if (-not [string]::IsNullOrWhiteSpace($opts.TargetDir)) {
+                    Write-Error 'Option --target-dir can only be used with --default. Use --user-data-dir for managed profiles.' -ErrorAction Continue
+                    return 2
+                }
+
+                $zipPath = $opts.Positional[0]
+                $importName = if ($opts.Positional.Count -eq 2) { $opts.Positional[1] } else { '' }
+
+                try {
+                    $res = Import-ClaudeFixProfile `
+                        -ArchivePath $zipPath `
+                        -Name $importName `
+                        -Replace:$opts.Replace `
+                        -UserDataDir $opts.UserDataDir `
+                        -IsolateLocalAppData:$opts.IsolateLocalAppData `
+                        -ClaudeConfigDir $opts.ClaudeConfigDir `
+                        -Color $opts.Color `
+                        -IconPath $opts.IconPath `
+                        -IconLabel $opts.IconLabel `
+                        -NoDesktop:$opts.NoDesktop `
+                        -InstallRoot $paths.InstallRoot `
+                        -ProfilesRoot $paths.ProfilesRoot `
+                        -StartMenuProgramsDir $opts.StartMenuDir `
+                        -DesktopDir $opts.DesktopDir `
+                        -CSharpSourceRoot $script:CSharpSourceRoot
+
+                    if ($opts.AsJson) {
+                        Write-Output ($res | ConvertTo-Json -Depth 6)
+                        return 0
+                    }
+
+                    $p = $res.Profile
+                    $verb = if ($res.Replaced) { 'Replaced' } else { 'Imported' }
+                    Write-Host ("{0} profile '{1}' (slug: {2}) from archive" -f $verb, $p.name, $p.slug) -ForegroundColor Green
+                    Write-Host ("  Archive:   {0} ({1})" -f $res.ArchivePath, $res.ArchiveFormat)
+                    Write-Host ("  Data Dir:  {0} ({1} file(s) extracted)" -f $p.userDataDir, $res.FilesExtracted)
+                    Write-Host ("  Launcher:  {0}" -f $p.launcherExePath)
+                    foreach ($lnk in @($res.Artifacts.Shortcuts.CreatedPaths)) {
+                        Write-Host ("  Shortcut:  {0}" -f $lnk)
+                    }
+                    if ($res.ClaudeConfigRestored) {
+                        Write-Host ("  CLI Dir:   {0} ({1} file(s) restored)" -f $p.claudeConfigDir, $res.ClaudeConfigFilesExtracted)
+                    }
+                    elseif ($res.ArchiveHasClaudeConfig) {
+                        Write-Host '  Note:      Archive also contains a bundled CLAUDE_CONFIG_DIR. Re-run with --replace --claude-config-dir <Path> if you want to restore it.' -ForegroundColor Yellow
+                    }
+                    return 0
+                }
+                catch {
+                    Write-Error $_.Exception.Message -ErrorAction Continue
+                    return 1
+                }
             }
         }
 
