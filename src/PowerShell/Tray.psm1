@@ -24,19 +24,19 @@ function Get-RunningTrayProcess {
         [string]$TrayExePath
     )
     $normTarget = Format-NormalizedPath -Path $TrayExePath
-    $matches = New-Object 'System.Collections.Generic.List[object]'
+    $matchedProcs = New-Object 'System.Collections.Generic.List[object]'
     foreach ($proc in @(Get-Process -Name 'claude-tray' -ErrorAction SilentlyContinue)) {
         try {
             $procPath = Format-NormalizedPath -Path ([string]$proc.Path)
             if ([string]::Equals($procPath, $normTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
-                $matches.Add($proc) | Out-Null
+                $matchedProcs.Add($proc) | Out-Null
             }
         }
         catch {
             Write-Verbose ("Could not inspect process {0}: {1}" -f $proc.Id, $_.Exception.Message)
         }
     }
-    return @($matches.ToArray())
+    return @($matchedProcs.ToArray())
 }
 
 function Get-ClaudeFixTrayStatus {
