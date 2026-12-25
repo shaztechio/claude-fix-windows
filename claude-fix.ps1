@@ -13,7 +13,7 @@
     .\claude-fix.ps1 doctor
 
 .EXAMPLE
-    .\claude-fix.ps1 status
+    .\claude-fix.ps1 create Work Personal
 
 .EXAMPLE
     .\claude-fix.ps1 list --json
@@ -30,13 +30,17 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:ClaudeFixVersion = '0.1.0-phase1'
+$script:ClaudeFixVersion = '0.2.0-phase2'
 $script:ModuleRoot = Join-Path $PSScriptRoot 'src\PowerShell'
+$script:CSharpSourceRoot = Join-Path $PSScriptRoot 'src\CSharp'
 
 Import-Module (Join-Path $script:ModuleRoot 'Config.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'ClaudeDiscovery.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Compiler.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'IconGenerator.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'Shortcuts.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Doctor.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'Profiles.psm1') -Force
 
 function Get-ClaudeFixUsageText {
     return @"
@@ -47,16 +51,26 @@ Usage:
   claude-fix <command> [options]
 
 Available Commands:
-  doctor                  Diagnose Claude Desktop, csc.exe, claude:// protocol, PATH, and config
+  create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
+    --color <#Hex>          Custom badge hex color (#RRGGBB; single profile only)
+    --claude-config-dir <P> Pair a CLAUDE_CONFIG_DIR path (single profile only)
+    --user-data-dir <Path>  Custom --user-data-dir path (single profile only)
+    --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation (for older MSIX builds)
+    --no-desktop            Skip creating Desktop .lnk shortcut(s)
+  remove <Name>           Remove a profile launcher, icon, shortcuts, and config entry
+    --purge-data            Also delete the profile's userDataDir / localAppDataDir
+  import-default <Name>   Copy existing default Claude Desktop profile into an isolated profile
+    --color <#Hex>          Custom badge hex color (#RRGGBB)
+    --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation
+    --no-desktop            Skip creating Desktop .lnk shortcut
+    --source-dir <Path>     Explicit default profile directory to copy from
   list                    List configured profiles, paths, running state, and paired CLAUDE_CONFIG_DIR
   status                  Show resolved Claude Desktop, claude:// handler status, and profile summary
+  doctor                  Diagnose Claude Desktop, csc.exe, claude:// protocol, PATH, and config
   help                    Show this help message
   version                 Show version information
 
-Planned Commands (Phases 2-4):
-  create <Name...>        Create isolated profile launcher, icon, and shortcuts (Phase 2)
-  remove <Name>           Remove a profile launcher and shortcuts (Phase 2)
-  import-default <Name>   Import existing default Claude Desktop profile (Phase 2)
+Planned Commands (Phases 3-4):
   oauth-router <action>   Manage claude:// OAuth router: on | off | status (Phase 3)
   config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and CLI shims (Phase 4)
   clean [--purge-data]    Remove all claude-fix artifacts and restore registry (Phase 4)
@@ -75,6 +89,15 @@ function ConvertFrom-CliArgumentList {
     $asJson = $false
     $installRoot = Join-Path $env:USERPROFILE '.claude-fix'
     $profilesRoot = Join-Path $env:APPDATA 'Claude-Profiles'
+    $color = ''
+    $claudeConfigDir = ''
+    $userDataDir = ''
+    $sourceDir = ''
+    $isolateLocalAppData = $false
+    $noDesktop = $false
+    $purgeData = $false
+    $startMenuDir = [System.Environment]::GetFolderPath('Programs')
+    $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
 
     for ($i = 0; $i -lt $RawArgs.Count; $i++) {
@@ -83,31 +106,70 @@ function ConvertFrom-CliArgumentList {
             '^(--json|-Json)$' {
                 $asJson = $true
             }
+            '^(--isolate-localappdata|-IsolateLocalAppData)$' {
+                $isolateLocalAppData = $true
+            }
+            '^(--no-desktop|-NoDesktop)$' {
+                $noDesktop = $true
+            }
+            '^(--purge-data|-PurgeData)$' {
+                $purgeData = $true
+            }
             '^(--install-root|-InstallRoot)$' {
-                if (($i + 1) -ge $RawArgs.Count) {
-                    throw 'Option --install-root requires a path value.'
-                }
-                $i++
-                $installRoot = $RawArgs[$i]
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --install-root requires a path value.' }
+                $i++; $installRoot = $RawArgs[$i]
             }
             '^(--profiles-root|-ProfilesRoot)$' {
-                if (($i + 1) -ge $RawArgs.Count) {
-                    throw 'Option --profiles-root requires a path value.'
-                }
-                $i++
-                $profilesRoot = $RawArgs[$i]
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --profiles-root requires a path value.' }
+                $i++; $profilesRoot = $RawArgs[$i]
+            }
+            '^(--color|-Color)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --color requires a #RRGGBB value.' }
+                $i++; $color = $RawArgs[$i]
+            }
+            '^(--claude-config-dir|-ClaudeConfigDir)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --claude-config-dir requires a path value.' }
+                $i++; $claudeConfigDir = $RawArgs[$i]
+            }
+            '^(--user-data-dir|-UserDataDir)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --user-data-dir requires a path value.' }
+                $i++; $userDataDir = $RawArgs[$i]
+            }
+            '^(--source-dir|-SourceDir)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --source-dir requires a path value.' }
+                $i++; $sourceDir = $RawArgs[$i]
+            }
+            '^(--start-menu-dir|-StartMenuDir)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --start-menu-dir requires a path value.' }
+                $i++; $startMenuDir = $RawArgs[$i]
+            }
+            '^(--desktop-dir|-DesktopDir)$' {
+                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --desktop-dir requires a path value.' }
+                $i++; $desktopDir = $RawArgs[$i]
             }
             default {
+                if ($arg.StartsWith('--')) {
+                    throw ("Unknown option: '{0}'" -f $arg)
+                }
                 $positional.Add($arg) | Out-Null
             }
         }
     }
 
     return [pscustomobject]@{
-        AsJson       = $asJson
-        InstallRoot  = $installRoot
-        ProfilesRoot = $profilesRoot
-        Positional   = @($positional.ToArray())
+        AsJson              = $asJson
+        InstallRoot         = $installRoot
+        ProfilesRoot        = $profilesRoot
+        Color               = $color
+        ClaudeConfigDir     = $claudeConfigDir
+        UserDataDir         = $userDataDir
+        SourceDir           = $sourceDir
+        IsolateLocalAppData = $isolateLocalAppData
+        NoDesktop           = $noDesktop
+        PurgeData           = $purgeData
+        StartMenuDir        = $startMenuDir
+        DesktopDir          = $desktopDir
+        Positional          = @($positional.ToArray())
     }
 }
 
@@ -138,6 +200,7 @@ function Get-ProfileStatusEntry {
             IsolateLocalAppData = [bool]$prof.isolateLocalAppData
             ClaudeConfigDir     = $prof.claudeConfigDir
             Color               = [string]$prof.color
+            LauncherExePath     = $prof.launcherExePath
         }) | Out-Null
     }
     return @($rows.ToArray())
@@ -174,6 +237,117 @@ function Invoke-ClaudeFixCli {
     $paths = Get-ClaudeFixPath -InstallRoot $opts.InstallRoot -ProfilesRoot $opts.ProfilesRoot
 
     switch ($normalizedCmd) {
+        'create' {
+            if ($opts.Positional.Count -eq 0) {
+                Write-Host 'Usage: claude-fix create <Name...> [--color <#Hex>] [--claude-config-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
+                return 2
+            }
+            if ($opts.Positional.Count -gt 1 -and (
+                    -not [string]::IsNullOrWhiteSpace($opts.Color) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.ClaudeConfigDir) -or
+                    -not [string]::IsNullOrWhiteSpace($opts.UserDataDir)
+                )) {
+                Write-Error 'Options --color, --claude-config-dir, and --user-data-dir can only be used when creating a single profile.'
+                return 2
+            }
+
+            try {
+                foreach ($profileName in $opts.Positional) {
+                    $res = New-ClaudeFixManagedProfile `
+                        -Name $profileName `
+                        -InstallRoot $paths.InstallRoot `
+                        -ProfilesRoot $paths.ProfilesRoot `
+                        -UserDataDir $opts.UserDataDir `
+                        -IsolateLocalAppData:$opts.IsolateLocalAppData `
+                        -ClaudeConfigDir $opts.ClaudeConfigDir `
+                        -Color $opts.Color `
+                        -NoDesktop:$opts.NoDesktop `
+                        -StartMenuProgramsDir $opts.StartMenuDir `
+                        -DesktopDir $opts.DesktopDir `
+                        -CSharpSourceRoot $script:CSharpSourceRoot
+
+                    $p = $res.Profile
+                    Write-Host ("Created profile '{0}' (slug: {1})" -f $p.name, $p.slug) -ForegroundColor Green
+                    Write-Host ("  Data Dir:  {0}" -f $p.userDataDir)
+                    Write-Host ("  Launcher:  {0}" -f $p.launcherExePath)
+                    Write-Host ("  Icon:      {0} ({1})" -f $p.iconPath, $p.color)
+                    foreach ($lnk in @($res.Artifacts.Shortcuts.CreatedPaths)) {
+                        Write-Host ("  Shortcut:  {0}" -f $lnk)
+                    }
+                }
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
+        'remove' {
+            if ($opts.Positional.Count -ne 1) {
+                Write-Host 'Usage: claude-fix remove <Name> [--purge-data]' -ForegroundColor Yellow
+                return 2
+            }
+
+            try {
+                $res = Remove-ClaudeFixManagedProfile `
+                    -NameOrSlug $opts.Positional[0] `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -PurgeData:$opts.PurgeData `
+                    -StartMenuProgramsDir $opts.StartMenuDir `
+                    -DesktopDir $opts.DesktopDir
+
+                Write-Host ("Removed profile '{0}' (slug: {1})." -f $res.Profile.name, $res.Profile.slug) -ForegroundColor Green
+                if ($res.PurgedData) {
+                    Write-Host ("  Purged profile data directory: {0}" -f $res.Profile.userDataDir)
+                }
+                else {
+                    Write-Host ("  Preserved profile data at: {0} (pass --purge-data to delete)" -f $res.Profile.userDataDir)
+                }
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
+        'import-default' {
+            if ($opts.Positional.Count -ne 1) {
+                Write-Host 'Usage: claude-fix import-default <Name> [--color <#Hex>] [--isolate-localappdata] [--no-desktop] [--source-dir <Path>]' -ForegroundColor Yellow
+                return 2
+            }
+
+            try {
+                $res = Import-ClaudeFixDefaultProfile `
+                    -Name $opts.Positional[0] `
+                    -SourceDataDir $opts.SourceDir `
+                    -InstallRoot $paths.InstallRoot `
+                    -ProfilesRoot $paths.ProfilesRoot `
+                    -IsolateLocalAppData:$opts.IsolateLocalAppData `
+                    -Color $opts.Color `
+                    -NoDesktop:$opts.NoDesktop `
+                    -StartMenuProgramsDir $opts.StartMenuDir `
+                    -DesktopDir $opts.DesktopDir `
+                    -CSharpSourceRoot $script:CSharpSourceRoot
+
+                $p = $res.Profile
+                Write-Host ("Imported default profile ({0}) into '{1}' (slug: {2})" -f $res.SourceKind, $p.name, $p.slug) -ForegroundColor Green
+                Write-Host ("  Source:    {0} (unchanged)" -f $res.SourcePath)
+                Write-Host ("  Data Dir:  {0} ({1} file(s) copied)" -f $p.userDataDir, $res.FilesCopied)
+                Write-Host ("  Launcher:  {0}" -f $p.launcherExePath)
+                foreach ($lnk in @($res.Artifacts.Shortcuts.CreatedPaths)) {
+                    Write-Host ("  Shortcut:  {0}" -f $lnk)
+                }
+                return 0
+            }
+            catch {
+                Write-Error $_.Exception.Message
+                return 1
+            }
+        }
+
         'doctor' {
             $report = Invoke-ClaudeFixDoctor `
                 -InstallRoot $paths.InstallRoot `
@@ -212,6 +386,7 @@ function Invoke-ClaudeFixCli {
                 $cfgDir = if (-not [string]::IsNullOrWhiteSpace([string]$r.ClaudeConfigDir)) { [string]$r.ClaudeConfigDir } else { '<default>' }
                 Write-Host ('- {0} ({1}) [{2}]{3}' -f $r.Name, $r.Slug, $statusText, $lastTag)
                 Write-Host ('    Data:            {0}' -f $r.UserDataDir)
+                Write-Host ('    Launcher:        {0}' -f $r.LauncherExePath)
                 Write-Host ('    CLAUDE_CONFIG:   {0}' -f $cfgDir)
                 Write-Host ('    Color:           {0} | IsolateLocalAppData: {1}' -f $r.Color, $r.IsolateLocalAppData)
             }
@@ -256,18 +431,6 @@ function Invoke-ClaudeFixCli {
             return 0
         }
 
-        'create' {
-            Write-Host "Command 'create' is planned for Phase 2 (C# WinExe launchers, icons, and shortcuts)." -ForegroundColor Yellow
-            return 2
-        }
-        'remove' {
-            Write-Host "Command 'remove' is planned for Phase 2." -ForegroundColor Yellow
-            return 2
-        }
-        'import-default' {
-            Write-Host "Command 'import-default' is planned for Phase 2." -ForegroundColor Yellow
-            return 2
-        }
         'oauth-router' {
             Write-Host "Command 'oauth-router' is planned for Phase 3 (claude:// OAuth router & registry registration)." -ForegroundColor Yellow
             return 2

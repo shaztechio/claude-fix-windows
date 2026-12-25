@@ -1,0 +1,313 @@
+// Copyright (c) 2026 Shazron Abdullah (shaztechio)
+// SPDX-License-Identifier: MIT
+
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using ClaudeFix.Shared;
+
+namespace ClaudeFix.Tests
+{
+    internal static class Win32Argv
+    {
+        [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CommandLineToArgvW(string lpCmdLine, out int pNumArgs);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        public static string[] Parse(string commandLine)
+        {
+            int count;
+            IntPtr ptr = CommandLineToArgvW(commandLine, out count);
+            if (ptr == IntPtr.Zero)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
+            try
+            {
+                string[] result = new string[count];
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr itemPtr = Marshal.ReadIntPtr(ptr, i * IntPtr.Size);
+                    result[i] = Marshal.PtrToStringUni(itemPtr);
+                }
+                return result;
+            }
+            finally
+            {
+                LocalFree(ptr);
+            }
+        }
+    }
+
+    internal static class SharedTests
+    {
+        private static int _passed = 0;
+        private static int _failed = 0;
+
+        private static int Main()
+        {
+            Run("EscapeCommandLineArgument round-trips tricky paths and OAuth strings via CommandLineToArgvW", TestWin32ArgvRoundTrip);
+            Run("EscapeCommandLineArgument rejects NUL, CR, and LF control characters", TestEscapeRejectsControlChars);
+            Run("IsValidClaudeUri accepts valid OAuth/connector URIs and rejects unsafe inputs (SEC-W1)", TestValidateClaudeUri);
+            Run("BuildClaudeArguments inserts -- delimiter before claude:// URI", TestBuildClaudeArguments);
+            Run("CreateStartInfo preserves shared launch semantics and optional env vars", TestCreateStartInfo);
+            Run("JsonStore persists and reloads config.json and state.json cleanly", TestJsonStoreRoundTrip);
+            Run("ClaudePathResolver follows ManualOverride > Alias > MsixDirect > Legacy priority", TestClaudePathResolverPriority);
+
+            Console.WriteLine();
+            Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
+            return _failed == 0 ? 0 : 1;
+        }
+
+        private static void Run(string name, Action test)
+        {
+            try
+            {
+                test();
+                _passed++;
+                Console.WriteLine("[PASS] " + name);
+            }
+            catch (Exception ex)
+            {
+                _failed++;
+                Console.Error.WriteLine("[FAIL] " + name);
+                Console.Error.WriteLine("       " + ex.Message);
+            }
+        }
+
+        private static void AssertEqual(object expected, object actual, string message)
+        {
+            if (!Equals(expected, actual))
+            {
+                throw new Exception(string.Format("{0} (expected: '{1}', actual: '{2}')", message, expected, actual));
+            }
+        }
+
+        private static void AssertTrue(bool condition, string message)
+        {
+            if (!condition)
+            {
+                throw new Exception(message);
+            }
+        }
+
+        private static void AssertThrows<TException>(Action action, string message) where TException : Exception
+        {
+            try
+            {
+                action();
+            }
+            catch (TException)
+            {
+                return;
+            }
+            throw new Exception("Expected " + typeof(TException).Name + " for: " + message);
+        }
+
+        private static void TestWin32ArgvRoundTrip()
+        {
+            string[] cases = new string[]
+            {
+                @"C:\Users\Alice\AppData\Roaming\Claude-Profiles\work",
+                @"C:\Temp\Profile With Spaces\Trailing\",
+                @"C:\Temp\Bracket[1]\Double\\",
+                @"C:\Weird\""Quoted""\Path\",
+                "claude://oauth/callback?code=abc&state=123^456%20&scope=read%3Aall",
+                "claude://evil\" --gpu-launcher=\"cmd.exe /c calc.exe"
+            };
+
+            for (int i = 0; i < cases.Length; i++)
+            {
+                string raw = cases[i];
+                string qDir = ProcessLauncher.EscapeCommandLineArgument(raw, true);
+                string qArg = ProcessLauncher.EscapeCommandLineArgument(raw, true);
+                string cmdLine = "\"C:\\App\\Claude.exe\" --user-data-dir=" + qDir + " -- " + qArg;
+
+                string[] parsed = Win32Argv.Parse(cmdLine);
+                AssertEqual(4, parsed.Length, "Argument count mismatch for case " + i);
+                AssertEqual(@"C:\App\Claude.exe", parsed[0], "argv[0] mismatch");
+                AssertEqual("--user-data-dir=" + raw, parsed[1], "argv[1] mismatch for case " + i);
+                AssertEqual("--", parsed[2], "argv[2] delimiter mismatch");
+                AssertEqual(raw, parsed[3], "argv[3] mismatch for case " + i);
+            }
+        }
+
+        private static void TestEscapeRejectsControlChars()
+        {
+            AssertThrows<ArgumentException>(() => ProcessLauncher.EscapeCommandLineArgument("abc\ndef", true), "LF");
+            AssertThrows<ArgumentException>(() => ProcessLauncher.EscapeCommandLineArgument("abc\rdef", true), "CR");
+            AssertThrows<ArgumentException>(() => ProcessLauncher.EscapeCommandLineArgument("abc\0def", true), "NUL");
+        }
+
+        private static void TestValidateClaudeUri()
+        {
+            AssertTrue(ProcessLauncher.IsValidClaudeUri("claude://oauth/callback?code=123&state=xyz"), "OAuth callback URI");
+            AssertTrue(ProcessLauncher.IsValidClaudeUri("CLAUDE://connector/gmail?token=a%2Bb"), "Uppercase scheme");
+            AssertTrue(ProcessLauncher.IsValidClaudeUri("claude://claude-fix-spike-test"), "Simple host URI");
+
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri(null), "null");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri(""), "empty");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("https://claude.ai"), "https scheme");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("file:///C:/Windows/win.ini"), "file scheme");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude:opaque-no-slashes"), "missing //");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host --gpu-launcher=calc"), "embedded space");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host\tbad"), "embedded tab");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host\n--inspect"), "embedded LF");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("claude://host\0bad"), "embedded NUL");
+            AssertTrue(!ProcessLauncher.IsValidClaudeUri("--gpu-launcher=calc.exe"), "bare flag");
+        }
+
+        private static void TestBuildClaudeArguments()
+        {
+            string noUri = ProcessLauncher.BuildClaudeArguments(@"C:\Profiles\Work", null);
+            AssertEqual("--user-data-dir=\"C:\\Profiles\\Work\"", noUri, "No-URI args mismatch");
+
+            string withUri = ProcessLauncher.BuildClaudeArguments(@"C:\Profiles\Work", "claude://oauth/callback?code=1&state=2");
+            AssertEqual("--user-data-dir=\"C:\\Profiles\\Work\" -- \"claude://oauth/callback?code=1&state=2\"", withUri, "With-URI args mismatch");
+
+            AssertThrows<ArgumentException>(
+                () => ProcessLauncher.BuildClaudeArguments(@"C:\Profiles\Work", "https://evil.example"),
+                "Reject non-claude URI in BuildClaudeArguments");
+        }
+
+        private static void TestCreateStartInfo()
+        {
+            ProfileConfig isolated = new ProfileConfig
+            {
+                Name = "Work",
+                Slug = "work",
+                UserDataDir = @"C:\Profiles\work",
+                IsolateLocalAppData = true,
+                LocalAppDataDir = @"C:\Profiles\work\LocalAppData",
+                ClaudeConfigDir = @"C:\Users\Test\.claude-work"
+            };
+
+            ProcessStartInfo psi = ProcessLauncher.CreateStartInfo(@"C:\WinApps\claude-desktop.exe", isolated, "claude://oauth/callback?x=1");
+            AssertEqual(false, psi.UseShellExecute, "UseShellExecute must be false");
+            AssertEqual(@"C:\WinApps\claude-desktop.exe", psi.FileName, "FileName mismatch");
+            AssertEqual(@"C:\Users\Test\.claude-work", psi.EnvironmentVariables["CLAUDE_CONFIG_DIR"], "CLAUDE_CONFIG_DIR mismatch");
+            AssertEqual(@"C:\Profiles\work\LocalAppData", psi.EnvironmentVariables["LOCALAPPDATA"], "LOCALAPPDATA mismatch");
+
+            ProfileConfig standard = new ProfileConfig
+            {
+                Name = "Personal",
+                Slug = "personal",
+                UserDataDir = @"C:\Profiles\personal",
+                IsolateLocalAppData = false,
+                LocalAppDataDir = @"C:\ShouldNotBeApplied"
+            };
+
+            string originalLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            ProcessStartInfo psi2 = ProcessLauncher.CreateStartInfo(@"C:\WinApps\claude-desktop.exe", standard, null);
+            AssertEqual(originalLocalAppData, psi2.EnvironmentVariables["LOCALAPPDATA"], "LOCALAPPDATA must stay inherited when IsolateLocalAppData is false");
+        }
+
+        private static void TestJsonStoreRoundTrip()
+        {
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-cs-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpRoot);
+            try
+            {
+                string cfgPath = Path.Combine(tmpRoot, "config.json");
+                string statePath = Path.Combine(tmpRoot, "state.json");
+
+                ClaudeFixConfig cfg = new ClaudeFixConfig();
+                cfg.ClaudeExePath = @"C:\Custom\Claude.exe";
+                cfg.ProfilesRoot = Path.Combine(tmpRoot, "Profiles");
+                cfg.Profiles.Add(new ProfileConfig
+                {
+                    Name = "Work",
+                    Slug = "work",
+                    UserDataDir = Path.Combine(tmpRoot, "Profiles\\work"),
+                    IsolateLocalAppData = false,
+                    Color = "#4A90D9"
+                });
+
+                JsonStore.SaveConfigAtomic(cfgPath, cfg);
+                // Second save verifies File.Replace overwrite path
+                JsonStore.SaveConfigAtomic(cfgPath, cfg);
+
+                ClaudeFixConfig loaded = JsonStore.LoadConfig(cfgPath);
+                AssertEqual(1, loaded.SchemaVersion, "SchemaVersion mismatch");
+                AssertEqual(@"C:\Custom\Claude.exe", loaded.ClaudeExePath, "ClaudeExePath mismatch");
+                AssertEqual(1, loaded.Profiles.Count, "Profiles count mismatch");
+
+                ProfileConfig found = JsonStore.FindProfile(loaded, "WORK");
+                AssertTrue(found != null, "FindProfile should match case-insensitively");
+                AssertEqual("work", found.Slug, "Slug mismatch");
+
+                ClaudeFixState state = JsonStore.UpdateLastUsedProfile(statePath, "work");
+                AssertEqual("work", state.LastUsedProfile, "Updated LastUsedProfile mismatch");
+                ClaudeFixState stateReloaded = JsonStore.LoadState(statePath);
+                AssertEqual("work", stateReloaded.LastUsedProfile, "Reloaded LastUsedProfile mismatch");
+
+                AssertTrue(JsonStore.IsValidSlug("work-1"), "Valid slug");
+                AssertTrue(!JsonStore.IsValidSlug("Work"), "Uppercase invalid");
+                AssertTrue(!JsonStore.IsValidSlug("../evil"), "Traversal invalid");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot))
+                {
+                    Directory.Delete(tmpRoot, true);
+                }
+            }
+        }
+
+        private static void TestClaudePathResolverPriority()
+        {
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-res-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpRoot);
+            try
+            {
+                string winApps = Path.Combine(tmpRoot, "WinApps");
+                string legacyRoot = Path.Combine(tmpRoot, "AnthropicClaude");
+                string pfWinApps = Path.Combine(tmpRoot, "PFWinApps");
+                Directory.CreateDirectory(winApps);
+                Directory.CreateDirectory(Path.Combine(legacyRoot, "app-0.9.0"));
+                Directory.CreateDirectory(Path.Combine(legacyRoot, "app-0.10.1"));
+                Directory.CreateDirectory(Path.Combine(pfWinApps, "Claude_3.0.0.0_x64__abc\\app"));
+                Directory.CreateDirectory(Path.Combine(pfWinApps, "Claude_19.56994.1.0_x64__abc\\app"));
+
+                string legLow = Path.Combine(legacyRoot, "app-0.9.0\\Claude.exe");
+                string legHigh = Path.Combine(legacyRoot, "app-0.10.1\\Claude.exe");
+                string msixLow = Path.Combine(pfWinApps, "Claude_3.0.0.0_x64__abc\\app\\Claude.exe");
+                string msixHigh = Path.Combine(pfWinApps, "Claude_19.56994.1.0_x64__abc\\app\\Claude.exe");
+                string aliasOld = Path.Combine(winApps, "Claude.exe");
+                string aliasNew = Path.Combine(winApps, "claude-desktop.exe");
+                string customExe = Path.Combine(tmpRoot, "CustomClaude.exe");
+
+                File.WriteAllText(legLow, "");
+                File.WriteAllText(legHigh, "");
+                AssertEqual(legHigh, ClaudePathResolver.ResolveExecutable(null, winApps, legacyRoot, pfWinApps), "Legacy highest version");
+
+                File.WriteAllText(msixLow, "");
+                File.WriteAllText(msixHigh, "");
+                AssertEqual(msixHigh, ClaudePathResolver.ResolveExecutable(null, winApps, legacyRoot, pfWinApps), "MSIX highest version over Legacy");
+
+                File.WriteAllText(aliasOld, "");
+                AssertEqual(aliasOld, ClaudePathResolver.ResolveExecutable(null, winApps, legacyRoot, pfWinApps), "Claude.exe alias over MsixDirect");
+
+                File.WriteAllText(aliasNew, "");
+                AssertEqual(aliasNew, ClaudePathResolver.ResolveExecutable(null, winApps, legacyRoot, pfWinApps), "claude-desktop.exe over Claude.exe alias");
+
+                File.WriteAllText(customExe, "");
+                ClaudeFixConfig cfg = new ClaudeFixConfig { ClaudeExePath = customExe };
+                AssertEqual(customExe, ClaudePathResolver.ResolveExecutable(cfg, winApps, legacyRoot, pfWinApps), "Manual override over everything");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot))
+                {
+                    Directory.Delete(tmpRoot, true);
+                }
+            }
+        }
+    }
+}
