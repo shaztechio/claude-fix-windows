@@ -78,11 +78,58 @@ claude-fix list
 claude-fix status
 
 # Pair a profile with its own Claude Code CLI config directory (creates `claude-work` command)
-claude-fix config-dir Work "%USERPROFILE%\.claude-work"
+claude-fix config-dir Work "$env:USERPROFILE\.claude-work"
 claude-work
 
 # Check your setup if something isn't working
 claude-fix doctor
+```
+
+### Using with Claude Code CLI (Multiple Accounts)
+
+By default, the Claude Code CLI stores credentials, settings, and MCP config in a single folder (`~/.claude`), so switching accounts requires logging out and back in. Pairing each profile with its own `CLAUDE_CONFIG_DIR` creates dedicated `claude-<slug>` commands on your `PATH` (and passes the same `CLAUDE_CONFIG_DIR` into that profile's Claude Desktop window).
+
+**1. Pair profiles with separate config directories** (at creation time or on existing profiles):
+
+```powershell
+# Pair when creating new profiles
+claude-fix create Work --claude-config-dir "$env:USERPROFILE\.claude-work"
+claude-fix create Personal --claude-config-dir "$env:USERPROFILE\.claude-personal"
+
+# Or pair existing profiles later
+claude-fix config-dir Work "$env:USERPROFILE\.claude-work"
+claude-fix config-dir Personal "$env:USERPROFILE\.claude-personal"
+```
+
+> In Command Prompt (`cmd.exe`), use `%USERPROFILE%\.claude-work` instead of `$env:USERPROFILE\.claude-work`. If `claude` is not auto-detected on `PATH`, pass `--cli-path "C:\path\to\claude.exe"`.
+
+**2. Run Claude Code CLI per account** (all flags and arguments are forwarded verbatim, and your default `claude` command stays untouched):
+
+```powershell
+# First time in each command, sign in with the matching account:
+cd C:\Projects\company-app
+claude-work            # uses %USERPROFILE%\.claude-work (Work account)
+
+# In another terminal tab at the same time:
+cd C:\Projects\side-project
+claude-personal        # uses %USERPROFILE%\.claude-personal (Personal account)
+
+# Regular Claude Code CLI flags work identically:
+claude-work -p "Summarize the git diff"
+claude-personal --resume
+```
+
+**3. Back up, restore, or unpair:**
+
+```powershell
+# Export both the Work Desktop profile and its paired Claude Code config
+claude-fix export Work "C:\Backups\work-full.zip" --include-claude-config
+
+# Restore both later (or on another PC)
+claude-fix import "C:\Backups\work-full.zip" Work --claude-config-dir "$env:USERPROFILE\.claude-work"
+
+# Unpair and remove the `claude-work` shim (keeps your files intact)
+claude-fix config-dir Work default
 ```
 
 ### CLI Command Reference
