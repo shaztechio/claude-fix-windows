@@ -1279,6 +1279,28 @@ function Remove-ClaudeFixUserPath {
     return $true
 }
 
+function Test-IsWinGetPackagePath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path,
+
+        [string]$LocalAppData = $env:LOCALAPPDATA
+    )
+    if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($LocalAppData)) {
+        return $false
+    }
+    try {
+        $normPath = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($Path))
+        $wingetPkgs = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath((Join-Path $LocalAppData 'Microsoft\WinGet\Packages')))
+        return $normPath.StartsWith(($wingetPkgs + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    catch {
+        Write-Verbose ("Could not inspect WinGet package path '{0}': {1}" -f $Path, $_.Exception.Message)
+        return $false
+    }
+}
+
 function Invoke-ClaudeFixUninstall {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -1485,6 +1507,9 @@ function Invoke-ClaudeFixUninstall {
     }
 
     Write-Host 'Uninstall complete.' -ForegroundColor Green
+    if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot) -and (Test-IsWinGetPackagePath -Path $PSScriptRoot)) {
+        Write-Host '[winget] Detected WinGet installation. Run "winget uninstall shaztechio.ClaudeFix" to finish removing the WinGet package.' -ForegroundColor Yellow
+    }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

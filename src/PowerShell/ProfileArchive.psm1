@@ -1516,6 +1516,9 @@ function Import-ClaudeFixProfile {
                 $cliCheck = Resolve-ClaudeCodeCli
                 if ($cliCheck.Found) {
                     $shimResult = New-ProfileCliShim -Slug ([string]$profileObj.slug) -ClaudeConfigDir $normCliCfg -BinDir $paths.BinDir -CliPath $cliCheck.Path
+                    if ($null -ne $shimResult -and $shimResult.Created) {
+                        $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
+                    }
                 }
             }
 
@@ -1565,6 +1568,9 @@ function Import-ClaudeFixProfile {
                 $cliCheck = Resolve-ClaudeCodeCli
                 if ($cliCheck.Found) {
                     $shimResult = New-ProfileCliShim -Slug ([string]$profileObj.slug) -ClaudeConfigDir ([string]$profileObj.claudeConfigDir) -BinDir $paths.BinDir -CliPath $cliCheck.Path
+                    if ($null -ne $shimResult -and $shimResult.Created) {
+                        $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
+                    }
                 }
             }
 

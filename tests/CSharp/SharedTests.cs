@@ -61,6 +61,7 @@ namespace ClaudeFix.Tests
             Run("ClaudePathResolver follows ManualOverride > Alias > MsixDirect > Legacy priority", TestClaudePathResolverPriority);
             Run("ProfileDetector probes lockfile, selects auto-route, computes picker default, and redacts URI query", TestProfileDetector);
             Run("TaskbarIdentity builds valid AppUserModelID, RelaunchCommand, DisplayName, and IconResource", TestTaskbarIdentityHelpers);
+            Run("CliHelper resolves sibling/app entry scripts, strips extended prefixes, and escapes PowerShell args", TestCliHelper);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -406,6 +407,63 @@ namespace ClaudeFix.Tests
                 if (File.Exists(tmpIcon))
                 {
                     File.Delete(tmpIcon);
+                }
+            }
+        }
+
+        private static void TestCliHelper()
+        {
+            AssertEqual(@"C:\Users\Test\claude-fix.exe", CliHelper.StripExtendedPathPrefix(@"\\?\C:\Users\Test\claude-fix.exe"), "Strip \\\\?\\ prefix");
+            AssertEqual(@"\\server\share\claude-fix.exe", CliHelper.StripExtendedPathPrefix(@"\\?\UNC\server\share\claude-fix.exe"), "Strip \\\\?\\UNC\\ prefix");
+            AssertTrue(File.Exists(CliHelper.ResolvePowerShellExecutable()), "Inbox powershell.exe should exist");
+
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-cli-test-" + Guid.NewGuid().ToString("N"));
+            string directDir = Path.Combine(tmpRoot, "direct");
+            string binAppRoot = Path.Combine(tmpRoot, "binapp");
+            string binDir = Path.Combine(binAppRoot, "bin");
+            string appDir = Path.Combine(binAppRoot, "app");
+            string emptyDir = Path.Combine(tmpRoot, "empty");
+            Directory.CreateDirectory(directDir);
+            Directory.CreateDirectory(binDir);
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(emptyDir);
+
+            try
+            {
+                string directScript = Path.Combine(directDir, "claude-fix.ps1");
+                string directExe = Path.Combine(directDir, "claude-fix.exe");
+                File.WriteAllText(directScript, "");
+                File.WriteAllText(directExe, "");
+                AssertEqual(directScript, CliHelper.ResolveEntryScriptPath(directExe), "Direct sibling script resolution");
+
+                string appScript = Path.Combine(appDir, "claude-fix.ps1");
+                string binExe = Path.Combine(binDir, "claude-fix.exe");
+                File.WriteAllText(appScript, "");
+                File.WriteAllText(binExe, "");
+                AssertEqual(appScript, CliHelper.ResolveEntryScriptPath(binExe), "bin\\ -> ..\\app\\ script resolution");
+
+                string emptyExe = Path.Combine(emptyDir, "claude-fix.exe");
+                File.WriteAllText(emptyExe, "");
+                AssertTrue(CliHelper.ResolveEntryScriptPath(emptyExe) == null, "Missing script should return null");
+
+                string psArgs = CliHelper.BuildPowerShellArguments(directScript, new string[] { "create", "Work & Co", "--user-data-dir", @"C:\Profiles\Trailing\" });
+                string[] parsed = Win32Argv.Parse("\"powershell.exe\" " + psArgs);
+                AssertEqual(10, parsed.Length, "PowerShell arg count mismatch");
+                AssertEqual("-NoProfile", parsed[1], "Arg 1");
+                AssertEqual("-ExecutionPolicy", parsed[2], "Arg 2");
+                AssertEqual("Bypass", parsed[3], "Arg 3");
+                AssertEqual("-File", parsed[4], "Arg 4");
+                AssertEqual(directScript, parsed[5], "Arg 5 script");
+                AssertEqual("create", parsed[6], "Arg 6");
+                AssertEqual("Work & Co", parsed[7], "Arg 7");
+                AssertEqual("--user-data-dir", parsed[8], "Arg 8");
+                AssertEqual(@"C:\Profiles\Trailing\", parsed[9], "Arg 9 trailing backslash");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot))
+                {
+                    Directory.Delete(tmpRoot, true);
                 }
             }
         }

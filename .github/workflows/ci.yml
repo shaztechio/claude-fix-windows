@@ -110,3 +110,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "C# tests failed with exit code $LASTEXITCODE."
           }
+
+      - name: Compile and smoke-test claude-fix.exe CLI wrapper
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sharedCs = @(Get-ChildItem -Path './src/CSharp/Shared' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $cliSrc = (Resolve-Path './src/CSharp/Cli/Program.cs').Path
+          $stageDir = Join-Path $env:RUNNER_TEMP 'cli-smoke'
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+          Copy-Item -LiteralPath './claude-fix.ps1' -Destination (Join-Path $stageDir 'claude-fix.ps1') -Force
+          Copy-Item -LiteralPath './src' -Destination (Join-Path $stageDir 'src') -Recurse -Force
+          $cliExe = Join-Path $stageDir 'claude-fix.exe'
+          & $csc /nologo /target:exe /optimize+ /out:$cliExe /r:System.Runtime.Serialization.dll /r:System.Xml.dll @sharedCs $cliSrc
+          if ($LASTEXITCODE -ne 0) {
+            throw "claude-fix.exe compilation failed with exit code $LASTEXITCODE."
+          }
+          $ver = & $cliExe --version
+          if ($LASTEXITCODE -ne 0 -or ($ver -join "`n") -notmatch 'claude-fix-windows') {
+            throw "claude-fix.exe --version smoke test failed (exit=$LASTEXITCODE, out=$ver)."
+          }
+          Write-Host "claude-fix.exe smoke test passed: $ver"

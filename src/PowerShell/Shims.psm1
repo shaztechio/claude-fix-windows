@@ -293,6 +293,168 @@ function New-ClaudeFixMainShim {
     }
 }
 
+function Add-ClaudeFixPathSegment {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$PathValue,
+
+        [Parameter(Mandatory = $true)]
+        [string]$EntryToAdd
+    )
+    $entryRawNorm = Format-NormalizedPath -Path $EntryToAdd
+    $entryExpNorm = Format-NormalizedPath -Path ([System.Environment]::ExpandEnvironmentVariables($EntryToAdd))
+
+    $segments = New-Object 'System.Collections.Generic.List[string]'
+    $alreadyPresent = $false
+
+    if (-not [string]::IsNullOrEmpty($PathValue)) {
+        foreach ($seg in ($PathValue -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($seg)) {
+                continue
+            }
+            $segRawNorm = Format-NormalizedPath -Path $seg
+            $segExpNorm = Format-NormalizedPath -Path ([System.Environment]::ExpandEnvironmentVariables($seg))
+            if (
+                [string]::Equals($segRawNorm, $entryRawNorm, [System.StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($segRawNorm, $entryExpNorm, [System.StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($segExpNorm, $entryExpNorm, [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
+                $alreadyPresent = $true
+            }
+            $segments.Add($seg) | Out-Null
+        }
+    }
+
+    if ($alreadyPresent) {
+        return [pscustomobject]@{
+            Changed = $false
+            Value   = ($segments -join ';')
+        }
+    }
+
+    $segments.Add($EntryToAdd) | Out-Null
+    return [pscustomobject]@{
+        Changed = $true
+        Value   = ($segments -join ';')
+    }
+}
+
+function Send-UserPathBroadcast {
+    try {
+        if (-not ('ClaudeFixShims.NativeMethods' -as [type])) {
+            Add-Type -Namespace 'ClaudeFixShims' -Name 'NativeMethods' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd,
+    uint Msg,
+    System.UIntPtr wParam,
+    string lParam,
+    uint fuFlags,
+    uint uTimeout,
+    out System.UIntPtr lpdwResult);
+'@
+        }
+        $result = [System.UIntPtr]::Zero
+        $null = [ClaudeFixShims.NativeMethods]::SendMessageTimeout(
+            [System.IntPtr]0xFFFF,
+            0x001A, # WM_SETTINGCHANGE
+            [System.UIntPtr]::Zero,
+            'Environment',
+            0x0002, # SMTO_ABORTIFHUNG
+            5000,
+            [ref]$result
+        )
+    }
+    catch {
+        Write-Verbose ("Could not broadcast WM_SETTINGCHANGE: {0}" -f $_.Exception.Message)
+    }
+}
+
+function Initialize-ClaudeFixUserPath {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$BinDir = (Get-ClaudeFixPath).BinDir,
+
+        [string]$EnvironmentSubKey = 'Environment',
+
+        [switch]$Force
+    )
+    if ([string]::IsNullOrWhiteSpace($BinDir)) {
+        return [pscustomobject]@{
+            Changed            = $false
+            Skipped            = $true
+            SessionPathUpdated = $false
+            Entry              = ''
+            ValueKind          = $null
+        }
+    }
+
+    $defaultBinDir = Format-NormalizedPath -Path (Join-Path $env:USERPROFILE '.claude-fix\bin')
+    $normBin = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($BinDir))
+    $isDefaultBin = [string]::Equals($normBin, $defaultBinDir, [System.StringComparison]::OrdinalIgnoreCase)
+    $customSubKey = $PSBoundParameters.ContainsKey('EnvironmentSubKey') -and -not [string]::Equals($EnvironmentSubKey, 'Environment', [System.StringComparison]::OrdinalIgnoreCase)
+
+    # Guard against modifying the real user's PATH during isolated tests unless explicitly requested.
+    if (-not $isDefaultBin -and -not $customSubKey -and -not $Force) {
+        return [pscustomobject]@{
+            Changed            = $false
+            Skipped            = $true
+            SessionPathUpdated = $false
+            Entry              = $normBin
+            ValueKind          = $null
+        }
+    }
+
+    $entryToken = if ($isDefaultBin) { '%USERPROFILE%\.claude-fix\bin' } else { $normBin }
+    $changed = $false
+    $valueKind = 'ExpandString'
+    $sessionPathUpdated = $false
+
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($EnvironmentSubKey)
+    try {
+        $currentVal = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($null -ne $currentVal) {
+            $kind = $envKey.GetValueKind('Path')
+            if ($kind -eq [Microsoft.Win32.RegistryValueKind]::String -and $entryToken -like '*%*') {
+                $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+            }
+        }
+        $valueKind = $kind.ToString()
+
+        $updated = Add-ClaudeFixPathSegment -PathValue ([string]$currentVal) -EntryToAdd $entryToken
+        if ($updated.Changed) {
+            if ($PSCmdlet.ShouldProcess(('HKCU:\{0} [Path]' -f $EnvironmentSubKey), ('Add {0} to User PATH' -f $entryToken))) {
+                $envKey.SetValue('Path', $updated.Value, $kind)
+                $changed = $true
+                if (-not $customSubKey) {
+                    Send-UserPathBroadcast
+                }
+            }
+        }
+    }
+    finally {
+        $envKey.Dispose()
+    }
+
+    if (-not $WhatIfPreference -and -not $customSubKey) {
+        $sessionCheck = Add-ClaudeFixPathSegment -PathValue $env:PATH -EntryToAdd $normBin
+        if ($sessionCheck.Changed) {
+            $env:PATH = $sessionCheck.Value
+            $sessionPathUpdated = $true
+        }
+    }
+
+    return [pscustomobject]@{
+        Changed            = $changed
+        Skipped            = $false
+        SessionPathUpdated = $sessionPathUpdated
+        Entry              = $entryToken
+        ValueKind          = $valueKind
+    }
+}
+
 function Set-ClaudeFixProfilePairing {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -340,6 +502,9 @@ function Set-ClaudeFixProfilePairing {
             -ClaudeConfigDir ([string]$updated.claudeConfigDir) `
             -BinDir $paths.BinDir `
             -CliPath $CliPath
+        if ($null -ne $shimResult -and $shimResult.Created) {
+            $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
+        }
     }
 
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
@@ -356,5 +521,7 @@ Export-ModuleMember -Function @(
     'New-ProfileCliShim',
     'Remove-ProfileCliShim',
     'New-ClaudeFixMainShim',
+    'Add-ClaudeFixPathSegment',
+    'Initialize-ClaudeFixUserPath',
     'Set-ClaudeFixProfilePairing'
 )
