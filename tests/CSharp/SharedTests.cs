@@ -59,6 +59,7 @@ namespace ClaudeFix.Tests
             Run("CreateStartInfo preserves shared launch semantics and optional env vars", TestCreateStartInfo);
             Run("JsonStore persists and reloads config.json and state.json cleanly", TestJsonStoreRoundTrip);
             Run("ClaudePathResolver follows ManualOverride > Alias > MsixDirect > Legacy priority", TestClaudePathResolverPriority);
+            Run("ProfileDetector probes lockfile, selects auto-route, computes picker default, and redacts URI query", TestProfileDetector);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -300,6 +301,63 @@ namespace ClaudeFix.Tests
                 File.WriteAllText(customExe, "");
                 ClaudeFixConfig cfg = new ClaudeFixConfig { ClaudeExePath = customExe };
                 AssertEqual(customExe, ClaudePathResolver.ResolveExecutable(cfg, winApps, legacyRoot, pfWinApps), "Manual override over everything");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot))
+                {
+                    Directory.Delete(tmpRoot, true);
+                }
+            }
+        }
+
+        private static void TestProfileDetector()
+        {
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-det-test-" + Guid.NewGuid().ToString("N"));
+            string dirWork = Path.Combine(tmpRoot, "work");
+            string dirPersonal = Path.Combine(tmpRoot, "personal");
+            Directory.CreateDirectory(dirWork);
+            Directory.CreateDirectory(dirPersonal);
+
+            try
+            {
+                ClaudeFixConfig cfg = new ClaudeFixConfig();
+                cfg.Profiles.Add(new ProfileConfig { Name = "Work", Slug = "work", UserDataDir = dirWork });
+                cfg.Profiles.Add(new ProfileConfig { Name = "Personal", Slug = "personal", UserDataDir = dirPersonal });
+
+                // 0 running -> auto-route returns null
+                List<ProfileRunningStatus> noneRunning = ProfileDetector.GetProfileStatuses(cfg);
+                AssertEqual(2, noneRunning.Count, "Expected 2 statuses");
+                AssertTrue(!noneRunning[0].IsRunning && !noneRunning[1].IsRunning, "Expected 0 running");
+                AssertTrue(ProfileDetector.SelectAutoRouteProfile(noneRunning) == null, "0 running should not auto-route");
+                AssertEqual(1, ProfileDetector.GetDefaultPickerIndex(noneRunning, "personal"), "Last-used stopped profile should be preselected");
+
+                string lockWork = Path.Combine(dirWork, "lockfile");
+                string lockPersonal = Path.Combine(dirPersonal, "lockfile");
+                File.WriteAllText(lockWork, "");
+                File.WriteAllText(lockPersonal, "");
+
+                // 1 running -> auto-route picks it
+                using (FileStream fsWork = new FileStream(lockWork, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    List<ProfileRunningStatus> oneRunning = ProfileDetector.GetProfileStatuses(cfg);
+                    AssertTrue(oneRunning[0].IsRunning && !oneRunning[1].IsRunning, "Expected only Work running");
+                    ProfileConfig autoTarget = ProfileDetector.SelectAutoRouteProfile(oneRunning);
+                    AssertTrue(autoTarget != null && autoTarget.Slug == "work", "Expected auto-route to work");
+
+                    // 2 running -> auto-route returns null, picker preselects last-used running profile
+                    using (FileStream fsPersonal = new FileStream(lockPersonal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        List<ProfileRunningStatus> twoRunning = ProfileDetector.GetProfileStatuses(cfg);
+                        AssertTrue(twoRunning[0].IsRunning && twoRunning[1].IsRunning, "Expected both running");
+                        AssertTrue(ProfileDetector.SelectAutoRouteProfile(twoRunning) == null, "2 running should not auto-route");
+                        AssertEqual(1, ProfileDetector.GetDefaultPickerIndex(twoRunning, "personal"), "Should preselect running last-used");
+                    }
+                }
+
+                // Safe URI summary strips OAuth query secrets
+                string summary = ProfileDetector.FormatSafeUriSummary("claude://oauth/callback?code=SUPER_SECRET&state=xyz#frag");
+                AssertEqual("claude://oauth/callback", summary, "Safe URI summary should strip query/fragment");
             }
             finally
             {
