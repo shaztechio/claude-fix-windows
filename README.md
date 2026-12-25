@@ -50,8 +50,9 @@ claude-fix export --default "C:\Backups\default.zip"
 claude-fix import "C:\Backups\default.zip" Personal
 claude-fix import "C:\Backups\work.zip" --default --replace --backup
 
-# Change a profile's taskbar & shortcut icon anytime (custom .png/.ico or badge color/letter)
+# Change a profile's taskbar & shortcut icon anytime (custom .png/.ico, official Claude icon, or badge color/letter)
 claude-fix icon Work "C:\path\to\company-logo.png"
+claude-fix icon Personal --default
 claude-fix icon Personal --color "#2EA8A8" --label "P"
 
 # See profiles, running state, and OAuth router status
@@ -76,7 +77,7 @@ claude-fix doctor
 | `claude-fix export <Profile\|--default> [ZipPath]` | Export a managed profile or the default Claude Desktop profile to a `.zip` archive, excluding regenerable caches by default (`--default`, `--include-cache`, `--include-claude-config`, `--source-dir`, `--force`, `--json`) |
 | `claude-fix import <ZipPath> [Name\|--default]` | Import a `.zip` archive as a managed profile or restore it to the default Claude Desktop profile (`--default`, `--replace`, `--backup`, `--backup-path`, `--target-dir`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`, `--json`) |
 | `claude-fix launch <Name>` | Launch a profile's isolated Claude Desktop window (alias: `open`) |
-| `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp` or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
+| `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp`/`.exe`, use the official Claude icon (`--default`), or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
 | `claude-fix list [--json]` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` |
 | `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
 | `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair a Claude Code `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>` commands |

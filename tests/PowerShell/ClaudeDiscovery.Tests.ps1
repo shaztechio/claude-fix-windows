@@ -163,3 +163,60 @@ Describe 'Test-ProfileLockfile' {
         }
     }
 }
+
+Describe 'Find-DefaultClaudeIconSource' {
+    BeforeEach {
+        $script:IconRoot = Join-Path $TestDrive ('icon-disc-' + [guid]::NewGuid().ToString('N'))
+        $script:IconWinApps = Join-Path $script:IconRoot 'WindowsApps'
+        $script:IconLegacy = Join-Path $script:IconRoot 'AnthropicClaude'
+        $script:IconMsix = Join-Path $script:IconRoot 'MsixPkg'
+        New-Item -ItemType Directory -Path $script:IconWinApps, $script:IconLegacy, (Join-Path $script:IconMsix 'app'), (Join-Path $script:IconMsix 'assets') -Force | Out-Null
+    }
+
+    It 'Prefers 256px unplated MSIX PNG asset when present' {
+        $unplated = Join-Path $script:IconMsix 'assets\Square44x44Logo.targetsize-256_altform-unplated.png'
+        $plated = Join-Path $script:IconMsix 'assets\Square44x44Logo.targetsize-256.png'
+        Set-Content -LiteralPath $unplated -Value 'png'
+        Set-Content -LiteralPath $plated -Value 'png'
+        Set-Content -LiteralPath (Join-Path $script:IconMsix 'app\Claude.exe') -Value ''
+
+        $fakePkgs = @(
+            [pscustomobject]@{ Name = 'Claude'; Version = '20.3155.1.0'; PackageFamilyName = 'Claude_pzs8sxrjxfjjc'; InstallLocation = $script:IconMsix }
+        )
+
+        $res = Find-DefaultClaudeIconSource `
+            -WindowsAppsDir $script:IconWinApps `
+            -LegacyRoot $script:IconLegacy `
+            -AppxPackages $fakePkgs
+
+        $res.Found | Should -BeTrue
+        $res.Kind | Should -Be 'MsixAsset'
+        $res.Path | Should -Be $unplated
+    }
+
+    It 'Falls back to real executable resource when MSIX assets are absent' {
+        $legDir = Join-Path $script:IconLegacy 'app-1.2.3'
+        New-Item -ItemType Directory -Path $legDir -Force | Out-Null
+        $legExe = Join-Path $legDir 'Claude.exe'
+        Set-Content -LiteralPath $legExe -Value ''
+
+        $res = Find-DefaultClaudeIconSource `
+            -WindowsAppsDir $script:IconWinApps `
+            -LegacyRoot $script:IconLegacy `
+            -SkipAppxLookup
+
+        $res.Found | Should -BeTrue
+        $res.Kind | Should -Be 'ExecutableResource'
+        $res.Path | Should -Be $legExe
+    }
+
+    It 'Returns Found=false when no Claude Desktop installation exists' {
+        $res = Find-DefaultClaudeIconSource `
+            -WindowsAppsDir $script:IconWinApps `
+            -LegacyRoot $script:IconLegacy `
+            -SkipAppxLookup
+
+        $res.Found | Should -BeFalse
+        $res.Path | Should -BeNullOrEmpty
+    }
+}

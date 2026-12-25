@@ -423,10 +423,98 @@ function Test-ProfileLockfile {
     }
 }
 
+function Find-DefaultClaudeIconSource {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$ManualOverridePath = '',
+
+        [string]$WindowsAppsDir = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
+
+        [string]$LegacyRoot = (Join-Path $env:LOCALAPPDATA 'AnthropicClaude'),
+
+        [AllowNull()]
+        [object[]]$AppxPackages = $null,
+
+        [switch]$SkipAppxLookup
+    )
+    $discovery = Get-ClaudeDesktopInstallation `
+        -ManualOverridePath $ManualOverridePath `
+        -WindowsAppsDir $WindowsAppsDir `
+        -LegacyRoot $LegacyRoot `
+        -AppxPackages $AppxPackages `
+        -SkipAppxLookup:$SkipAppxLookup
+
+    # 1. Prefer high-resolution 256px+ PNG assets bundled with the Claude Desktop MSIX package
+    $preferredAssets = @(
+        'Square44x44Logo.targetsize-256_altform-unplated.png',
+        'Square44x44Logo.targetsize-256.png',
+        'Square150x150Logo.scale-400.png',
+        'Square310x310Logo.scale-400.png',
+        'Square44x44Logo.scale-400.png',
+        'Square44x44Logo.png'
+    )
+    foreach ($mp in @($discovery.MsixPackages)) {
+        if ($null -eq $mp -or [string]::IsNullOrWhiteSpace([string]$mp.InstallLocation)) {
+            continue
+        }
+        $assetsDir = Join-Path ([string]$mp.InstallLocation) 'assets'
+        if (-not (Test-Path -LiteralPath $assetsDir -PathType Container)) {
+            continue
+        }
+        foreach ($assetName in $preferredAssets) {
+            $candidatePath = Join-Path $assetsDir $assetName
+            if (Test-Path -LiteralPath $candidatePath -PathType Leaf) {
+                return [pscustomobject]@{
+                    Found = $true
+                    Kind  = 'MsixAsset'
+                    Path  = (Format-DiscoveryPath -Path $candidatePath)
+                }
+            }
+        }
+    }
+
+    # 2. Fall back to a real Claude executable (not a 0-byte WindowsApps App Execution Alias)
+    if ($discovery.ManualOverride.Valid -and $null -ne $discovery.Selected -and $discovery.Selected.Kind -eq 'ManualOverride') {
+        return [pscustomobject]@{
+            Found = $true
+            Kind  = 'ExecutableResource'
+            Path  = (Format-DiscoveryPath -Path ([string]$discovery.Selected.Path))
+        }
+    }
+
+    foreach ($mp in @($discovery.MsixPackages)) {
+        if ($null -ne $mp -and $mp.ExeExists -and -not [string]::IsNullOrWhiteSpace([string]$mp.ExePath)) {
+            return [pscustomobject]@{
+                Found = $true
+                Kind  = 'ExecutableResource'
+                Path  = (Format-DiscoveryPath -Path ([string]$mp.ExePath))
+            }
+        }
+    }
+
+    foreach ($leg in @($discovery.LegacyInstalls)) {
+        if ($null -ne $leg -and -not [string]::IsNullOrWhiteSpace([string]$leg.ExePath) -and (Test-Path -LiteralPath ([string]$leg.ExePath) -PathType Leaf)) {
+            return [pscustomobject]@{
+                Found = $true
+                Kind  = 'ExecutableResource'
+                Path  = (Format-DiscoveryPath -Path ([string]$leg.ExePath))
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Found = $false
+        Kind  = $null
+        Path  = $null
+    }
+}
+
 Export-ModuleMember -Function @(
     'Test-IsClaudeDesktopExecutablePath',
     'Get-MsixManifestInfo',
     'Get-ClaudeDesktopInstallation',
+    'Find-DefaultClaudeIconSource',
     'Resolve-ClaudeCodeCli',
     'Test-ProfileLockfile'
 )

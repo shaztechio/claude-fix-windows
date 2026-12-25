@@ -279,8 +279,8 @@ function ConvertTo-ProfileIconFromImage {
     $fullOutput = [System.IO.Path]::GetFullPath($OutputPath)
     $ext = ([System.IO.Path]::GetExtension($fullSource)).ToLowerInvariant()
 
-    if ($ext -notin @('.ico', '.png', '.jpg', '.jpeg', '.bmp', '.gif')) {
-        throw ("Unsupported icon file format '{0}'. Supported formats: .ico, .png, .jpg, .jpeg, .bmp, .gif." -f $ext)
+    if ($ext -notin @('.ico', '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.exe')) {
+        throw ("Unsupported icon file format '{0}'. Supported formats: .ico, .png, .jpg, .jpeg, .bmp, .gif, .exe." -f $ext)
     }
 
     if (-not $PSCmdlet.ShouldProcess($fullOutput, ('Install custom profile icon from {0}' -f $fullSource))) {
@@ -317,7 +317,18 @@ function ConvertTo-ProfileIconFromImage {
         throw 'At least one icon size between 16 and 256 must be provided.'
     }
 
-    $srcImg = [System.Drawing.Image]::FromFile($fullSource)
+    $extractedIcon = $null
+    $srcImg = $null
+    if ($ext -eq '.exe') {
+        $extractedIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($fullSource)
+        if ($null -eq $extractedIcon) {
+            throw ("Could not extract an icon from executable '{0}'." -f $fullSource)
+        }
+        $srcImg = $extractedIcon.ToBitmap()
+    }
+    else {
+        $srcImg = [System.Drawing.Image]::FromFile($fullSource)
+    }
     try {
         $frames = New-Object 'System.Collections.Generic.List[object]'
         foreach ($sz in $validSizes) {
@@ -356,7 +367,8 @@ function ConvertTo-ProfileIconFromImage {
         Write-MultiResIconFile -OutputPath $fullOutput -FrameList $frames.ToArray()
     }
     finally {
-        $srcImg.Dispose()
+        if ($null -ne $srcImg) { $srcImg.Dispose() }
+        if ($null -ne $extractedIcon) { $extractedIcon.Dispose() }
     }
 
     return [pscustomobject]@{

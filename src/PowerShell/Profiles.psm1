@@ -730,6 +730,10 @@ function Set-ClaudeFixProfileIcon {
 
         [switch]$Rebuild,
 
+        [switch]$UseDefaultIcon,
+
+        [string]$DefaultIconSourcePath = '',
+
         [switch]$NoDesktop,
 
         [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
@@ -753,8 +757,28 @@ function Set-ClaudeFixProfileIcon {
     $hasColor = -not [string]::IsNullOrWhiteSpace($Color)
     $hasLabel = -not [string]::IsNullOrWhiteSpace($Label)
 
-    if (-not $hasSource -and -not $hasColor -and -not $hasLabel -and -not $Rebuild) {
-        throw 'Specify an image/.ico file path, --color <#RRGGBB>, --label <Char>, or --rebuild.'
+    if ($UseDefaultIcon -and ($hasSource -or $hasColor -or $hasLabel)) {
+        throw 'Cannot combine --default with an image path, --color, or --label.'
+    }
+
+    if (-not $hasSource -and -not $hasColor -and -not $hasLabel -and -not $Rebuild -and -not $UseDefaultIcon) {
+        throw 'Specify an image/.ico file path, --default, --color <#RRGGBB>, --label <Char>, or --rebuild.'
+    }
+
+    if ($UseDefaultIcon) {
+        if (-not [string]::IsNullOrWhiteSpace($DefaultIconSourcePath)) {
+            $SourceIconPath = $DefaultIconSourcePath
+            $hasSource = $true
+        }
+        else {
+            $manualOverride = if ($config.PSObject.Properties['claudeExePath']) { [string]$config.claudeExePath } else { '' }
+            $defaultIcon = Find-DefaultClaudeIconSource -ManualOverridePath $manualOverride
+            if (-not $defaultIcon.Found) {
+                throw 'Could not locate the default Claude Desktop icon. Pass an explicit .ico/.png file path instead.'
+            }
+            $SourceIconPath = [string]$defaultIcon.Path
+            $hasSource = $true
+        }
     }
 
     if ($hasColor) {
