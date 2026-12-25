@@ -335,17 +335,60 @@ function Invoke-BuildProfileArtifact {
     $shortcutRes = $null
 
     if ($PSCmdlet.ShouldProcess([string]$ProfileObject.launcherExePath, ('Build icon, launcher WinExe, and shortcuts for profile {0}' -f $ProfileObject.slug))) {
-        if (-not [string]::IsNullOrWhiteSpace($CustomIconPath)) {
-            $iconRes = ConvertTo-ProfileIconFromImage `
-                -SourcePath $CustomIconPath `
-                -OutputPath ([string]$ProfileObject.iconPath)
+        $launchersDir = Split-Path -Path ([string]$ProfileObject.launcherExePath) -Parent
+        if (-not [string]::IsNullOrWhiteSpace($launchersDir) -and -not (Test-Path -LiteralPath $launchersDir)) {
+            New-Item -ItemType Directory -Path $launchersDir -Force | Out-Null
         }
-        elseif (-not $KeepExistingIcon -or -not (Test-Path -LiteralPath ([string]$ProfileObject.iconPath) -PathType Leaf)) {
-            $badgeLabel = if (-not [string]::IsNullOrWhiteSpace($IconLabel)) { $IconLabel } else { [string]$ProfileObject.name }
-            $iconRes = New-ProfileIcon `
-                -OutputPath ([string]$ProfileObject.iconPath) `
-                -Label $badgeLabel `
-                -Color ([string]$ProfileObject.color)
+
+        $stagingIcon = Join-Path $launchersDir ('claude-{0}.{1}.tmp.ico' -f $ProfileObject.slug, ([guid]::NewGuid().ToString('N')))
+        $generatedNewIcon = $false
+
+        try {
+            if (-not [string]::IsNullOrWhiteSpace($CustomIconPath)) {
+                $iconRes = ConvertTo-ProfileIconFromImage `
+                    -SourcePath $CustomIconPath `
+                    -OutputPath $stagingIcon
+                $generatedNewIcon = $true
+            }
+            elseif (-not $KeepExistingIcon -or -not (Test-Path -LiteralPath ([string]$ProfileObject.iconPath) -PathType Leaf)) {
+                $badgeLabel = if (-not [string]::IsNullOrWhiteSpace($IconLabel)) { $IconLabel } else { [string]$ProfileObject.name }
+                $iconRes = New-ProfileIcon `
+                    -OutputPath $stagingIcon `
+                    -Label $badgeLabel `
+                    -Color ([string]$ProfileObject.color)
+                $generatedNewIcon = $true
+            }
+
+            if ($generatedNewIcon -and (Test-Path -LiteralPath $stagingIcon -PathType Leaf)) {
+                # Content-hashed filename busts Windows Explorer / Taskbar icon cache immediately.
+                $hash8 = (Get-FileHash -LiteralPath $stagingIcon -Algorithm SHA256).Hash.Substring(0, 8).ToLowerInvariant()
+                $versionedIconPath = Join-Path $launchersDir ('claude-{0}-{1}.ico' -f $ProfileObject.slug, $hash8)
+
+                if (-not (Test-Path -LiteralPath $versionedIconPath -PathType Leaf)) {
+                    [System.IO.File]::Move($stagingIcon, $versionedIconPath)
+                }
+                else {
+                    Remove-Item -LiteralPath $stagingIcon -Force -ErrorAction SilentlyContinue
+                }
+
+                # Remove any stale previous icon versions for this profile
+                $pattern = 'claude-{0}*.ico' -f $ProfileObject.slug
+                foreach ($oldIco in @(Get-ChildItem -LiteralPath $launchersDir -Filter $pattern -File -ErrorAction SilentlyContinue)) {
+                    if (-not [string]::Equals($oldIco.FullName, $versionedIconPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Remove-Item -LiteralPath $oldIco.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+
+                $ProfileObject.iconPath = $versionedIconPath
+                if ($null -ne $iconRes -and $iconRes.PSObject.Properties['OutputPath']) {
+                    $iconRes.OutputPath = $versionedIconPath
+                }
+            }
+        }
+        finally {
+            if (Test-Path -LiteralPath $stagingIcon -PathType Leaf) {
+                Remove-Item -LiteralPath $stagingIcon -Force -ErrorAction SilentlyContinue
+            }
         }
 
         $compileRes = Invoke-CscCompile `
@@ -361,6 +404,8 @@ function Invoke-BuildProfileArtifact {
             -StartMenuProgramsDir $StartMenuProgramsDir `
             -DesktopDir $DesktopDir `
             -NoDesktop:$NoDesktop
+
+        Send-ShellIconRefresh
     }
 
     return [pscustomobject]@{
@@ -526,6 +571,14 @@ function Remove-ClaudeFixManagedProfile {
         if (-not [string]::IsNullOrWhiteSpace($artifactPath) -and (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
             Remove-Item -LiteralPath $artifactPath -Force
             $removedFiles.Add($artifactPath) | Out-Null
+        }
+    }
+
+    if (Test-Path -LiteralPath $paths.LaunchersDir -PathType Container) {
+        $staleIcons = @(Get-ChildItem -LiteralPath $paths.LaunchersDir -Filter ('claude-{0}*.ico' -f $target.slug) -File -ErrorAction SilentlyContinue)
+        foreach ($si in $staleIcons) {
+            Remove-Item -LiteralPath $si.FullName -Force -ErrorAction SilentlyContinue
+            $removedFiles.Add($si.FullName) | Out-Null
         }
     }
 

@@ -9,6 +9,212 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Initialize-ShortcutShellHelper {
+    if ('ClaudeFixShortcuts.ShellLinkHelper' -as [type]) {
+        return
+    }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace ClaudeFixShortcuts
+{
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    internal struct PROPERTYKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    internal struct PROPVARIANT
+    {
+        [FieldOffset(0)]
+        public ushort vt;
+
+        [FieldOffset(8)]
+        public IntPtr ptr;
+    }
+
+    [ComImport]
+    [Guid("0000010b-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
+        [PreserveSig] int Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        [PreserveSig] int Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        [PreserveSig] int SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        [PreserveSig] int GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [ComImport]
+    [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint cProps);
+        [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+        [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        [PreserveSig] int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+        [PreserveSig] int Commit();
+    }
+
+    [ComImport]
+    [Guid("00021401-0000-0000-C000-000000000046")]
+    internal class ShellLinkCoClass
+    {
+    }
+
+    public static class ShellLinkHelper
+    {
+        private static readonly Guid FMTID_AppUserModel = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+        private const uint PID_AppUserModelId = 5;
+        private const ushort VT_LPWSTR = 31;
+        private const uint STGM_READWRITE = 0x00000002;
+        private const uint STGM_READ = 0x00000000;
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        public static bool SetShortcutAppUserModelId(string shortcutPath, string appUserModelId)
+        {
+            object shellLink = null;
+            try
+            {
+                shellLink = new ShellLinkCoClass();
+                IPersistFile persistFile = (IPersistFile)shellLink;
+                int hrLoad = persistFile.Load(shortcutPath, STGM_READWRITE);
+                if (hrLoad != 0)
+                {
+                    return false;
+                }
+
+                IPropertyStore propStore = (IPropertyStore)shellLink;
+                PROPERTYKEY key = new PROPERTYKEY { fmtid = FMTID_AppUserModel, pid = PID_AppUserModelId };
+                PROPVARIANT pv = new PROPVARIANT { vt = VT_LPWSTR, ptr = Marshal.StringToCoTaskMemUni(appUserModelId) };
+                try
+                {
+                    if (propStore.SetValue(ref key, ref pv) != 0)
+                    {
+                        return false;
+                    }
+                    if (propStore.Commit() != 0)
+                    {
+                        return false;
+                    }
+                }
+                finally
+                {
+                    PropVariantClear(ref pv);
+                }
+
+                return persistFile.Save(shortcutPath, true) == 0;
+            }
+            finally
+            {
+                if (shellLink != null)
+                {
+                    try { Marshal.FinalReleaseComObject(shellLink); } catch { }
+                }
+            }
+        }
+
+        public static string GetShortcutAppUserModelId(string shortcutPath)
+        {
+            object shellLink = null;
+            try
+            {
+                shellLink = new ShellLinkCoClass();
+                IPersistFile persistFile = (IPersistFile)shellLink;
+                if (persistFile.Load(shortcutPath, STGM_READ) != 0)
+                {
+                    return null;
+                }
+
+                IPropertyStore propStore = (IPropertyStore)shellLink;
+                PROPERTYKEY key = new PROPERTYKEY { fmtid = FMTID_AppUserModel, pid = PID_AppUserModelId };
+                PROPVARIANT pv;
+                if (propStore.GetValue(ref key, out pv) != 0)
+                {
+                    return null;
+                }
+                try
+                {
+                    if (pv.vt == VT_LPWSTR && pv.ptr != IntPtr.Zero)
+                    {
+                        return Marshal.PtrToStringUni(pv.ptr);
+                    }
+                    return null;
+                }
+                finally
+                {
+                    PropVariantClear(ref pv);
+                }
+            }
+            finally
+            {
+                if (shellLink != null)
+                {
+                    try { Marshal.FinalReleaseComObject(shellLink); } catch { }
+                }
+            }
+        }
+
+        public static void NotifyShellIconChange()
+        {
+            // SHCNE_ASSOCCHANGED (0x08000000) | SHCNF_IDLIST (0x0000)
+            SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+}
+'@
+}
+
+function Set-ShortcutAppUserModelId {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ShortcutPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$AppUserModelId
+    )
+    $fullPath = [System.IO.Path]::GetFullPath($ShortcutPath)
+    if (-not $PSCmdlet.ShouldProcess($fullPath, ('Set System.AppUserModel.ID to {0}' -f $AppUserModelId))) {
+        return $false
+    }
+    Initialize-ShortcutShellHelper
+    return [ClaudeFixShortcuts.ShellLinkHelper]::SetShortcutAppUserModelId($fullPath, $AppUserModelId)
+}
+
+function Get-ShortcutAppUserModelId {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ShortcutPath
+    )
+    $fullPath = [System.IO.Path]::GetFullPath($ShortcutPath)
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        return $null
+    }
+    Initialize-ShortcutShellHelper
+    return [ClaudeFixShortcuts.ShellLinkHelper]::GetShortcutAppUserModelId($fullPath)
+}
+
+function Send-ShellIconRefresh {
+    try {
+        Initialize-ShortcutShellHelper
+        [ClaudeFixShortcuts.ShellLinkHelper]::NotifyShellIconChange()
+    }
+    catch {
+        Write-Verbose ("Shell icon refresh notification failed: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Get-SafeShortcutDisplayName {
     param(
         [Parameter(Mandatory = $true)]
@@ -68,7 +274,9 @@ function New-ClaudeFixShortcut {
 
         [string]$Description = '',
 
-        [string]$WorkingDirectory = ''
+        [string]$WorkingDirectory = '',
+
+        [string]$AppUserModelId = ''
     )
     $fullShortcutPath = [System.IO.Path]::GetFullPath($ShortcutPath)
     $fullTargetPath = [System.IO.Path]::GetFullPath($TargetPath)
@@ -103,7 +311,6 @@ function New-ClaudeFixShortcut {
             $shortcut.Description = $Description
         }
         $shortcut.Save()
-        return $true
     }
     finally {
         if ($null -ne $shortcut) {
@@ -113,6 +320,17 @@ function New-ClaudeFixShortcut {
             $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
         }
     }
+
+    if (-not [string]::IsNullOrWhiteSpace($AppUserModelId)) {
+        try {
+            $null = Set-ShortcutAppUserModelId -ShortcutPath $fullShortcutPath -AppUserModelId $AppUserModelId -Confirm:$false
+        }
+        catch {
+            Write-Verbose ("Could not set AppUserModelID on shortcut '{0}': {1}" -f $fullShortcutPath, $_.Exception.Message)
+        }
+    }
+
+    return $true
 }
 
 function New-ProfileShortcutSet {
@@ -140,6 +358,12 @@ function New-ProfileShortcutSet {
         ''
     }
     $desc = 'Launch Claude Desktop ({0} profile)' -f $ProfileObject.name
+    $aumid = if ($ProfileObject.PSObject.Properties['slug'] -and -not [string]::IsNullOrWhiteSpace([string]$ProfileObject.slug)) {
+        'ClaudeFix.Profile.{0}' -f $ProfileObject.slug
+    }
+    else {
+        ''
+    }
 
     $created = New-Object 'System.Collections.Generic.List[string]'
     if ($PSCmdlet.ShouldProcess($paths.StartMenuShortcut, 'Create Start Menu shortcut')) {
@@ -147,7 +371,8 @@ function New-ProfileShortcutSet {
             -ShortcutPath $paths.StartMenuShortcut `
             -TargetPath $targetExe `
             -IconPath $iconPath `
-            -Description $desc
+            -Description $desc `
+            -AppUserModelId $aumid
         if ($ok) {
             $created.Add($paths.StartMenuShortcut) | Out-Null
         }
@@ -159,7 +384,8 @@ function New-ProfileShortcutSet {
                 -ShortcutPath $paths.DesktopShortcut `
                 -TargetPath $targetExe `
                 -IconPath $iconPath `
-                -Description $desc
+                -Description $desc `
+                -AppUserModelId $aumid
             if ($ok) {
                 $created.Add($paths.DesktopShortcut) | Out-Null
             }
@@ -217,5 +443,8 @@ Export-ModuleMember -Function @(
     'Get-ClaudeFixShortcutPath',
     'New-ClaudeFixShortcut',
     'New-ProfileShortcutSet',
-    'Remove-ProfileShortcutSet'
+    'Remove-ProfileShortcutSet',
+    'Set-ShortcutAppUserModelId',
+    'Get-ShortcutAppUserModelId',
+    'Send-ShellIconRefresh'
 )

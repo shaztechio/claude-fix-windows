@@ -21,6 +21,10 @@ namespace ClaudeFix.Shared
         private const uint PID_AppUserModelId = 5;
         private const ushort VT_LPWSTR = 31;
         private const uint GW_OWNER = 4;
+        private const uint IMAGE_ICON = 1;
+        private const uint LR_LOADFROMFILE = 0x0010;
+        private const uint WM_SETICON = 0x0080;
+        private const uint SMTO_ABORTIFHUNG = 0x0002;
 
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
         private struct PROPERTYKEY
@@ -80,6 +84,12 @@ namespace ClaudeFix.Shared
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
 
         public static string BuildAppUserModelId(string slug)
         {
@@ -155,6 +165,14 @@ namespace ClaudeFix.Shared
                 SetStringProperty(store, PID_RelaunchDisplayNameResource, relaunchName);
 
                 int hrCommit = store.Commit();
+
+                // Also apply WM_SETICON directly so unpinned taskbar buttons, titlebar, and Alt+Tab
+                // immediately render the profile's custom .ico file.
+                if (!string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
+                {
+                    ApplyWindowIcons(hwnd, Path.GetFullPath(profile.IconPath));
+                }
+
                 return hrId == 0 && hrCommit == 0;
             }
             catch
@@ -268,6 +286,27 @@ namespace ClaudeFix.Shared
             }, IntPtr.Zero);
 
             return found;
+        }
+
+        private static void ApplyWindowIcons(IntPtr hwnd, string iconPath)
+        {
+            try
+            {
+                IntPtr hBig = LoadImage(IntPtr.Zero, iconPath, IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
+                IntPtr hSmall = LoadImage(IntPtr.Zero, iconPath, IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+                IntPtr result;
+                if (hBig != IntPtr.Zero)
+                {
+                    SendMessageTimeout(hwnd, WM_SETICON, new IntPtr(1), hBig, SMTO_ABORTIFHUNG, 3000, out result);
+                }
+                if (hSmall != IntPtr.Zero)
+                {
+                    SendMessageTimeout(hwnd, WM_SETICON, IntPtr.Zero, hSmall, SMTO_ABORTIFHUNG, 3000, out result);
+                }
+            }
+            catch
+            {
+            }
         }
 
         private static int SetStringProperty(IPropertyStore store, uint pid, string value)
