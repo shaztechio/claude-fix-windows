@@ -250,9 +250,12 @@ class MockClaude {
 
         $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
         $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
-        (Get-ClaudeFixProfile -Config $cfg -NameOrSlug 'Design').color | Should -Be '#2EA8A8'
+        $colorProfile = Get-ClaudeFixProfile -Config $cfg -NameOrSlug 'Design'
+        $colorProfile.color | Should -Be '#2EA8A8'
+        $colorIconPath = $colorProfile.iconPath
+        $colorIconPath | Should -Match 'claude-design-[0-9a-f]{8}\.ico$'
 
-        # Update from custom PNG image
+        # Update from custom PNG image (must bust icon cache with a new hashed filename and remove old .ico)
         $pngPath = Join-Path $script:WorkRoot 'custom.png'
         Add-Type -AssemblyName System.Drawing
         $bmp = New-Object System.Drawing.Bitmap(32, 32)
@@ -274,6 +277,12 @@ class MockClaude {
             '--desktop-dir', $script:Desktop
         )
         $pngCode | Should -Be 0
+
+        $cfgAfterPng = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $pngIconPath = (Get-ClaudeFixProfile -Config $cfgAfterPng -NameOrSlug 'Design').iconPath
+        $pngIconPath | Should -Not -Be $colorIconPath
+        Test-Path -LiteralPath $pngIconPath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $colorIconPath | Should -BeFalse
 
         # Rebuild launcher keeping existing icon
         $rebuildCode = Invoke-ClaudeFixCli -SubCommand 'icon' -SubArgs @(

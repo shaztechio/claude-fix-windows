@@ -47,6 +47,9 @@ Describe 'Shortcuts management' {
             $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
         }
 
+        Get-ShortcutAppUserModelId -ShortcutPath $created.StartMenuShortcut | Should -Be 'ClaudeFix.Profile.work'
+        Get-ShortcutAppUserModelId -ShortcutPath $created.DesktopShortcut | Should -Be 'ClaudeFix.Profile.work'
+
         $removed = Remove-ProfileShortcutSet -ProfileObject $prof -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop
         $removed.RemovedPaths.Count | Should -Be 2
         Test-Path -LiteralPath $created.StartMenuShortcut | Should -BeFalse
