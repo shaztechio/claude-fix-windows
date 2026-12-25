@@ -90,8 +90,13 @@ Global Options:
 
 function ConvertFrom-CliArgumentList {
     param(
+        [AllowNull()]
         [string[]]$RawArgs = @()
     )
+    $argList = @()
+    if ($null -ne $RawArgs) {
+        $argList = @($RawArgs)
+    }
     $asJson = $false
     $installRoot = Join-Path $env:USERPROFILE '.claude-fix'
     $profilesRoot = Join-Path $env:APPDATA 'Claude-Profiles'
@@ -110,8 +115,8 @@ function ConvertFrom-CliArgumentList {
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
 
-    for ($i = 0; $i -lt $RawArgs.Count; $i++) {
-        $arg = $RawArgs[$i]
+    for ($i = 0; $i -lt $argList.Count; $i++) {
+        $arg = $argList[$i]
         switch -Regex ($arg) {
             '^(--json|-Json)$' {
                 $asJson = $true
@@ -135,40 +140,40 @@ function ConvertFrom-CliArgumentList {
                 $removeSpike = $true
             }
             '^(--install-root|-InstallRoot)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --install-root requires a path value.' }
-                $i++; $installRoot = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
+                $i++; $installRoot = $argList[$i]
             }
             '^(--profiles-root|-ProfilesRoot)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --profiles-root requires a path value.' }
-                $i++; $profilesRoot = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --profiles-root requires a path value.' }
+                $i++; $profilesRoot = $argList[$i]
             }
             '^(--color|-Color)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --color requires a #RRGGBB value.' }
-                $i++; $color = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --color requires a #RRGGBB value.' }
+                $i++; $color = $argList[$i]
             }
             '^(--claude-config-dir|-ClaudeConfigDir)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --claude-config-dir requires a path value.' }
-                $i++; $claudeConfigDir = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --claude-config-dir requires a path value.' }
+                $i++; $claudeConfigDir = $argList[$i]
             }
             '^(--user-data-dir|-UserDataDir)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --user-data-dir requires a path value.' }
-                $i++; $userDataDir = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --user-data-dir requires a path value.' }
+                $i++; $userDataDir = $argList[$i]
             }
             '^(--source-dir|-SourceDir)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --source-dir requires a path value.' }
-                $i++; $sourceDir = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --source-dir requires a path value.' }
+                $i++; $sourceDir = $argList[$i]
             }
             '^(--cli-path|-CliPath)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --cli-path requires a path value.' }
-                $i++; $cliPath = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --cli-path requires a path value.' }
+                $i++; $cliPath = $argList[$i]
             }
             '^(--start-menu-dir|-StartMenuDir)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --start-menu-dir requires a path value.' }
-                $i++; $startMenuDir = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --start-menu-dir requires a path value.' }
+                $i++; $startMenuDir = $argList[$i]
             }
             '^(--desktop-dir|-DesktopDir)$' {
-                if (($i + 1) -ge $RawArgs.Count) { throw 'Option --desktop-dir requires a path value.' }
-                $i++; $desktopDir = $RawArgs[$i]
+                if (($i + 1) -ge $argList.Count) { throw 'Option --desktop-dir requires a path value.' }
+                $i++; $desktopDir = $argList[$i]
             }
             default {
                 if ($arg.StartsWith('--')) {
@@ -237,10 +242,15 @@ function Invoke-ClaudeFixCli {
     param(
         [string]$SubCommand = 'help',
 
+        [AllowNull()]
         [string[]]$SubArgs = @(),
 
         [string]$RegistrySoftwareRoot = 'HKCU:\Software'
     )
+    $safeSubArgs = @()
+    if ($null -ne $SubArgs) {
+        $safeSubArgs = @($SubArgs)
+    }
     $normalizedCmd = if ([string]::IsNullOrWhiteSpace($SubCommand)) { 'help' } else { $SubCommand.Trim().ToLowerInvariant() }
 
     if ($normalizedCmd -in @('help', '-h', '--help', '/?')) {
@@ -254,7 +264,7 @@ function Invoke-ClaudeFixCli {
 
     $opts = $null
     try {
-        $opts = ConvertFrom-CliArgumentList -RawArgs $SubArgs
+        $opts = ConvertFrom-CliArgumentList -RawArgs $safeSubArgs
     }
     catch {
         Write-Error $_.Exception.Message
@@ -613,8 +623,15 @@ function Invoke-ClaudeFixCli {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $subCmd = if ($CliArgs.Count -gt 0) { $CliArgs[0] } else { 'help' }
-    $subArgs = if ($CliArgs.Count -gt 1) { @($CliArgs[1..($CliArgs.Count - 1)]) } else { @() }
+    $cliArgList = @()
+    if ($null -ne $CliArgs) {
+        $cliArgList = @($CliArgs)
+    }
+    $subCmd = if ($cliArgList.Count -gt 0) { $cliArgList[0] } else { 'help' }
+    $subArgs = @()
+    if ($cliArgList.Count -gt 1) {
+        $subArgs = @($cliArgList[1..($cliArgList.Count - 1)])
+    }
     $results = @(Invoke-ClaudeFixCli -SubCommand $subCmd -SubArgs $subArgs)
     $exitCode = 0
     if ($results.Count -gt 0) {
