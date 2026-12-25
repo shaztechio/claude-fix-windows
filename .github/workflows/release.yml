@@ -161,6 +161,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build-and-test.outputs.release_tag }}
           RELEASE_DIST_DIR: ${{ runner.temp }}/dist
         run: |
@@ -168,4 +169,4 @@ jobs:
             throw ("Invalid release tag '{0}'." -f $env:RELEASE_TAG)
           }
           $artifacts = @(Get-ChildItem -LiteralPath $env:RELEASE_DIST_DIR -File | Select-Object -ExpandProperty FullName)
-          gh release create $env:RELEASE_TAG @artifacts --title ('claude-fix-windows ' + $env:RELEASE_TAG) --generate-notes
+          gh release create $env:RELEASE_TAG @artifacts --repo $env:GH_REPO --title ('claude-fix-windows ' + $env:RELEASE_TAG) --generate-notes
