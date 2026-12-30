@@ -10,6 +10,7 @@ dist/
 TestResults/
 *.trx
 .claude-fix/
+.worktrees/
 
 # OS metadata
 .DS_Store
