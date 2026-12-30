@@ -56,6 +56,7 @@ Available Commands:
   setup                   Guided interactive setup (import/create profiles + enable OAuth router)
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
   create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
+    --sandbox <none|wsl2>   Run profile natively (none) or isolated inside WSL2 sandbox (wsl2)
     --color <#Hex>          Custom badge hex color (#RRGGBB; single profile only)
     --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (single profile only)
     --label <Char>          Custom badge character for generated .ico (single profile only)
@@ -188,6 +189,7 @@ function ConvertFrom-CliArgumentList {
     $baseDistro = ''
     $rootfsPath = ''
     $mountName = ''
+    $sandboxMode = ''
     $readOnly = $false
     $skipClaudeInstall = $false
     $keepCache = $false
@@ -289,6 +291,10 @@ function ConvertFrom-CliArgumentList {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --mount-name requires a mount folder name.' }
                 $i++; $mountName = $argList[$i]
             }
+            '^(--sandbox|-Sandbox)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --sandbox requires a mode value (none or wsl2).' }
+                $i++; $sandboxMode = $argList[$i]
+            }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
                 $i++; $installRoot = $argList[$i]
@@ -380,6 +386,7 @@ function ConvertFrom-CliArgumentList {
         BaseDistro          = $baseDistro
         RootfsPath          = $rootfsPath
         MountName           = $mountName
+        SandboxMode         = $sandboxMode
         ReadOnly            = $readOnly
         SkipClaudeInstall   = $skipClaudeInstall
         KeepCache           = $keepCache
@@ -399,20 +406,58 @@ function Get-ProfileStatusEntry {
         [object]$State = $null
     )
     $lastUsed = if ($null -ne $State -and $State.PSObject.Properties['lastUsedProfile']) { [string]$State.lastUsedProfile } else { '' }
+
+    $wslRunningMap = @{}
+    $wslSlugs = @($Config.profiles | Where-Object {
+            $null -ne $_ -and [string]::Equals([string]$_.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)
+        } | ForEach-Object { [string]$_.slug })
+    if ($wslSlugs.Count -gt 0) {
+        $distroName = if ($Config.PSObject.Properties['sandbox'] -and $null -ne $Config.sandbox -and -not [string]::IsNullOrWhiteSpace([string]$Config.sandbox.wslDistroName)) {
+            [string]$Config.sandbox.wslDistroName
+        }
+        else {
+            'claude-fix-sandbox'
+        }
+        $linuxUser = if ($Config.PSObject.Properties['sandbox'] -and $null -ne $Config.sandbox -and -not [string]::IsNullOrWhiteSpace([string]$Config.sandbox.wslUser)) {
+            [string]$Config.sandbox.wslUser
+        }
+        else {
+            'claude'
+        }
+        $runningList = Get-WslSandboxDistroList -RunningOnly
+        if ($runningList.Success -and ($runningList.Distros -contains $distroName)) {
+            $probeArgs = @('-d', $distroName, '-u', $linuxUser, '--exec', '/usr/local/bin/claude-fix-status') + $wslSlugs
+            $probeRes = Invoke-WslSandboxCommand -Arguments $probeArgs -TimeoutMs 5000
+            if ($probeRes.Success -and -not [string]::IsNullOrWhiteSpace($probeRes.StdOut)) {
+                foreach ($line in ($probeRes.StdOut -split "`n")) {
+                    if ($line -match '^([a-z0-9][a-z0-9-]{0,62})=([01]):([01])$') {
+                        $wslRunningMap[$Matches[1]] = ($Matches[2] -eq '1')
+                    }
+                }
+            }
+        }
+    }
+
     $rows = New-Object 'System.Collections.Generic.List[object]'
     foreach ($prof in @($Config.profiles)) {
         if ($null -eq $prof) { continue }
-        $lock = if (-not [string]::IsNullOrWhiteSpace([string]$prof.userDataDir)) {
-            Test-ProfileLockfile -UserDataDir ([string]$prof.userDataDir)
+        $sbMode = if ($prof.PSObject.Properties['sandboxMode'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.sandboxMode)) { [string]$prof.sandboxMode } else { 'none' }
+        $isWsl = [string]::Equals($sbMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)
+        $isRunning = $false
+        if ($isWsl) {
+            $isRunning = ($wslRunningMap.ContainsKey([string]$prof.slug) -and [bool]$wslRunningMap[[string]$prof.slug])
         }
-        else {
-            [pscustomobject]@{ IsRunning = $false; Detail = 'unset' }
+        elseif (-not [string]::IsNullOrWhiteSpace([string]$prof.userDataDir)) {
+            $lock = Test-ProfileLockfile -UserDataDir ([string]$prof.userDataDir)
+            $isRunning = [bool]$lock.IsRunning
         }
         $rows.Add([pscustomobject]@{
             Name                = [string]$prof.name
             Slug                = [string]$prof.slug
-            Running             = [bool]$lock.IsRunning
+            Running             = $isRunning
             LastUsed            = [string]::Equals([string]$prof.slug, $lastUsed, [System.StringComparison]::OrdinalIgnoreCase)
+            SandboxMode         = $sbMode
+            WslUserDataDir      = if ($prof.PSObject.Properties['wslUserDataDir']) { $prof.wslUserDataDir } else { $null }
             UserDataDir         = [string]$prof.userDataDir
             IsolateLocalAppData = [bool]$prof.isolateLocalAppData
             ClaudeConfigDir     = $prof.claudeConfigDir
@@ -498,12 +543,18 @@ function Invoke-ClaudeFixCli {
                     throw ("Icon source file not found: '{0}'" -f $opts.IconPath)
                 }
 
+                $effectiveSandbox = if ([string]::IsNullOrWhiteSpace($opts.SandboxMode)) { 'none' } else { $opts.SandboxMode.Trim().ToLowerInvariant() }
+                if (-not (Test-ValidSandboxMode -Mode $effectiveSandbox)) {
+                    throw ("Invalid --sandbox value '{0}'. Expected 'none' or 'wsl2'." -f $opts.SandboxMode)
+                }
+
                 # Pre-validate the entire batch before creating any profile so a later conflict never leaves partial profiles behind.
                 $existingCfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
                 $simConfig = [pscustomobject]@{
                     schemaVersion = $existingCfg.schemaVersion
                     claudeExePath = $existingCfg.claudeExePath
                     profilesRoot  = $existingCfg.profilesRoot
+                    sandbox       = $existingCfg.sandbox
                     profiles      = @($existingCfg.profiles)
                 }
                 foreach ($profileName in $opts.Positional) {
@@ -514,9 +565,10 @@ function Invoke-ClaudeFixCli {
                         -IsolateLocalAppData:$opts.IsolateLocalAppData `
                         -ClaudeConfigDir $opts.ClaudeConfigDir `
                         -Color $opts.Color `
+                        -SandboxMode $effectiveSandbox `
                         -InstallRoot $paths.InstallRoot
 
-                    if (Test-Path -LiteralPath ([string]$simProfile.userDataDir) -PathType Container) {
+                    if ($effectiveSandbox -ne 'wsl2' -and (Test-Path -LiteralPath ([string]$simProfile.userDataDir) -PathType Container)) {
                         $simLock = Test-ProfileLockfile -UserDataDir ([string]$simProfile.userDataDir)
                         if ($simLock.IsRunning) {
                             throw ("Target profile data directory '{0}' is currently in use by a running Claude Desktop process (lockfile is locked)." -f $simProfile.userDataDir)
@@ -535,14 +587,21 @@ function Invoke-ClaudeFixCli {
                         -Color $opts.Color `
                         -IconPath $opts.IconPath `
                         -IconLabel $opts.IconLabel `
+                        -SandboxMode $effectiveSandbox `
                         -NoDesktop:$opts.NoDesktop `
                         -StartMenuProgramsDir $opts.StartMenuDir `
                         -DesktopDir $opts.DesktopDir `
                         -CSharpSourceRoot $script:CSharpSourceRoot
 
                     $p = $res.Profile
-                    Write-Host ("Created profile '{0}' (slug: {1})" -f $p.name, $p.slug) -ForegroundColor Green
-                    Write-Host ("  Data Dir:  {0}" -f $p.userDataDir)
+                    $sbSuffix = if ([string]::Equals([string]$p.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) { ' [WSL2 sandbox]' } else { '' }
+                    Write-Host ("Created profile '{0}' (slug: {1}){2}" -f $p.name, $p.slug, $sbSuffix) -ForegroundColor Green
+                    if ([string]::Equals([string]$p.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Write-Host ("  WSL Data:  {0}" -f $p.wslUserDataDir)
+                    }
+                    else {
+                        Write-Host ("  Data Dir:  {0}" -f $p.userDataDir)
+                    }
                     Write-Host ("  Launcher:  {0}" -f $p.launcherExePath)
                     Write-Host ("  Icon:      {0} ({1})" -f $p.iconPath, $p.color)
                     foreach ($lnk in @($res.Artifacts.Shortcuts.CreatedPaths)) {
@@ -945,10 +1004,16 @@ function Invoke-ClaudeFixCli {
 
             foreach ($r in $rows) {
                 $statusText = if ($r.Running) { 'running' } else { 'stopped' }
+                $sbTag = if ([string]::Equals([string]$r.SandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) { ' [WSL2]' } else { '' }
                 $lastTag = if ($r.LastUsed) { ' [last-used]' } else { '' }
                 $cfgDir = if (-not [string]::IsNullOrWhiteSpace([string]$r.ClaudeConfigDir)) { [string]$r.ClaudeConfigDir } else { '<default>' }
-                Write-Host ('- {0} ({1}) [{2}]{3}' -f $r.Name, $r.Slug, $statusText, $lastTag)
-                Write-Host ('    Data:            {0}' -f $r.UserDataDir)
+                Write-Host ('- {0} ({1}) [{2}]{3}{4}' -f $r.Name, $r.Slug, $statusText, $sbTag, $lastTag)
+                if ([string]::Equals([string]$r.SandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    Write-Host ('    WSL Data:        {0}' -f $r.WslUserDataDir)
+                }
+                else {
+                    Write-Host ('    Data:            {0}' -f $r.UserDataDir)
+                }
                 Write-Host ('    Launcher:        {0}' -f $r.LauncherExePath)
                 Write-Host ('    CLAUDE_CONFIG:   {0}' -f $cfgDir)
                 Write-Host ('    Color:           {0} | IsolateLocalAppData: {1}' -f $r.Color, $r.IsolateLocalAppData)

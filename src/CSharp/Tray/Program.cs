@@ -302,7 +302,7 @@ namespace ClaudeFix.Tray
                 for (int i = 0; i < config.Profiles.Count; i++)
                 {
                     ProfileConfig profile = config.Profiles[i];
-                    if (profile == null || string.IsNullOrWhiteSpace(profile.Slug))
+                    if (profile == null || string.IsNullOrWhiteSpace(profile.Slug) || profile.IsWslSandbox)
                     {
                         continue;
                     }
@@ -404,12 +404,13 @@ namespace ClaudeFix.Tray
                             continue;
                         }
 
-                        int browserPid = TaskbarIdentity.FindBrowserPidForUserDataDir(prof.UserDataDir);
+                        int browserPid = prof.IsWslSandbox ? 0 : TaskbarIdentity.FindBrowserPidForUserDataDir(prof.UserDataDir);
                         bool isRunning = status.IsRunning || browserPid > 0;
                         string displayName = string.IsNullOrWhiteSpace(prof.Name) ? prof.Slug : prof.Name.Trim();
+                        string sandboxTag = prof.IsWslSandbox ? " [WSL2]" : string.Empty;
                         string label = isRunning
-                            ? (displayName + "   \u25CF Running")
-                            : (displayName + "   (Stopped)");
+                            ? (displayName + sandboxTag + "   \u25CF Running")
+                            : (displayName + sandboxTag + "   (Stopped)");
 
                         ToolStripMenuItem profItem = new ToolStripMenuItem(label);
                         Image img = LoadMenuIcon(prof);
@@ -438,19 +439,27 @@ namespace ClaudeFix.Tray
                         profItem.DropDownItems.Add(openSub);
 
                         ToolStripMenuItem refreshSub = new ToolStripMenuItem("Refresh Icon && Tooltip");
-                        refreshSub.Enabled = isRunning;
+                        refreshSub.Enabled = isRunning && !prof.IsWslSandbox;
                         refreshSub.Click += delegate
                         {
                             TaskbarIdentity.ApplyAllToRunningProfile(capturedProf, capturedProf.LauncherExePath);
                         };
                         profItem.DropDownItems.Add(refreshSub);
 
+                        ClaudeFixConfig capturedConfig = config;
                         ToolStripMenuItem quitSub = new ToolStripMenuItem("Quit Profile");
                         quitSub.Enabled = isRunning;
                         quitSub.Click += delegate
                         {
-                            TaskbarIdentity.QuitRunningProfile(capturedProf);
-                            _knownBrowserPids.Remove(capturedProf.Slug);
+                            if (capturedProf.IsWslSandbox)
+                            {
+                                QuitWslProfileBestEffort(capturedConfig, capturedProf);
+                            }
+                            else
+                            {
+                                TaskbarIdentity.QuitRunningProfile(capturedProf);
+                                _knownBrowserPids.Remove(capturedProf.Slug);
+                            }
                         };
                         profItem.DropDownItems.Add(quitSub);
 
@@ -513,7 +522,7 @@ namespace ClaudeFix.Tray
                     {
                     }
 
-                    if (wasRunning && TaskbarIdentity.FocusRunningProfile(profile, profile.LauncherExePath))
+                    if (!profile.IsWslSandbox && wasRunning && TaskbarIdentity.FocusRunningProfile(profile, profile.LauncherExePath))
                     {
                         return;
                     }
@@ -528,10 +537,15 @@ namespace ClaudeFix.Tray
                     }
 
                     ClaudeFixConfig cfg = JsonStore.LoadConfig(_configPath);
+                    if (profile.IsWslSandbox)
+                    {
+                        ProcessLauncher.LaunchProfile(cfg, null, profile, null);
+                        return;
+                    }
                     string claudeExe = ClaudePathResolver.ResolveExecutable(cfg);
                     if (!string.IsNullOrEmpty(claudeExe))
                     {
-                        Process proc = ProcessLauncher.LaunchProfile(claudeExe, profile, null);
+                        Process proc = ProcessLauncher.LaunchProfile(cfg, claudeExe, profile, null);
                         if (proc != null)
                         {
                             TaskbarIdentity.WaitAndApplyToProcess(proc, profile, profile.LauncherExePath, 15000);
@@ -542,6 +556,45 @@ namespace ClaudeFix.Tray
                 {
                 }
             });
+        }
+
+        private static void QuitWslProfileBestEffort(ClaudeFixConfig config, ProfileConfig profile)
+        {
+            if (profile == null || !profile.IsWslSandbox || !JsonStore.IsValidSlug(profile.Slug))
+            {
+                return;
+            }
+            try
+            {
+                string wslExe = ProcessLauncher.ResolveWslExecutable();
+                if (string.IsNullOrEmpty(wslExe))
+                {
+                    return;
+                }
+                string distro = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslDistroName))
+                    ? config.Sandbox.WslDistroName.Trim()
+                    : "claude-fix-sandbox";
+                string linuxUser = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslUser))
+                    ? config.Sandbox.WslUser.Trim()
+                    : "claude";
+                if (!JsonStore.IsValidSandboxDistroName(distro) || !JsonStore.IsValidLinuxUserName(linuxUser))
+                {
+                    return;
+                }
+                string pattern = "user-data-dir=/home/" + linuxUser + "/.claude-profiles/" + profile.Slug;
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = wslExe;
+                psi.Arguments = "-d " + ProcessLauncher.EscapeCommandLineArgument(distro, false) +
+                                " -u " + ProcessLauncher.EscapeCommandLineArgument(linuxUser, false) +
+                                " --exec pkill -f " + ProcessLauncher.EscapeCommandLineArgument(pattern, true);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.EnvironmentVariables["WSL_UTF8"] = "1";
+                Process.Start(psi);
+            }
+            catch
+            {
+            }
         }
 
         private bool IsSafeManagedLauncherPath(string launcherPath)
