@@ -4,6 +4,8 @@ Run multiple isolated **Claude Desktop** accounts simultaneously on Windows (e.g
 
 Requires **Windows 10/11** with zero external dependencies and no administrator privileges. Inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix) (macOS).
 
+*Created with Google Gemini Neon*
+
 ---
 
 ## Key Features
@@ -13,7 +15,7 @@ Requires **Windows 10/11** with zero external dependencies and no administrator 
 - **Profile Chooser for browser OAuth & connector sign-in:** When you log in to Claude or connect an integration (Gmail, Calendar, Slack, MCP) in your browser, `claude-fix` intercepts the `claude://` callback and opens a Profile Chooser showing live **Running / Stopped** status, last-used preselection, and `1`–`9` instant keyboard shortcuts (or routes automatically when only one profile is running):
 
   ![Claude Fix Profile Chooser for claude:// sign-in and connector callbacks](docs/images/profile-chooser.png)
-- **Optional WSL2 + WSLg sandbox ("The Glass Room") with seamless host-browser auth:** Run official Linux Claude Desktop inside an isolated `claude-fix-sandbox` VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, non-root user, NAT networking) with native Windows windows, persistent GNOME Keyring logins, opt-in single-folder mounting, and **seamless authentication via your host Windows web browser** (one-way `https://`-only URL bridge out + `claude://` OAuth routing back in—even with `interop=false`).
+- **[Optional WSL2 + WSLg sandbox ("The Glass Room")](#wsl2-sandboxing--privacy-the-glass-room) with seamless host-browser auth:** Run official Linux Claude Desktop inside an isolated `claude-fix-sandbox` VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, non-root user, NAT networking) with native Windows windows, persistent GNOME Keyring logins, opt-in single-folder mounting, and **seamless authentication via your host Windows web browser** (one-way `https://`-only URL bridge out + `claude://` OAuth routing back in—even with `interop=false`).
 - **Full isolation, Claude Code pairing & portable backups:** Run multiple accounts side-by-side without modifying official Claude Desktop, pair each profile with its own `CLAUDE_CONFIG_DIR` (`claude-<slug>` CLI shims), and back up or restore profiles with `claude-fix export` / `import`.
 
 ---
@@ -150,9 +152,9 @@ See **[docs/CLI.md](docs/CLI.md)** for the full list of commands, subcommands, a
 
 ## WSL2 Sandboxing & Privacy ("The Glass Room")
 
-> **Why OS-level sandboxing matters:** In late December 2026, researchers discovered **Umber Finch** (`umber-finch.bin`), an encrypted device-fingerprinting module inside Claude Desktop that—when unlocked remotely by Anthropic's servers—ran 150+ native host queries (Windows Registry, WMI, TPM/SMBIOS hardware IDs, Windows Defender/BitLocker status, and listening ports) and uploaded an encrypted report. Although Anthropic disabled and removed `umber-finch.bin` in `v20.3155.2`, the incident proved that profile folders (`--user-data-dir`) and MSIX alone cannot prevent a full-trust Windows desktop app from inspecting your host PC.
+> **Why sandbox?** Profile folders (`--user-data-dir`) isolate accounts from each other, not from your Windows PC—as shown by the late-2026 **Umber Finch** (`umber-finch.bin`) fingerprinting incident (removed in `v20.3155.2`).
 >
-> `claude-fix-windows` now includes an optional **WSL2 + WSLg sandbox** (free on **Windows 10/11 Home & Pro**): run `claude-fix setup --sandbox wsl2` (or `claude-fix sandbox init` + `claude-fix create Work --sandbox wsl2`) to run official Linux Claude Desktop inside a locked-down `claude-fix-sandbox` VM (`automount=false`, `interop=false`, non-root user, NAT networking) while keeping native Windows windows and 1-click `claude://` OAuth routing. Read **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** for the full technical deep-dive and architecture diagrams.
+> Run `claude-fix setup --sandbox wsl2` to isolate official Linux Claude Desktop inside a locked-down **WSL2 + WSLg** VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, NAT networking) while keeping native Windows windows and seamless host-browser sign-in.
 
 [![Claude-Fix Sunday Comics: The Glass Room — Part 1 of 4: The Nosy Roommate](docs/images/wsl2-comic/page-1-nosy-roommate.jpg)](docs/WSL2-SANDBOX-COMIC.md)
 
