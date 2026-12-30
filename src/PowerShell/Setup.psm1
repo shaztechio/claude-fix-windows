@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
 # SPDX-License-Identifier: MIT
 
 <#
@@ -9,7 +9,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($siblingModule in @('Config', 'Profiles', 'Registry', 'Shims')) {
+foreach ($siblingModule in @('Config', 'Profiles', 'Registry', 'Shims', 'SandboxWsl')) {
     if (-not (Get-Module -Name $siblingModule)) {
         Import-Module (Join-Path $PSScriptRoot ($siblingModule + '.psm1')) -Global
     }
@@ -84,6 +84,10 @@ function Invoke-ClaudeFixSetup {
 
         [string]$AppData = $env:APPDATA,
 
+        [string]$SandboxMode = 'none',
+
+        [switch]$SkipSandboxCheck,
+
         [switch]$NoDesktop,
 
         [switch]$SkipOAuthRouter,
@@ -93,20 +97,51 @@ function Invoke-ClaudeFixSetup {
         [scriptblock]$PromptReader = { param($PromptText) Read-Host -Prompt $PromptText }
     )
 
+    $normSandboxMode = if ([string]::IsNullOrWhiteSpace($SandboxMode)) { 'none' } else { $SandboxMode.Trim().ToLowerInvariant() }
+    if (-not (Test-ValidSandboxMode -Mode $normSandboxMode)) {
+        throw ("Invalid --sandbox value '{0}'. Expected 'none' or 'wsl2'." -f $SandboxMode)
+    }
+
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
 
     $importedProfile = $null
     $createdProfiles = New-Object 'System.Collections.Generic.List[string]'
     $routerEnabled = $false
+    $sandboxInitialized = $false
 
     Write-Host ''
     Write-Host '=== Claude Fix Guided Setup ===' -ForegroundColor Cyan
-    Write-Host 'Set up isolated Claude Desktop profiles in a few quick steps.'
+    if ($normSandboxMode -eq 'wsl2') {
+        Write-Host 'Set up WSL2-sandboxed Claude Desktop profiles (isolated from your Windows host).'
+    }
+    else {
+        Write-Host 'Set up isolated Claude Desktop profiles in a few quick steps.'
+    }
     Write-Host ''
 
-    # Step 1: Offer to import existing default Claude Desktop profile (when none exist yet)
-    $existingDefault = Find-DefaultClaudeDataDir -LocalAppData $LocalAppData -AppData $AppData
+    # Step 0 (WSL2 sandbox mode): ensure claude-fix-sandbox distro is initialized
+    if ($normSandboxMode -eq 'wsl2' -and -not $SkipSandboxCheck) {
+        $sbStatus = Get-ClaudeFixWslSandboxStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+        if (-not $sbStatus.DistroExists) {
+            if ($PSCmdlet.ShouldProcess($sbStatus.DistroName, 'Initialize isolated WSL2 sandbox distro')) {
+                $null = Initialize-ClaudeFixWslSandbox -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+                $sandboxInitialized = $true
+                Write-Host ("  [ok] Initialized isolated WSL2 sandbox distro '{0}'." -f $sbStatus.DistroName) -ForegroundColor Green
+            }
+        }
+        else {
+            Write-Host ("  [ok] Using existing WSL2 sandbox distro '{0}'." -f $sbStatus.DistroName) -ForegroundColor Green
+        }
+    }
+
+    # Step 1: Offer to import existing default Claude Desktop profile (native mode only, when none exist yet)
+    $existingDefault = if ($normSandboxMode -eq 'wsl2') {
+        [pscustomobject]@{ Found = $false; Path = $null }
+    }
+    else {
+        Find-DefaultClaudeDataDir -LocalAppData $LocalAppData -AppData $AppData
+    }
     if ($existingDefault.Found -and @($config.profiles).Count -eq 0) {
         $importAns = & $PromptReader 'Import your existing Claude Desktop account into a profile? [Y/n]'
         if (Test-YesResponse -Answer $importAns -DefaultYes $true) {
@@ -181,6 +216,8 @@ function Invoke-ClaudeFixSetup {
                 -Name $profName `
                 -InstallRoot $paths.InstallRoot `
                 -ProfilesRoot $paths.ProfilesRoot `
+                -SandboxMode $normSandboxMode `
+                -SkipSandboxCheck:$SkipSandboxCheck `
                 -NoDesktop:$NoDesktop `
                 -StartMenuProgramsDir $StartMenuProgramsDir `
                 -DesktopDir $DesktopDir `
@@ -190,7 +227,8 @@ function Invoke-ClaudeFixSetup {
 
             if ($res.Created) {
                 $createdProfiles.Add([string]$res.Profile.name) | Out-Null
-                Write-Host ("  [ok] Created '{0}' (color {1})" -f $res.Profile.name, $res.Profile.color) -ForegroundColor Green
+                $sbNote = if ($normSandboxMode -eq 'wsl2') { ', WSL2 sandbox' } else { '' }
+                Write-Host ("  [ok] Created '{0}' (color {1}{2})" -f $res.Profile.name, $res.Profile.color, $sbNote) -ForegroundColor Green
             }
         }
     }
@@ -234,12 +272,20 @@ function Invoke-ClaudeFixSetup {
     Write-Host 'Useful commands:' -ForegroundColor Cyan
     Write-Host '  claude-fix list      List profiles and running status'
     Write-Host '  claude-fix doctor    Check environment health'
+    if ($normSandboxMode -eq 'wsl2') {
+        Write-Host '  claude-fix sandbox status  Check WSL2 sandbox isolation & mounts'
+    }
+    else {
+        Write-Host '  claude-fix setup --sandbox wsl2  Run Claude Desktop inside an isolated WSL2 sandbox'
+    }
     Write-Host '  claude-fix clean     Uninstall and restore Windows settings'
 
     return [pscustomobject]@{
-        ImportedProfile = $importedProfile
-        CreatedProfiles = @($createdProfiles.ToArray())
-        RouterEnabled   = $routerEnabled
+        ImportedProfile    = $importedProfile
+        CreatedProfiles    = @($createdProfiles.ToArray())
+        RouterEnabled      = $routerEnabled
+        SandboxMode        = $normSandboxMode
+        SandboxInitialized = $sandboxInitialized
     }
 }
 

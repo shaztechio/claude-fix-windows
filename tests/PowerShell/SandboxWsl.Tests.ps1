@@ -200,5 +200,50 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
 
         $code = Invoke-ClaudeFixCli -SubCommand 'sandbox' -SubArgs @() -RegistrySoftwareRoot $script:RegSoftwareRoot
         $code | Should -Be 2
+
+        $cleanOpts = ConvertFrom-CliArgumentList -RawArgs @('--purge-sandbox', '--purge-data')
+        $cleanOpts.PurgeSandbox | Should -BeTrue
+        $cleanOpts.PurgeData | Should -BeTrue
+    }
+
+    It 'preserves InstallRoot\sandbox during uninstall unless -PurgeSandbox is passed and validates distro name' {
+        $uninstallScript = Join-Path $script:RepoRoot 'uninstall.ps1'
+        . $uninstallScript
+
+        $sandboxDir = Join-Path $script:InstallRoot 'sandbox'
+        $distroDir = Join-Path $sandboxDir 'distro'
+        $launchersDir = Join-Path $script:InstallRoot 'launchers'
+        New-Item -ItemType Directory -Path $distroDir, $launchersDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $distroDir 'ext4.vhdx.marker') -Value 'keep-me'
+        Set-Content -LiteralPath (Join-Path $launchersDir 'claude-work.exe') -Value 'remove-me'
+
+        $cfgPath = Join-Path $script:InstallRoot 'config.json'
+        @{
+            schemaVersion = 1
+            sandbox       = @{ wslDistroName = 'claude-fix-sandbox' }
+            profiles      = @()
+        } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $cfgPath -Encoding UTF8
+        Get-ConfiguredSandboxDistroName -ConfigPath $cfgPath | Should -Be 'claude-fix-sandbox'
+
+        $badCfgPath = Join-Path $script:WorkRoot 'bad-config.json'
+        @{
+            schemaVersion = 1
+            sandbox       = @{ wslDistroName = 'Ubuntu-24.04' }
+        } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $badCfgPath -Encoding UTF8
+        Get-ConfiguredSandboxDistroName -ConfigPath $badCfgPath | Should -BeNullOrEmpty
+
+        Invoke-ClaudeFixUninstall `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -SpikeRoot (Join-Path $script:WorkRoot 'spike') `
+            -RegistrySoftwareRoot $script:RegSoftwareRoot `
+            -SkipRegistry `
+            -SkipShortcuts `
+            -SkipUserPath `
+            -Force
+
+        Test-Path -LiteralPath (Join-Path $distroDir 'ext4.vhdx.marker') | Should -BeTrue
+        Test-Path -LiteralPath $launchersDir | Should -BeFalse
+        Test-Path -LiteralPath $cfgPath | Should -BeFalse
     }
 }
