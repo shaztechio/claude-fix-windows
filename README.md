@@ -56,6 +56,7 @@ claude-fix create Work --color "#4A90D9" --icon "C:\path\to\logo.png"
 claude-fix import-default Personal
 
 # Optional WSL2 + WSLg sandbox ("The Glass Room" — Windows 10/11 Home & Pro)
+claude-fix sandbox install-wsl       # First-time only if WSL2 isn't installed yet (Admin + reboot)
 claude-fix setup --sandbox wsl2
 claude-fix sandbox init
 claude-fix create Work --sandbox wsl2
@@ -154,7 +155,7 @@ See **[docs/CLI.md](docs/CLI.md)** for the full list of commands, subcommands, a
 
 > **Why sandbox?** Profile folders (`--user-data-dir`) isolate accounts from each other, not from your Windows PC—as shown by the late-2026 **Umber Finch** (`umber-finch.bin`) fingerprinting incident (removed in `v20.3155.2`).
 >
-> Run `claude-fix setup --sandbox wsl2` to isolate official Linux Claude Desktop inside a locked-down **WSL2 + WSLg** VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, NAT networking) while keeping native Windows windows and seamless host-browser sign-in.
+> Run `claude-fix setup --sandbox wsl2` to isolate official Linux Claude Desktop inside a locked-down **WSL2 + WSLg** VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, NAT networking) while keeping native Windows windows and seamless host-browser sign-in. Don't have WSL2 installed yet? Run `claude-fix sandbox install-wsl` (one-time Admin install + reboot), or let `claude-fix setup --sandbox wsl2` guide you—and if your PC can't run WSL2, standard native multi-profile mode (`claude-fix setup`) works with zero admin rights.
 
 [![Claude-Fix Sunday Comics: The Glass Room — Part 1 of 4: The Nosy Roommate](docs/images/wsl2-comic/page-1-nosy-roommate.jpg)](docs/WSL2-SANDBOX-COMIC.md)
 

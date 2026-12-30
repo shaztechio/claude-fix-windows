@@ -626,24 +626,474 @@ function Write-WslSandboxFile {
     }
 }
 
+function Test-WslNoDistroMessage {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Text = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return $false
+    }
+    return (
+        $Text -match '(?i)has no installed distributions' -or
+        $Text -match '(?i)no installed distributions' -or
+        $Text -match '(?i)no running distributions' -or
+        $Text -match '(?i)WSL_E_DEFAULT_DISTRO_NOT_FOUND' -or
+        $Text -match '(?i)WSL_E_DISTRO_NOT_FOUND'
+    )
+}
+
+function ConvertFrom-WslDistroListResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$CommandResult
+    )
+    $stdout = if ($null -ne $CommandResult.StdOut) { [string]$CommandResult.StdOut } else { '' }
+    $stderr = if ($null -ne $CommandResult.StdErr) { [string]$CommandResult.StdErr } else { '' }
+    $combined = ($stdout + "`n" + $stderr).Trim()
+
+    # Fresh WSL2 installs (e.g., "wsl --install --no-distribution") or idle VMs return a
+    # non-zero exit code with a "no installed/running distributions" notice. Treat as an empty list.
+    if (Test-WslNoDistroMessage -Text $combined) {
+        return [pscustomobject]@{
+            Success = $true
+            Distros = @()
+            Error   = ''
+        }
+    }
+
+    if (-not $CommandResult.Success) {
+        return [pscustomobject]@{
+            Success = $false
+            Distros = @()
+            Error   = if (-not [string]::IsNullOrWhiteSpace($stderr)) { $stderr } else { $stdout }
+        }
+    }
+
+    $names = @($stdout -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    return [pscustomobject]@{
+        Success = $true
+        Distros = $names
+        Error   = ''
+    }
+}
+
 function Get-WslSandboxDistroList {
     param(
         [switch]$RunningOnly
     )
     $argsList = if ($RunningOnly) { @('--list', '--running', '--quiet') } else { @('--list', '--quiet') }
     $res = Invoke-WslSandboxCommand -Arguments $argsList -TimeoutMs 15000
-    if (-not $res.Success) {
-        return [pscustomobject]@{
-            Success = $false
-            Distros = @()
-            Error   = if (-not [string]::IsNullOrWhiteSpace($res.StdErr)) { $res.StdErr } else { $res.StdOut }
+    return (ConvertFrom-WslDistroListResult -CommandResult $res)
+}
+
+function ConvertFrom-WslVersionOutput {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$RawOutput = ''
+    )
+    $text = ConvertTo-WslOutputText -RawText $RawOutput
+    $wslVersion = ''
+    $wslgVersion = ''
+    $kernelVersion = ''
+    $windowsVersion = ''
+
+    foreach ($rawLine in ($text -split "`n")) {
+        $line = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            continue
+        }
+        if ([string]::IsNullOrEmpty($wslgVersion) -and $line -match '(?i)wslg[^:]*:\s*([0-9]+(?:\.[0-9]+){1,3})') {
+            $wslgVersion = $Matches[1].Trim()
+        }
+        elseif ([string]::IsNullOrEmpty($wslVersion) -and $line -match '(?i)\bwsl(?!g)[^:]*:\s*([0-9]+(?:\.[0-9]+){1,3})') {
+            $wslVersion = $Matches[1].Trim()
+        }
+        elseif ([string]::IsNullOrEmpty($kernelVersion) -and $line -match '(?i)kernel[^:]*:\s*([^\r\n]+)') {
+            $kernelVersion = $Matches[1].Trim()
+        }
+        elseif ([string]::IsNullOrEmpty($windowsVersion) -and $line -match '(?i)windows[^:]*:\s*([0-9]+(?:\.[0-9]+){1,3})') {
+            $windowsVersion = $Matches[1].Trim()
         }
     }
-    $names = @($res.StdOut -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+    $supportsFromFile = $false
+    $parsedWslVersion = $null
+    if (-not [string]::IsNullOrEmpty($wslVersion)) {
+        $v = $null
+        if ([System.Version]::TryParse($wslVersion, [ref]$v)) {
+            $parsedWslVersion = $v
+            $supportsFromFile = ($v -ge [System.Version]'2.4.4')
+        }
+    }
+
     return [pscustomobject]@{
-        Success = $true
-        Distros = $names
-        Error   = ''
+        WslVersion       = $wslVersion
+        ParsedWslVersion = $parsedWslVersion
+        WslgVersion      = $wslgVersion
+        KernelVersion    = $kernelVersion
+        WindowsVersion   = $windowsVersion
+        HasWslg          = (-not [string]::IsNullOrWhiteSpace($wslgVersion))
+        SupportsFromFile = $supportsFromFile
+    }
+}
+
+function Resolve-WslSandboxReadiness {
+    param(
+        [bool]$WslExeFound = $false,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$WslExecutable = '',
+
+        [int]$WindowsBuild = 0,
+
+        [bool]$VersionCommandSuccess = $false,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$VersionStdOut = '',
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$VersionStdErr = '',
+
+        [AllowNull()]
+        [object]$HypervisorPresent = $null,
+
+        [AllowNull()]
+        [object]$VirtualizationFirmwareEnabled = $null,
+
+        [bool]$AllowLegacyImport = $false
+    )
+    $parsed = ConvertFrom-WslVersionOutput -RawOutput $VersionStdOut
+    $combinedErr = (($VersionStdOut + "`n" + $VersionStdErr).Trim())
+    $firstErrLine = ''
+    if (-not [string]::IsNullOrWhiteSpace($combinedErr)) {
+        $errLines = @($combinedErr -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($errLines.Count -gt 0) {
+            $firstErrLine = $errLines[0]
+        }
+    }
+
+    $state = 'Ready'
+    $summary = ''
+    $remediation = ''
+    $canBootstrap = $false
+    $bootstrapAction = ''
+    $bootstrapCommand = ''
+    $requiresReboot = $false
+
+    if ($WindowsBuild -gt 0 -and $WindowsBuild -lt 19044) {
+        $state = 'WindowsVersionUnsupported'
+        $summary = ("Windows build {0} does not support WSL2 + WSLg GUI apps (requires Windows 10 21H2 / Build 19044+ or Windows 11)." -f $WindowsBuild)
+        $remediation = 'Update Windows to Windows 10 22H2+ or Windows 11, or use native Windows multi-profile mode ("claude-fix setup").'
+    }
+    elseif (-not $WslExeFound) {
+        $state = 'WslNotInstalled'
+        $summary = 'WSL2 (wsl.exe) is not installed on this machine.'
+        $remediation = 'Run "claude-fix sandbox install-wsl" (or run "wsl --install --no-distribution" as Administrator), reboot Windows, then re-run "claude-fix sandbox init".'
+        $canBootstrap = $true
+        $bootstrapAction = 'install'
+        $bootstrapCommand = 'wsl --install --no-distribution'
+        $requiresReboot = $true
+    }
+    elseif (-not $VersionCommandSuccess) {
+        if ($combinedErr -match '(?i)HCS_E_HYPERV_NOT_INSTALLED|WSL_E_VIRTUAL_MACHINE_PLATFORM_REQUIRED|HCS_E_SERVICE_NOT_AVAILABLE|0x80370102|Virtual Machine Platform|virtualization in the BIOS|not supported with your current machine configuration') {
+            $state = 'VirtualizationDisabled'
+            $summary = 'Windows virtualization (Virtual Machine Platform / BIOS VT-x or AMD-V) is not enabled for WSL2.'
+            $remediation = 'Enable Intel VT-x / AMD-V in BIOS/UEFI and enable the "Virtual Machine Platform" Windows feature (or run "wsl --install --no-distribution" as Administrator), then reboot. Or use native mode via "claude-fix setup".'
+            $requiresReboot = $true
+        }
+        elseif ($combinedErr -match '(?i)WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED|optional component is not enabled|Windows Subsystem for Linux is not installed|install by running.*wsl|not installed.*wsl') {
+            $state = 'WslNotInstalled'
+            $summary = 'WSL2 is not installed yet (only the built-in Windows wsl.exe stub is present).'
+            $remediation = 'Run "claude-fix sandbox install-wsl" (or run "wsl --install --no-distribution" as Administrator), reboot Windows, then re-run "claude-fix sandbox init".'
+            $canBootstrap = $true
+            $bootstrapAction = 'install'
+            $bootstrapCommand = 'wsl --install --no-distribution'
+            $requiresReboot = $true
+        }
+        elseif ($combinedErr -match '(?i)0x800701bc|requires an update to its kernel|Invalid command line option.*--version|Usage:\s*wsl\.exe') {
+            $state = 'UpdateRequired'
+            $summary = 'An older inbox WSL installation was detected (missing modern WSL2/WSLg features).'
+            $remediation = 'Run "claude-fix sandbox install-wsl" (or run "wsl --update" as Administrator) to upgrade to modern WSL2 + WSLg.'
+            $canBootstrap = $true
+            $bootstrapAction = 'update'
+            $bootstrapCommand = 'wsl --update'
+        }
+        elseif (($HypervisorPresent -is [bool] -and -not $HypervisorPresent) -and ($VirtualizationFirmwareEnabled -is [bool] -and -not $VirtualizationFirmwareEnabled)) {
+            $state = 'VirtualizationDisabled'
+            $summary = 'Hardware virtualization (Intel VT-x / AMD-V) appears disabled in BIOS/UEFI.'
+            $remediation = 'Enable Intel VT-x / AMD-V (SVM) in BIOS/UEFI, reboot, and run "claude-fix sandbox install-wsl" (or use native mode via "claude-fix setup").'
+            $requiresReboot = $true
+        }
+        else {
+            $state = 'UnknownError'
+            $errDetail = if ([string]::IsNullOrWhiteSpace($firstErrLine)) { 'wsl.exe --version failed.' } else { $firstErrLine }
+            $summary = ("WSL2 is not ready ({0})." -f $errDetail)
+            $remediation = 'Run "claude-fix sandbox install-wsl" (or run "wsl --install --no-distribution" as Administrator) and reboot Windows, or use native mode via "claude-fix setup".'
+            $canBootstrap = $true
+            $bootstrapAction = 'install'
+            $bootstrapCommand = 'wsl --install --no-distribution'
+            $requiresReboot = $true
+        }
+    }
+    elseif (($HypervisorPresent -is [bool] -and -not $HypervisorPresent) -and ($VirtualizationFirmwareEnabled -is [bool] -and -not $VirtualizationFirmwareEnabled)) {
+        $state = 'VirtualizationDisabled'
+        $summary = 'WSL is installed, but hardware virtualization (Intel VT-x / AMD-V) appears disabled in BIOS/UEFI.'
+        $remediation = 'Enable Intel VT-x / AMD-V (SVM) in BIOS/UEFI and ensure the "Virtual Machine Platform" Windows feature is enabled, then reboot (or use native mode via "claude-fix setup").'
+        $requiresReboot = $true
+    }
+    elseif (-not $parsed.HasWslg) {
+        $state = 'UpdateRequired'
+        $verText = if ([string]::IsNullOrEmpty($parsed.WslVersion)) { 'unknown version' } else { ('v' + $parsed.WslVersion) }
+        $summary = ("WSL ({0}) is installed, but WSLg GUI support was not detected." -f $verText)
+        $remediation = 'Run "claude-fix sandbox install-wsl" (or run "wsl --update" as Administrator) to install WSLg GUI support.'
+        $canBootstrap = $true
+        $bootstrapAction = 'update'
+        $bootstrapCommand = 'wsl --update'
+    }
+    elseif ((-not $AllowLegacyImport) -and (-not [string]::IsNullOrEmpty($parsed.WslVersion)) -and (-not $parsed.SupportsFromFile)) {
+        $state = 'UpdateRequired'
+        $summary = ("WSL {0} is outdated (WSL 2.4.4+ is required for offline .wsl image provisioning)." -f $parsed.WslVersion)
+        $remediation = 'Run "claude-fix sandbox install-wsl" (or run "wsl --update" as Administrator) to upgrade WSL2, or pass --rootfs with a local .tar.gz archive.'
+        $canBootstrap = $true
+        $bootstrapAction = 'update'
+        $bootstrapCommand = 'wsl --update'
+    }
+    else {
+        $state = 'Ready'
+        $wslTag = if ([string]::IsNullOrEmpty($parsed.WslVersion)) { 'installed' } else { ('v' + $parsed.WslVersion) }
+        $wslgTag = if ([string]::IsNullOrEmpty($parsed.WslgVersion)) { 'available' } else { ('v' + $parsed.WslgVersion) }
+        $summary = ("WSL2 ({0}) and WSLg ({1}) are ready." -f $wslTag, $wslgTag)
+    }
+
+    return [pscustomobject]@{
+        Ready                 = ($state -eq 'Ready')
+        State                 = $state
+        WslExeFound           = $WslExeFound
+        WslExecutable         = $WslExecutable
+        WslVersion            = $parsed.WslVersion
+        WslgVersion           = $parsed.WslgVersion
+        KernelVersion         = $parsed.KernelVersion
+        SupportsFromFile      = $parsed.SupportsFromFile
+        WindowsBuild          = $WindowsBuild
+        HypervisorPresent     = $HypervisorPresent
+        VirtualizationEnabled = $VirtualizationFirmwareEnabled
+        Summary               = $summary
+        Remediation           = $remediation
+        CanBootstrap          = $canBootstrap
+        BootstrapAction       = $bootstrapAction
+        BootstrapCommand      = $bootstrapCommand
+        RequiresReboot        = $requiresReboot
+        RawError              = if ($state -eq 'Ready') { '' } else { $combinedErr }
+    }
+}
+
+function Get-WslSandboxReadiness {
+    param(
+        [bool]$AllowLegacyImport = $false
+    )
+    $wslExe = Get-WslSandboxExecutablePath
+    $wslFound = -not [string]::IsNullOrEmpty($wslExe)
+
+    $winBuild = 0
+    try {
+        $regBuild = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'CurrentBuildNumber' -ErrorAction Stop).CurrentBuildNumber
+        $parsedBuild = 0
+        if ([int]::TryParse([string]$regBuild, [ref]$parsedBuild)) {
+            $winBuild = $parsedBuild
+        }
+    }
+    catch {
+        try {
+            $winBuild = [int][System.Environment]::OSVersion.Version.Build
+        }
+        catch {
+            $winBuild = 0
+        }
+    }
+
+    $hypervisorPresent = $null
+    $virtFirmwareEnabled = $null
+    try {
+        $cs = Get-CimInstance -ClassName 'Win32_ComputerSystem' -Property 'HypervisorPresent' -ErrorAction Stop
+        if ($null -ne $cs -and $null -ne $cs.HypervisorPresent) {
+            $hypervisorPresent = [bool]$cs.HypervisorPresent
+        }
+    }
+    catch {
+        Write-Verbose ("Skipping Win32_ComputerSystem virtualization probe: {0}" -f $_.Exception.Message)
+    }
+    if ($hypervisorPresent -ne $true) {
+        try {
+            $cpu = Get-CimInstance -ClassName 'Win32_Processor' -Property 'VirtualizationFirmwareEnabled' -ErrorAction Stop | Select-Object -First 1
+            if ($null -ne $cpu -and $null -ne $cpu.VirtualizationFirmwareEnabled) {
+                $virtFirmwareEnabled = [bool]$cpu.VirtualizationFirmwareEnabled
+            }
+        }
+        catch {
+            Write-Verbose ("Skipping Win32_Processor virtualization probe: {0}" -f $_.Exception.Message)
+        }
+    }
+
+    $verSuccess = $false
+    $verOut = ''
+    $verErr = ''
+    if ($wslFound) {
+        $verRes = Invoke-WslSandboxCommand -Arguments @('--version') -TimeoutMs 15000
+        $verSuccess = [bool]$verRes.Success
+        $verOut = [string]$verRes.StdOut
+        $verErr = [string]$verRes.StdErr
+    }
+
+    return (Resolve-WslSandboxReadiness `
+            -WslExeFound $wslFound `
+            -WslExecutable ([string]$wslExe) `
+            -WindowsBuild $winBuild `
+            -VersionCommandSuccess $verSuccess `
+            -VersionStdOut $verOut `
+            -VersionStdErr $verErr `
+            -HypervisorPresent $hypervisorPresent `
+            -VirtualizationFirmwareEnabled $virtFirmwareEnabled `
+            -AllowLegacyImport $AllowLegacyImport)
+}
+
+function Install-ClaudeFixWslPrerequisite {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [ValidateSet('Auto', 'Install', 'Update')]
+        [string]$Action = 'Auto',
+
+        [AllowNull()]
+        [object]$ReadinessInfo = $null,
+
+        [AllowNull()]
+        [scriptblock]$ElevatedRunner = $null
+    )
+    $readiness = if ($null -ne $ReadinessInfo) { $ReadinessInfo } else { Get-WslSandboxReadiness }
+
+    $resolvedAction = $Action
+    if ($resolvedAction -eq 'Auto') {
+        if ($readiness.Ready) {
+            return [pscustomobject]@{
+                Action         = 'None'
+                Command        = ''
+                AlreadyReady   = $true
+                Launched       = $false
+                Canceled       = $false
+                Succeeded      = $true
+                ExitCode       = 0
+                RequiresReboot = $false
+                Readiness      = $readiness
+                Message        = ($readiness.Summary + ' Run "claude-fix sandbox init" or "claude-fix setup --sandbox wsl2" next.')
+            }
+        }
+        if (-not $readiness.CanBootstrap) {
+            return [pscustomobject]@{
+                Action         = 'None'
+                Command        = ''
+                AlreadyReady   = $false
+                Launched       = $false
+                Canceled       = $false
+                Succeeded      = $false
+                ExitCode       = -1
+                RequiresReboot = [bool]$readiness.RequiresReboot
+                Readiness      = $readiness
+                Message        = ($readiness.Summary + ' ' + $readiness.Remediation)
+            }
+        }
+        $resolvedAction = if ($readiness.BootstrapAction -eq 'update') { 'Update' } else { 'Install' }
+    }
+
+    $wslExe = if (-not [string]::IsNullOrWhiteSpace([string]$readiness.WslExecutable)) {
+        [string]$readiness.WslExecutable
+    }
+    else {
+        $detected = Get-WslSandboxExecutablePath
+        if ([string]::IsNullOrEmpty($detected)) { 'wsl.exe' } else { $detected }
+    }
+
+    $argList = if ($resolvedAction -eq 'Update') { @('--update') } else { @('--install', '--no-distribution') }
+    $displayCmd = 'wsl ' + ($argList -join ' ')
+    $requiresReboot = ($resolvedAction -eq 'Install')
+
+    if (-not $PSCmdlet.ShouldProcess($displayCmd, 'Run elevated WSL2 prerequisite command')) {
+        return [pscustomobject]@{
+            Action         = $resolvedAction
+            Command        = $displayCmd
+            AlreadyReady   = $false
+            Launched       = $false
+            Canceled       = $false
+            Succeeded      = $false
+            ExitCode       = 0
+            RequiresReboot = $requiresReboot
+            Readiness      = $readiness
+            Message        = ("Skipped elevated command '{0}'." -f $displayCmd)
+        }
+    }
+
+    $exitCode = -1
+    try {
+        if ($null -ne $ElevatedRunner) {
+            $exitCode = [int](& $ElevatedRunner $wslExe $argList)
+        }
+        else {
+            $proc = Start-Process -FilePath $wslExe -ArgumentList $argList -Verb RunAs -Wait -PassThru -ErrorAction Stop
+            $exitCode = if ($null -ne $proc) { [int]$proc.ExitCode } else { 0 }
+        }
+    }
+    catch {
+        $win32 = $_.Exception
+        if ($null -ne $win32.InnerException) {
+            $win32 = $win32.InnerException
+        }
+        $isCanceled = (
+            ($win32 -is [System.ComponentModel.Win32Exception] -and $win32.NativeErrorCode -eq 1223) -or
+            ($_.Exception.Message -match '(?i)canceled by the user|cancelled by the user')
+        )
+        if ($isCanceled) {
+            return [pscustomobject]@{
+                Action         = $resolvedAction
+                Command        = $displayCmd
+                AlreadyReady   = $false
+                Launched       = $false
+                Canceled       = $true
+                Succeeded      = $false
+                ExitCode       = 1223
+                RequiresReboot = $requiresReboot
+                Readiness      = $readiness
+                Message        = ('Administrator prompt was canceled. You can run "{0}" manually in an Administrator PowerShell, or use native mode via "claude-fix setup".' -f $displayCmd)
+            }
+        }
+        throw ("Failed to launch elevated '{0}': {1}" -f $displayCmd, $_.Exception.Message)
+    }
+
+    $succeeded = ($exitCode -eq 0)
+    $msg = if ($succeeded -and $resolvedAction -eq 'Install') {
+        'WSL2 installation finished. Please reboot Windows, then run "claude-fix setup --sandbox wsl2" (or "claude-fix sandbox init").'
+    }
+    elseif ($succeeded -and $resolvedAction -eq 'Update') {
+        'WSL2 update finished. You can now run "claude-fix setup --sandbox wsl2" (or "claude-fix sandbox init").'
+    }
+    else {
+        ('Command "{0}" exited with code {1}. If WSL prompted for a reboot or Windows feature update, reboot Windows and re-run "claude-fix sandbox status".' -f $displayCmd, $exitCode)
+    }
+
+    return [pscustomobject]@{
+        Action         = $resolvedAction
+        Command        = $displayCmd
+        AlreadyReady   = $false
+        Launched       = $true
+        Canceled       = $false
+        Succeeded      = $succeeded
+        ExitCode       = $exitCode
+        RequiresReboot = $requiresReboot
+        Readiness      = $readiness
+        Message        = $msg
     }
 }
 
@@ -827,7 +1277,10 @@ function Get-ClaudeFixWslSandboxStatus {
 
         [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
 
-        [switch]$ProbeIsolation
+        [switch]$ProbeIsolation,
+
+        [AllowNull()]
+        [object]$ReadinessInfo = $null
     )
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
@@ -846,14 +1299,15 @@ function Get-ClaudeFixWslSandboxStatus {
         $script:DefaultSandboxLinuxUser
     }
 
-    $wslExe = Get-WslSandboxExecutablePath
-    $wslAvailable = -not [string]::IsNullOrEmpty($wslExe)
+    $readiness = if ($null -ne $ReadinessInfo) { $ReadinessInfo } else { Get-WslSandboxReadiness }
+    $wslExe = [string]$readiness.WslExecutable
+    $wslAvailable = [bool]$readiness.WslExeFound
     $wslPrivacy = Get-WslConfigPrivacyInfo
 
     $distroExists = $false
     $distroRunning = $false
     $listError = ''
-    if ($wslAvailable) {
+    if ($readiness.Ready) {
         $allDistros = Get-WslSandboxDistroList
         if ($allDistros.Success) {
             $distroExists = ($allDistros.Distros -contains $distroName)
@@ -868,6 +1322,9 @@ function Get-ClaudeFixWslSandboxStatus {
             }
         }
     }
+    else {
+        $listError = [string]$readiness.Summary
+    }
 
     $isolation = $null
     if ($ProbeIsolation -and $distroExists) {
@@ -880,7 +1337,11 @@ function Get-ClaudeFixWslSandboxStatus {
     return [pscustomobject]@{
         Configured      = ($null -ne $sandboxCfg)
         WslAvailable    = $wslAvailable
+        WslReady        = [bool]$readiness.Ready
+        WslVersion      = [string]$readiness.WslVersion
+        WslgVersion     = [string]$readiness.WslgVersion
         WslExecutable   = $wslExe
+        Readiness       = $readiness
         DistroName      = $distroName
         LinuxUser       = $linuxUser
         DistroExists    = $distroExists
@@ -905,15 +1366,23 @@ function Initialize-ClaudeFixWslSandbox {
 
         [string]$RootfsPath = '',
 
-        [switch]$SkipClaudeInstall
+        [switch]$SkipClaudeInstall,
+
+        [AllowNull()]
+        [object]$ReadinessInfo = $null
     )
     if (-not (Test-ValidSandboxDistroName -Name $DistroName)) {
         throw ("Invalid sandbox distro name '{0}'. Must start with 'claude-fix-' and use lowercase letters, digits, '-' or '_'." -f $DistroName)
     }
 
-    $wslExe = Get-WslSandboxExecutablePath
-    if ([string]::IsNullOrEmpty($wslExe)) {
-        throw 'WSL2 (wsl.exe) was not found. Run "wsl --install --no-distribution" in an elevated terminal, reboot, and re-run "claude-fix sandbox init".'
+    $allowLegacyImport = (-not [string]::IsNullOrWhiteSpace($RootfsPath)) -and (-not ([System.IO.Path]::GetExtension($RootfsPath).Equals('.wsl', [System.StringComparison]::OrdinalIgnoreCase)))
+    $readiness = if ($null -ne $ReadinessInfo) { $ReadinessInfo } else { Get-WslSandboxReadiness -AllowLegacyImport $allowLegacyImport }
+    if (-not $readiness.Ready) {
+        $msg = $readiness.Summary
+        if (-not [string]::IsNullOrWhiteSpace([string]$readiness.Remediation)) {
+            $msg = ($msg + ' ' + $readiness.Remediation)
+        }
+        throw $msg
     }
 
     $existing = Get-WslSandboxDistroList
@@ -1251,6 +1720,12 @@ Export-ModuleMember -Function @(
     'ConvertTo-WslOutputText',
     'Test-ValidSandboxDistroName',
     'Test-ValidSandboxLinuxUser',
+    'Test-WslNoDistroMessage',
+    'ConvertFrom-WslDistroListResult',
+    'ConvertFrom-WslVersionOutput',
+    'Resolve-WslSandboxReadiness',
+    'Get-WslSandboxReadiness',
+    'Install-ClaudeFixWslPrerequisite',
     'Get-WslSandboxConfContent',
     'Get-WslSandboxLauncherScriptContent',
     'Get-WslSandboxStatusScriptContent',

@@ -147,12 +147,54 @@ Turning on `interop=true` in WSL2 would allow Linux to run Windows executables (
 
 ---
 
-## 5. CLI Usage & Security Invariants
+## 5. Prerequisites & First-Time WSL2 Setup
+
+> **WSL2 is 100% optional.** Standard multi-profile mode (`claude-fix setup`) requires **no WSL2, no virtualization, and no Administrator privileges**. You only need WSL2 if you want OS-level VM sandboxing ("The Glass Room").
+
+### System Requirements
+- **OS:** Windows 11 (Home, Pro, Enterprise, or Education) or Windows 10 22H2 (Build 19044+) with the Microsoft Store WSL package (`>= 2.4.4`, includes WSLg).
+- **Hardware:** 64-bit CPU with hardware virtualization (**Intel VT-x** or **AMD-V / SVM**) enabled in BIOS/UEFI.
+- **Disk space:** ~4–6 GB free for the Ubuntu 24.04 sandbox image and Linux Claude Desktop.
+- **Privileges:** One-time **Administrator** prompt to enable Windows' built-in WSL2 feature + a reboot; everyday `claude-fix` usage requires zero admin rights.
+
+### Fresh PC (WSL2 Not Installed Yet) — 3 Steps
+
+1. **Install WSL2 (no default distro needed):**
+   Run the guided prerequisite installer (opens a single UAC prompt):
+   ```powershell
+   claude-fix sandbox install-wsl
+   ```
+   *(Or open PowerShell **as Administrator** manually and run `wsl --install --no-distribution`.)*
+2. **Reboot Windows** so the Virtual Machine Platform and WSL2 kernel finish enabling.
+3. **Create your sandboxed profiles** (normal non-admin PowerShell):
+   ```powershell
+   claude-fix setup --sandbox wsl2
+   ```
+   *(If you run `claude-fix setup --sandbox wsl2` before installing WSL2, the wizard automatically detects what is missing, offers to launch the elevated WSL2 install/update for you, or lets you fall back to standard native Windows profiles on the spot.)*
+
+### Troubleshooting Common WSL2 Blockers
+
+| Symptom / Readiness State | Cause | Fix |
+| :--- | :--- | :--- |
+| **`WslNotInstalled`** *(stub-only `wsl.exe`)* | Windows ships a built-in `C:\Windows\System32\wsl.exe` stub even when WSL2 is not installed. | Run `claude-fix sandbox install-wsl` (or `wsl --install --no-distribution` as Admin), then **reboot**. |
+| **`UpdateRequired`** *(old inbox WSL or missing WSLg)* | Older inbox WSL lacks WSLg GUI support or WSL `2.4.4+` `--from-file` provisioning. | Run `claude-fix sandbox install-wsl` (or `wsl --update` as Admin). |
+| **`VirtualizationDisabled`** *(`0x80370102` / `HCS_E_HYPERV_NOT_INSTALLED`)* | Hardware virtualization (**Intel VT-x** / **AMD-V**) is disabled in BIOS/UEFI, or you are inside a VM without nested virtualization. | Enable VT-x / AMD-V in BIOS/UEFI and ensure **Virtual Machine Platform** is enabled in Windows Features, then reboot. |
+| **`WindowsVersionUnsupported`** *(Win10 build < 19044)* | Windows 10 builds earlier than 21H2 do not support Store WSL + WSLg GUI apps. | Upgrade Windows to Windows 10 22H2+ / Windows 11, or use native mode (`claude-fix setup`). |
+| **Corporate / managed PC (no Admin or VT-x locked)** | IT policy blocks installing WSL2 or enabling virtualization. | Use native Windows multi-profile mode (`claude-fix setup`): zero admin rights, full multi-account isolation, taskbar icons, OAuth routing, and Claude Code pairing. |
+
+Check readiness anytime with `claude-fix sandbox status` or `claude-fix doctor`.
+
+---
+
+## 6. CLI Usage & Security Invariants
 
 ### Everyday Commands
 
 ```powershell
-# Guided one-command setup (initializes sandbox + creates WSL2 profiles + enables OAuth router)
+# Optional one-time WSL2 install/update if WSL2 is not ready yet (requires Admin + reboot)
+claude-fix sandbox install-wsl
+
+# Guided one-command setup (checks WSL2 + initializes sandbox + creates WSL2 profiles + enables OAuth router)
 claude-fix setup --sandbox wsl2
 
 # Or step-by-step:
@@ -199,7 +241,7 @@ default=claude
 
 ---
 
-## 6. Implementation Milestones (Completed)
+## 7. Implementation Milestones (Completed)
 
 - [x] **Phase 0 — Feasibility Spike (`scripts/spike-wsl2.ps1`, PR #30):** Validated offline `.wsl` provisioning from Microsoft's `DistributionInfo.json` with SHA256 verification, hardened `/etc/wsl.conf` (`automount=false`, `interop=false`, `appendWindowsPath=false`, non-root `claude`), official Linux `claude-desktop` APT install, per-profile Wayland + `XDG_*` rendering, clipboard `xdg-open` sign-in bridge, and one-way `claude://` forwarding.
 - [x] **Phase 1 — Provisioning & Diagnostics (`SandboxWsl.psm1`, `Doctor.psm1`, `Config.psm1`, PR #31):** Implemented `sandbox init|status|update|mount|unmount|remove`, backwards-compatible `config.json` sandbox schema, WSL2/mirrored-network diagnostics, and host `umber-finch.bin` audit in `claude-fix doctor`.
