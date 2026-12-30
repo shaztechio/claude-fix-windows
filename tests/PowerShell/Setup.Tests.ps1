@@ -119,6 +119,118 @@ Describe 'Invoke-ClaudeFixSetup guided wizard' {
         $cfg.profiles[0].sandboxMode | Should -Be 'wsl2'
         $cfg.profiles[1].sandboxMode | Should -Be 'wsl2'
     }
+
+    It 'Offers guided WSL2 bootstrap when WSL2 is not installed and exits cleanly requesting reboot' {
+        $missingWsl = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WslExecutable 'C:\Windows\System32\wsl.exe' `
+            -WindowsBuild 26100 `
+            -VersionCommandSuccess $false `
+            -VersionStdErr "Windows Subsystem for Linux is not installed."
+
+        $answers = New-Object 'System.Collections.Generic.Queue[string]'
+        $answers.Enqueue('y')  # Launch elevated wsl --install --no-distribution?
+
+        $installerState = [pscustomobject]@{ Called = $false }
+        $res = Invoke-ClaudeFixSetup `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot `
+            -LocalAppData $script:FakeLocalApp `
+            -AppData $script:FakeRoaming `
+            -SandboxMode 'wsl2' `
+            -WslReadinessInfo $missingWsl `
+            -WslPrerequisiteInstaller {
+                param($r)
+                $null = $r
+                $installerState.Called = $true
+                return [pscustomobject]@{
+                    Launched       = $true
+                    Succeeded      = $true
+                    Canceled       = $false
+                    RequiresReboot = $true
+                    Message        = 'WSL2 installation finished. Please reboot Windows.'
+                }
+            } `
+            -NoDesktop `
+            -SkipRouterCompile `
+            -PromptReader { param($PromptText) $null = $PromptText; return $answers.Dequeue() }
+
+        $installerState.Called | Should -BeTrue
+        $res.SandboxBootstrapRan | Should -BeTrue
+        $res.RebootRequired | Should -BeTrue
+        @($res.CreatedProfiles).Count | Should -Be 0
+    }
+
+    It 'Falls back smoothly to native Windows multi-profile setup when WSL2 virtualization is unavailable' {
+        $biosDisabled = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WindowsBuild 26100 `
+            -VersionCommandSuccess $false `
+            -VersionStdErr 'Error code: Wsl/Service/CreateInstance/CreateVm/HCS/HCS_E_HYPERV_NOT_INSTALLED'
+
+        $answers = New-Object 'System.Collections.Generic.Queue[string]'
+        $answers.Enqueue('y')      # Switch to standard Windows multi-profile setup?
+        $answers.Enqueue('Work')   # Profile names to create
+        $answers.Enqueue('n')      # Enable OAuth router?
+
+        $res = Invoke-ClaudeFixSetup `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot `
+            -LocalAppData $script:FakeLocalApp `
+            -AppData $script:FakeRoaming `
+            -SandboxMode 'wsl2' `
+            -WslReadinessInfo $biosDisabled `
+            -NoDesktop `
+            -SkipRouterCompile `
+            -PromptReader { param($PromptText) $null = $PromptText; return $answers.Dequeue() }
+
+        $res.FallbackToNative | Should -BeTrue
+        $res.SandboxMode | Should -Be 'none'
+        $res.CreatedProfiles | Should -Be @('Work')
+
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        @($cfg.profiles).Count | Should -Be 1
+        $cfg.profiles[0].sandboxMode | Should -Be 'none'
+    }
+
+    It 'Pauses cleanly when WSL2 is unavailable and user declines both bootstrap and native fallback' {
+        $missingWsl = Resolve-WslSandboxReadiness -WslExeFound $false -WindowsBuild 26100
+
+        $answers = New-Object 'System.Collections.Generic.Queue[string]'
+        $answers.Enqueue('n')  # Launch elevated wsl --install --no-distribution?
+        $answers.Enqueue('n')  # Switch to native setup?
+
+        $res = Invoke-ClaudeFixSetup `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot `
+            -LocalAppData $script:FakeLocalApp `
+            -AppData $script:FakeRoaming `
+            -SandboxMode 'wsl2' `
+            -WslReadinessInfo $missingWsl `
+            -NoDesktop `
+            -SkipRouterCompile `
+            -PromptReader { param($PromptText) $null = $PromptText; return $answers.Dequeue() }
+
+        $res.AbortedForWslPrerequisite | Should -BeTrue
+        $res.FallbackToNative | Should -BeFalse
+        @($res.CreatedProfiles).Count | Should -Be 0
+    }
 }
 
 Describe 'install-web.ps1 SHA256 verification' {

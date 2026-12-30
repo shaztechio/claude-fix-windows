@@ -94,6 +94,12 @@ function Invoke-ClaudeFixSetup {
 
         [switch]$SkipRouterCompile,
 
+        [AllowNull()]
+        [object]$WslReadinessInfo = $null,
+
+        [AllowNull()]
+        [scriptblock]$WslPrerequisiteInstaller = $null,
+
         [scriptblock]$PromptReader = { param($PromptText) Read-Host -Prompt $PromptText }
     )
 
@@ -109,6 +115,10 @@ function Invoke-ClaudeFixSetup {
     $createdProfiles = New-Object 'System.Collections.Generic.List[string]'
     $routerEnabled = $false
     $sandboxInitialized = $false
+    $sandboxBootstrapRan = $false
+    $rebootRequired = $false
+    $fallbackToNative = $false
+    $abortedForWslPrerequisite = $false
 
     Write-Host ''
     Write-Host '=== Claude Fix Guided Setup ===' -ForegroundColor Cyan
@@ -120,18 +130,121 @@ function Invoke-ClaudeFixSetup {
     }
     Write-Host ''
 
-    # Step 0 (WSL2 sandbox mode): ensure claude-fix-sandbox distro is initialized
+    # Step 0 (WSL2 sandbox mode): verify WSL2 readiness, offer guided bootstrap or native fallback, then initialize distro
     if ($normSandboxMode -eq 'wsl2' -and -not $SkipSandboxCheck) {
-        $sbStatus = Get-ClaudeFixWslSandboxStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
-        if (-not $sbStatus.DistroExists) {
-            if ($PSCmdlet.ShouldProcess($sbStatus.DistroName, 'Initialize isolated WSL2 sandbox distro')) {
-                $null = Initialize-ClaudeFixWslSandbox -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
-                $sandboxInitialized = $true
-                Write-Host ("  [ok] Initialized isolated WSL2 sandbox distro '{0}'." -f $sbStatus.DistroName) -ForegroundColor Green
+        $readiness = if ($null -ne $WslReadinessInfo) { $WslReadinessInfo } else { Get-WslSandboxReadiness }
+        if (-not $readiness.Ready) {
+            Write-Host ("  [warn] {0}" -f $readiness.Summary) -ForegroundColor Yellow
+            if (-not [string]::IsNullOrWhiteSpace([string]$readiness.Remediation)) {
+                Write-Host ("         {0}" -f $readiness.Remediation) -ForegroundColor White
+            }
+            Write-Host ''
+
+            $proceedAfterBootstrap = $false
+            if ($readiness.CanBootstrap) {
+                $bootPrompt = if ($readiness.BootstrapAction -eq 'update') {
+                    ("Launch elevated '{0}' now to update WSL2? [Y/n]" -f $readiness.BootstrapCommand)
+                }
+                else {
+                    ("WSL2 needs a one-time Administrator install and Windows reboot. Launch elevated '{0}' now? [Y/n]" -f $readiness.BootstrapCommand)
+                }
+                $bootAns = & $PromptReader $bootPrompt
+                if (Test-YesResponse -Answer $bootAns -DefaultYes $true) {
+                    $installRes = if ($null -ne $WslPrerequisiteInstaller) {
+                        & $WslPrerequisiteInstaller $readiness
+                    }
+                    else {
+                        Install-ClaudeFixWslPrerequisite -ReadinessInfo $readiness -WhatIf:$WhatIfPreference
+                    }
+                    $sandboxBootstrapRan = [bool]$installRes.Launched
+                    Write-Host ("  {0}" -f $installRes.Message) -ForegroundColor $(if ($installRes.Succeeded) { 'Green' } else { 'Yellow' })
+
+                    if ($installRes.Succeeded -and $installRes.RequiresReboot) {
+                        $rebootRequired = $true
+                        return [pscustomobject]@{
+                            ImportedProfile           = $importedProfile
+                            CreatedProfiles           = @($createdProfiles.ToArray())
+                            RouterEnabled             = $routerEnabled
+                            SandboxMode               = $normSandboxMode
+                            SandboxInitialized        = $sandboxInitialized
+                            SandboxBootstrapRan       = $sandboxBootstrapRan
+                            RebootRequired            = $rebootRequired
+                            FallbackToNative          = $fallbackToNative
+                            AbortedForWslPrerequisite = $abortedForWslPrerequisite
+                        }
+                    }
+
+                    if ($installRes.Succeeded -and -not $installRes.RequiresReboot) {
+                        $postReadiness = if ($installRes.PSObject.Properties['PostReadiness'] -and $null -ne $installRes.PostReadiness) {
+                            $installRes.PostReadiness
+                        }
+                        elseif ($null -eq $WslReadinessInfo) {
+                            Get-WslSandboxReadiness
+                        }
+                        else {
+                            $readiness
+                        }
+                        if ($null -ne $postReadiness -and $postReadiness.Ready) {
+                            $readiness = $postReadiness
+                            $proceedAfterBootstrap = $true
+                        }
+                        else {
+                            $rebootRequired = $true
+                            Write-Host '  WSL2 still requires a Windows reboot to finish updating. Re-run "claude-fix setup --sandbox wsl2" after rebooting.' -ForegroundColor Yellow
+                            return [pscustomobject]@{
+                                ImportedProfile           = $importedProfile
+                                CreatedProfiles           = @($createdProfiles.ToArray())
+                                RouterEnabled             = $routerEnabled
+                                SandboxMode               = $normSandboxMode
+                                SandboxInitialized        = $sandboxInitialized
+                                SandboxBootstrapRan       = $sandboxBootstrapRan
+                                RebootRequired            = $rebootRequired
+                                FallbackToNative          = $fallbackToNative
+                                AbortedForWslPrerequisite = $abortedForWslPrerequisite
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (-not $proceedAfterBootstrap) {
+                $fallbackAns = & $PromptReader 'Switch to standard Windows multi-profile setup instead (no WSL2 or admin needed)? [Y/n]'
+                if (Test-YesResponse -Answer $fallbackAns -DefaultYes $true) {
+                    $normSandboxMode = 'none'
+                    $fallbackToNative = $true
+                    Write-Host '  [ok] Switching to standard Windows multi-profile setup (you can enable WSL2 anytime later).' -ForegroundColor Green
+                    Write-Host ''
+                }
+                else {
+                    $abortedForWslPrerequisite = $true
+                    Write-Host 'Setup paused until WSL2 is ready. Re-run "claude-fix setup --sandbox wsl2" anytime.' -ForegroundColor Yellow
+                    return [pscustomobject]@{
+                        ImportedProfile           = $importedProfile
+                        CreatedProfiles           = @($createdProfiles.ToArray())
+                        RouterEnabled             = $routerEnabled
+                        SandboxMode               = $normSandboxMode
+                        SandboxInitialized        = $sandboxInitialized
+                        SandboxBootstrapRan       = $sandboxBootstrapRan
+                        RebootRequired            = $rebootRequired
+                        FallbackToNative          = $fallbackToNative
+                        AbortedForWslPrerequisite = $abortedForWslPrerequisite
+                    }
+                }
             }
         }
-        else {
-            Write-Host ("  [ok] Using existing WSL2 sandbox distro '{0}'." -f $sbStatus.DistroName) -ForegroundColor Green
+
+        if ($normSandboxMode -eq 'wsl2') {
+            $sbStatus = Get-ClaudeFixWslSandboxStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot -ReadinessInfo $readiness
+            if (-not $sbStatus.DistroExists) {
+                if ($PSCmdlet.ShouldProcess($sbStatus.DistroName, 'Initialize isolated WSL2 sandbox distro')) {
+                    $null = Initialize-ClaudeFixWslSandbox -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot -ReadinessInfo $readiness
+                    $sandboxInitialized = $true
+                    Write-Host ("  [ok] Initialized isolated WSL2 sandbox distro '{0}'." -f $sbStatus.DistroName) -ForegroundColor Green
+                }
+            }
+            else {
+                Write-Host ("  [ok] Using existing WSL2 sandbox distro '{0}'." -f $sbStatus.DistroName) -ForegroundColor Green
+            }
         }
     }
 
@@ -281,11 +394,15 @@ function Invoke-ClaudeFixSetup {
     Write-Host '  claude-fix clean     Uninstall and restore Windows settings'
 
     return [pscustomobject]@{
-        ImportedProfile    = $importedProfile
-        CreatedProfiles    = @($createdProfiles.ToArray())
-        RouterEnabled      = $routerEnabled
-        SandboxMode        = $normSandboxMode
-        SandboxInitialized = $sandboxInitialized
+        ImportedProfile           = $importedProfile
+        CreatedProfiles           = @($createdProfiles.ToArray())
+        RouterEnabled             = $routerEnabled
+        SandboxMode               = $normSandboxMode
+        SandboxInitialized        = $sandboxInitialized
+        SandboxBootstrapRan       = $sandboxBootstrapRan
+        RebootRequired            = $rebootRequired
+        FallbackToNative          = $fallbackToNative
+        AbortedForWslPrerequisite = $abortedForWslPrerequisite
     }
 }
 

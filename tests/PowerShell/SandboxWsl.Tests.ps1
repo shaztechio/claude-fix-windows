@@ -102,6 +102,186 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         Test-SafeSandboxMountHostPath -HostPath $env:WINDIR | Should -BeFalse
         Test-SafeSandboxMountHostPath -HostPath 'C:\Projects\my-app' | Should -BeTrue
     }
+
+    It 'treats fresh WSL2 zero-distro and idle-VM notices as empty lists without failing' {
+        $noDistros = ConvertFrom-WslDistroListResult -CommandResult ([pscustomobject]@{
+            Success  = $false
+            ExitCode = -1
+            StdOut   = 'Windows Subsystem for Linux has no installed distributions.'
+            StdErr   = ''
+        })
+        $noDistros.Success | Should -BeTrue
+        @($noDistros.Distros).Count | Should -Be 0
+
+        $noRunning = ConvertFrom-WslDistroListResult -CommandResult ([pscustomobject]@{
+            Success  = $false
+            ExitCode = -1
+            StdOut   = ''
+            StdErr   = 'There are no running distributions.'
+        })
+        $noRunning.Success | Should -BeTrue
+        @($noRunning.Distros).Count | Should -Be 0
+
+        $realErr = ConvertFrom-WslDistroListResult -CommandResult ([pscustomobject]@{
+            Success  = $false
+            ExitCode = -1
+            StdOut   = ''
+            StdErr   = 'Error code: Wsl/E_ACCESSDENIED'
+        })
+        $realErr.Success | Should -BeFalse
+        $realErr.Error | Should -Match 'E_ACCESSDENIED'
+
+        $populated = ConvertFrom-WslDistroListResult -CommandResult ([pscustomobject]@{
+            Success  = $true
+            ExitCode = 0
+            StdOut   = "Ubuntu-24.04`nclaude-fix-sandbox`n"
+            StdErr   = ''
+        })
+        $populated.Success | Should -BeTrue
+        $populated.Distros | Should -Be @('Ubuntu-24.04', 'claude-fix-sandbox')
+    }
+
+    It 'parses English and localized wsl --version output and checks --from-file version floor' {
+        $modern = ConvertFrom-WslVersionOutput -RawOutput @"
+WSL version: 3.0.5.0
+Kernel version: 6.18.58.1-1
+WSLg version: 1.0.79
+Windows version: 10.0.26300.10253
+"@
+        $modern.WslVersion | Should -Be '3.0.5.0'
+        $modern.WslgVersion | Should -Be '1.0.79'
+        $modern.HasWslg | Should -BeTrue
+        $modern.SupportsFromFile | Should -BeTrue
+
+        $localized = ConvertFrom-WslVersionOutput -RawOutput @"
+WSL-Version: 2.3.26.0
+Kernelversion: 5.15.167.4-1
+WSLg-Version: 1.0.65
+"@
+        $localized.WslVersion | Should -Be '2.3.26.0'
+        $localized.WslgVersion | Should -Be '1.0.65'
+        $localized.HasWslg | Should -BeTrue
+        $localized.SupportsFromFile | Should -BeFalse
+    }
+
+    It 'classifies WSL2 readiness across missing stub, BIOS virtualization, old WSL, old Windows, and ready states' {
+        $ready = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WslExecutable 'C:\Windows\System32\wsl.exe' `
+            -WindowsBuild 26100 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.4.10.0`nWSLg version: 1.0.65" `
+            -HypervisorPresent $true `
+            -VirtualizationFirmwareEnabled $false
+        $ready.Ready | Should -BeTrue
+        $ready.State | Should -Be 'Ready'
+
+        $oldWin = Resolve-WslSandboxReadiness -WslExeFound $true -WindowsBuild 19041 -VersionCommandSuccess $true -VersionStdOut "WSL version: 2.4.10.0`nWSLg version: 1.0.65"
+        $oldWin.Ready | Should -BeFalse
+        $oldWin.State | Should -Be 'WindowsVersionUnsupported'
+        $oldWin.CanBootstrap | Should -BeFalse
+
+        $stub = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WslExecutable 'C:\Windows\System32\wsl.exe' `
+            -WindowsBuild 22631 `
+            -VersionCommandSuccess $false `
+            -VersionStdErr "Windows Subsystem for Linux is not installed. You can install by running 'wsl.exe --install'."
+        $stub.Ready | Should -BeFalse
+        $stub.State | Should -Be 'WslNotInstalled'
+        $stub.CanBootstrap | Should -BeTrue
+        $stub.BootstrapAction | Should -Be 'install'
+        $stub.RequiresReboot | Should -BeTrue
+
+        $biosOff = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WindowsBuild 22631 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.4.10.0`nWSLg version: 1.0.65" `
+            -HypervisorPresent $false `
+            -VirtualizationFirmwareEnabled $false
+        $biosOff.Ready | Should -BeFalse
+        $biosOff.State | Should -Be 'VirtualizationDisabled'
+        $biosOff.CanBootstrap | Should -BeFalse
+
+        $hcsErr = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WindowsBuild 22631 `
+            -VersionCommandSuccess $false `
+            -VersionStdErr 'Error code: Wsl/Service/CreateInstance/CreateVm/HCS/HCS_E_HYPERV_NOT_INSTALLED'
+        $hcsErr.State | Should -Be 'VirtualizationDisabled'
+
+        $oldWsl = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WindowsBuild 22631 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.3.26.0`nWSLg version: 1.0.65"
+        $oldWsl.Ready | Should -BeFalse
+        $oldWsl.State | Should -Be 'UpdateRequired'
+        $oldWsl.BootstrapAction | Should -Be 'update'
+
+        $oldWslLegacyTar = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WindowsBuild 22631 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.3.26.0`nWSLg version: 1.0.65" `
+            -AllowLegacyImport $true
+        $oldWslLegacyTar.Ready | Should -BeTrue
+
+        $noWslg = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WindowsBuild 22631 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.4.10.0`nKernel version: 5.15.167.4"
+        $noWslg.Ready | Should -BeFalse
+        $noWslg.State | Should -Be 'UpdateRequired'
+    }
+
+    It 'handles Install-ClaudeFixWslPrerequisite for ready, install, update, blocked virtualization, and UAC cancel' {
+        $readyInfo = Resolve-WslSandboxReadiness -WslExeFound $true -WindowsBuild 26100 -VersionCommandSuccess $true -VersionStdOut "WSL version: 2.4.10.0`nWSLg version: 1.0.65"
+        $rReady = Install-ClaudeFixWslPrerequisite -ReadinessInfo $readyInfo
+        $rReady.AlreadyReady | Should -BeTrue
+        $rReady.Launched | Should -BeFalse
+
+        $captured = [pscustomobject]@{ Exe = ''; Args = @() }
+        $missingInfo = Resolve-WslSandboxReadiness -WslExeFound $false -WindowsBuild 26100
+        $rInstall = Install-ClaudeFixWslPrerequisite -ReadinessInfo $missingInfo -ElevatedRunner {
+            param($exe, $argList)
+            $captured.Exe = $exe
+            $captured.Args = $argList
+            return 0
+        }
+        $rInstall.Launched | Should -BeTrue
+        $rInstall.Succeeded | Should -BeTrue
+        $rInstall.RequiresReboot | Should -BeTrue
+        $captured.Exe | Should -Not -BeNullOrEmpty
+        ($captured.Args -join ' ') | Should -Be '--install --no-distribution'
+
+        $updateInfo = Resolve-WslSandboxReadiness -WslExeFound $true -WslExecutable 'C:\Windows\System32\wsl.exe' -WindowsBuild 26100 -VersionCommandSuccess $true -VersionStdOut "WSL version: 2.3.26.0`nWSLg version: 1.0.65"
+        $rUpdate = Install-ClaudeFixWslPrerequisite -ReadinessInfo $updateInfo -ElevatedRunner {
+            param($exe, $argList)
+            $captured.Exe = $exe
+            $captured.Args = $argList
+            return 0
+        }
+        $rUpdate.Succeeded | Should -BeTrue
+        $rUpdate.RequiresReboot | Should -BeFalse
+        ($captured.Args -join ' ') | Should -Be '--update'
+
+        $biosInfo = Resolve-WslSandboxReadiness -WslExeFound $true -WindowsBuild 26100 -VersionCommandSuccess $false -VersionStdErr '0x80370102'
+        $rBios = Install-ClaudeFixWslPrerequisite -ReadinessInfo $biosInfo
+        $rBios.Launched | Should -BeFalse
+        $rBios.Succeeded | Should -BeFalse
+        $rBios.Message | Should -Match 'BIOS/UEFI'
+
+        $rCancel = Install-ClaudeFixWslPrerequisite -ReadinessInfo $missingInfo -ElevatedRunner {
+            param($exe, $argList)
+            $null = $exe; $null = $argList
+            throw (New-Object System.ComponentModel.Win32Exception(1223))
+        }
+        $rCancel.Canceled | Should -BeTrue
+        $rCancel.Succeeded | Should -BeFalse
+    }
 }
 
 Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
@@ -191,6 +371,52 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $sbChk = $report.Checks | Where-Object { $_.Name -eq 'WSL2 Sandbox' }
         $sbChk.Status | Should -Be 'Warn'
         $sbChk.Message | Should -Match 'networkingMode=mirrored'
+    }
+
+    It 'reports detailed WSL2 readiness warning in doctor and fails fast in sandbox init when WSL2 is missing' {
+        $notInstalled = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WslExecutable 'C:\Windows\System32\wsl.exe' `
+            -WindowsBuild 26100 `
+            -VersionCommandSuccess $false `
+            -VersionStdErr "Windows Subsystem for Linux is not installed."
+
+        { Initialize-ClaudeFixWslSandbox -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot -ReadinessInfo $notInstalled } | Should -Throw '*install-wsl*'
+
+        $fakeDiscovery = [pscustomobject]@{
+            Selected       = [pscustomobject]@{ Kind = 'MsixAlias'; Path = 'C:\WinApps\claude-desktop.exe'; Version = '20.3155.2' }
+            ManualOverride = [pscustomobject]@{ RequestedPath = ''; Valid = $false; Error = $null }
+        }
+        $fakeCsc = [pscustomobject]@{ Found = $true; Path = 'C:\Windows\csc.exe'; Architecture = 'x64'; FileVersion = '4.8' }
+        $fakeCli = [pscustomobject]@{ Found = $true; Path = 'C:\WinGet\claude.exe'; ShadowedByWindowsApps = $false; ShadowingPath = $null }
+        $fakeAudit = [pscustomobject]@{ Packages = @(); UmberFinchFound = $false; AffectedPaths = @() }
+        $fakeSandbox = [pscustomobject]@{
+            Configured    = $true
+            WslAvailable  = $true
+            WslReady      = $false
+            Readiness     = $notInstalled
+            DistroName    = 'claude-fix-sandbox'
+            DistroExists  = $false
+            DistroRunning = $false
+            WslConfig     = [pscustomobject]@{ NetworkingMode = 'nat (default)'; IsMirrored = $false }
+        }
+
+        $report = Invoke-ClaudeFixDoctor `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegSoftwareRoot `
+            -DiscoveryInfo $fakeDiscovery `
+            -CscInfo $fakeCsc `
+            -ClaudeCodeInfo $fakeCli `
+            -HostAuditInfo $fakeAudit `
+            -WslSandboxInfo $fakeSandbox `
+            -UserPathValue (Join-Path $script:InstallRoot 'bin') `
+            -UserProfile $script:WorkRoot
+
+        $sbChk = $report.Checks | Where-Object { $_.Name -eq 'WSL2 Sandbox' }
+        $sbChk.Status | Should -Be 'Warn'
+        $sbChk.Message | Should -Match 'stub'
+        $sbChk.Remediation | Should -Match 'install-wsl'
     }
 
     It 'parses sandbox CLI flags cleanly and rejects missing action with exit code 2' {

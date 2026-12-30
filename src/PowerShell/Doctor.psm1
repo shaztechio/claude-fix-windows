@@ -477,12 +477,20 @@ function Invoke-ClaudeFixDoctor {
         else {
             Get-ClaudeFixWslSandboxStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
         }
-        if (-not $sbInfo.WslAvailable) {
+        $hasReadiness = ($sbInfo.PSObject.Properties['Readiness'] -and $null -ne $sbInfo.Readiness)
+        if ($hasReadiness -and -not $sbInfo.Readiness.Ready) {
+            $checks.Add((ConvertTo-DoctorCheckResult `
+                        -Name 'WSL2 Sandbox' `
+                        -Status 'Warn' `
+                        -Message ([string]$sbInfo.Readiness.Summary) `
+                        -Remediation ([string]$sbInfo.Readiness.Remediation))) | Out-Null
+        }
+        elseif (-not $sbInfo.WslAvailable) {
             $checks.Add((ConvertTo-DoctorCheckResult `
                         -Name 'WSL2 Sandbox' `
                         -Status 'Warn' `
                         -Message 'WSL2 sandbox is configured, but wsl.exe was not found.' `
-                        -Remediation 'Install WSL2 via "wsl --install --no-distribution" and reboot.')) | Out-Null
+                        -Remediation 'Run "claude-fix sandbox install-wsl" (or run "wsl --install --no-distribution" as Administrator) and reboot.')) | Out-Null
         }
         elseif (-not $sbInfo.DistroExists) {
             $checks.Add((ConvertTo-DoctorCheckResult `
@@ -500,17 +508,24 @@ function Invoke-ClaudeFixDoctor {
         }
         else {
             $runLabel = if ($sbInfo.DistroRunning) { 'running' } else { 'stopped' }
+            $verSuffix = ''
+            if ($sbInfo.PSObject.Properties['WslVersion'] -and -not [string]::IsNullOrWhiteSpace([string]$sbInfo.WslVersion)) {
+                $verSuffix = (', WSL v{0}' -f $sbInfo.WslVersion)
+                if ($sbInfo.PSObject.Properties['WslgVersion'] -and -not [string]::IsNullOrWhiteSpace([string]$sbInfo.WslgVersion)) {
+                    $verSuffix += (', WSLg v{0}' -f $sbInfo.WslgVersion)
+                }
+            }
             $checks.Add((ConvertTo-DoctorCheckResult `
                         -Name 'WSL2 Sandbox' `
                         -Status 'Pass' `
-                        -Message ("Sandbox distro '{0}' is ready ({1}, networkingMode={2})." -f $sbInfo.DistroName, $runLabel, $sbInfo.WslConfig.NetworkingMode))) | Out-Null
+                        -Message ("Sandbox distro '{0}' is ready ({1}{2}, networkingMode={3})." -f $sbInfo.DistroName, $runLabel, $verSuffix, $sbInfo.WslConfig.NetworkingMode))) | Out-Null
         }
     }
     else {
         $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'WSL2 Sandbox' `
                     -Status 'Pass' `
-                    -Message 'Not initialized (optional; run "claude-fix sandbox init" to isolate Claude Desktop in WSL2).')) | Out-Null
+                    -Message 'Not initialized (optional; run "claude-fix setup --sandbox wsl2" or "claude-fix sandbox init" to isolate Claude Desktop in WSL2).')) | Out-Null
     }
 
     $passed = @($checks | Where-Object { $_.Status -eq 'Pass' }).Count

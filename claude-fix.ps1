@@ -119,7 +119,7 @@ Available Commands:
     --rebuild               Recompile claude-tray.exe before starting
     --keep-in-taskbar       Keep closed (hidden-to-tray) profiles minimized in taskbar (default)
     --no-keep-in-taskbar    Allow closed profiles to hide completely into system tray
-  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | status | update | mount | unmount | remove
+  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | status | install-wsl | update | mount | unmount | remove
     --distro-name <Name>    Custom claude-fix-* WSL2 distro name (default: claude-fix-sandbox)
     --base-distro <Name>    Base WSL distribution to install (default: Ubuntu-24.04)
     --rootfs <Path>         Local .wsl or .tar.gz image path (offline init)
@@ -1248,7 +1248,7 @@ function Invoke-ClaudeFixCli {
         }
         'sandbox' {
             if ($opts.Positional.Count -eq 0) {
-                Write-Host 'Usage: claude-fix sandbox <init|status|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                Write-Host 'Usage: claude-fix sandbox <init|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
                 return 2
             }
             $sbAction = $opts.Positional[0].Trim().ToLowerInvariant()
@@ -1292,7 +1292,18 @@ function Invoke-ClaudeFixCli {
                         }
                         Write-Host 'claude-fix WSL2 Sandbox Status'
                         Write-Host ('  Configured:     {0}' -f $st.Configured)
-                        Write-Host ('  WSL Available:  {0}' -f $st.WslAvailable)
+                        Write-Host ('  WSL2 Ready:     {0}' -f $st.WslReady)
+                        if ($null -ne $st.Readiness) {
+                            if ($st.WslReady) {
+                                Write-Host ('  WSL Version:    {0} (WSLg {1})' -f $st.WslVersion, $st.WslgVersion)
+                            }
+                            else {
+                                Write-Host ('  Readiness:      [{0}] {1}' -f $st.Readiness.State, $st.Readiness.Summary) -ForegroundColor Yellow
+                                if (-not [string]::IsNullOrWhiteSpace([string]$st.Readiness.Remediation)) {
+                                    Write-Host ('                  -> {0}' -f $st.Readiness.Remediation) -ForegroundColor Yellow
+                                }
+                            }
+                        }
                         Write-Host ('  Distro:         {0} (Exists={1}, Running={2})' -f $st.DistroName, $st.DistroExists, $st.DistroRunning)
                         Write-Host ('  Networking:     {0}' -f $st.WslConfig.NetworkingMode)
                         if ($st.WslConfig.IsMirrored) {
@@ -1311,6 +1322,16 @@ function Invoke-ClaudeFixCli {
                             }
                         }
                         return 0
+                    }
+                    'install-wsl' {
+                        $res = Install-ClaudeFixWslPrerequisite
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return $(if ($res.AlreadyReady -or $res.Succeeded) { 0 } else { 1 })
+                        }
+                        $color = if ($res.AlreadyReady -or $res.Succeeded) { 'Green' } else { 'Yellow' }
+                        Write-Host $res.Message -ForegroundColor $color
+                        return $(if ($res.AlreadyReady -or $res.Succeeded) { 0 } else { 1 })
                     }
                     'update' {
                         $res = Update-ClaudeFixWslSandbox -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
@@ -1369,7 +1390,7 @@ function Invoke-ClaudeFixCli {
                         return 0
                     }
                     default {
-                        Write-Host 'Usage: claude-fix sandbox <init|status|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                        Write-Host 'Usage: claude-fix sandbox <init|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
                         return 2
                     }
                 }
