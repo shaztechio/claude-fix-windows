@@ -841,4 +841,49 @@ class MockClaudeRename {
                 -DesktopDir $script:Desktop `
                 -CSharpSourceRoot $script:CSharpRoot } | Should -Throw '*conflicts with existing profile*'
     }
+
+    It 'Compiles claude-picker.exe, manages Claude Profile Picker shortcuts, and handles empty-profile launch' {
+        # Reserved slug check
+        Test-ValidProfileSlug -Slug 'picker' | Should -BeFalse
+
+        # Running claude-fix launch with no profiles returns exit code 1 with clean error
+        $emptyCode = Invoke-ClaudeFixCli -SubCommand 'launch' -SubArgs @(
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot
+        ) 2>$null
+        $emptyCode | Should -Be 1
+
+        # Creating a profile compiles claude-picker.exe and creates Start Menu + Desktop picker shortcuts
+        $created = New-ClaudeFixManagedProfile `
+            -Name 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot
+
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        Test-Path -LiteralPath $paths.PickerExePath -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $paths.PickerIconPath -PathType Leaf | Should -BeTrue
+        $created.Picker.Shortcuts.CreatedPaths.Count | Should -Be 2
+        Test-Path -LiteralPath $created.Picker.Shortcuts.StartMenuShortcut -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $created.Picker.Shortcuts.DesktopShortcut -PathType Leaf | Should -BeTrue
+
+        # Removing the last profile also removes the picker shortcuts and prunes the Start Menu folder
+        $rem = Remove-ClaudeFixManagedProfile `
+            -NameOrSlug 'Work' `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop
+        $rem.Removed | Should -BeTrue
+        Test-Path -LiteralPath $created.Picker.Shortcuts.StartMenuShortcut | Should -BeFalse
+        Test-Path -LiteralPath $created.Picker.Shortcuts.DesktopShortcut | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:StartMenu 'Claude Fix') | Should -BeFalse
+
+        # Running claude-picker.exe directly with 0 configured profiles returns exit code 3 in --silent mode
+        $proc = Start-Process -FilePath $paths.PickerExePath -ArgumentList @('--install-root', $script:InstallRoot, '--silent') -PassThru -Wait
+        $proc.ExitCode | Should -Be 3
+    }
 }

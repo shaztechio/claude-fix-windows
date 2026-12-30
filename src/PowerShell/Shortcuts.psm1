@@ -438,12 +438,123 @@ function Remove-ProfileShortcutSet {
     }
 }
 
+function Get-ClaudeFixPickerShortcutPath {
+    param(
+        [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
+
+        [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop'))
+    )
+    $fileName = 'Claude Profile Picker.lnk'
+    $startMenuFolder = Join-Path $StartMenuProgramsDir 'Claude Fix'
+
+    return [pscustomobject]@{
+        DisplayName       = 'Claude Profile Picker'
+        FileName          = $fileName
+        StartMenuFolder   = $startMenuFolder
+        StartMenuShortcut = (Join-Path $startMenuFolder $fileName)
+        DesktopShortcut   = (Join-Path $DesktopDir $fileName)
+    }
+}
+
+function New-PickerShortcutSet {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PickerExePath,
+
+        [string]$IconPath = '',
+
+        [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
+
+        [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop')),
+
+        [switch]$NoDesktop
+    )
+    $paths = Get-ClaudeFixPickerShortcutPath `
+        -StartMenuProgramsDir $StartMenuProgramsDir `
+        -DesktopDir $DesktopDir
+
+    $desc = 'Choose and launch a Claude Desktop profile'
+    $aumid = 'ClaudeFix.Picker'
+
+    $created = New-Object 'System.Collections.Generic.List[string]'
+    if ($PSCmdlet.ShouldProcess($paths.StartMenuShortcut, 'Create Claude Profile Picker Start Menu shortcut')) {
+        $ok = New-ClaudeFixShortcut `
+            -ShortcutPath $paths.StartMenuShortcut `
+            -TargetPath $PickerExePath `
+            -IconPath $IconPath `
+            -Description $desc `
+            -AppUserModelId $aumid
+        if ($ok) {
+            $created.Add($paths.StartMenuShortcut) | Out-Null
+        }
+    }
+
+    if (-not $NoDesktop) {
+        if ($PSCmdlet.ShouldProcess($paths.DesktopShortcut, 'Create Claude Profile Picker Desktop shortcut')) {
+            $ok = New-ClaudeFixShortcut `
+                -ShortcutPath $paths.DesktopShortcut `
+                -TargetPath $PickerExePath `
+                -IconPath $IconPath `
+                -Description $desc `
+                -AppUserModelId $aumid
+            if ($ok) {
+                $created.Add($paths.DesktopShortcut) | Out-Null
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        StartMenuShortcut = $paths.StartMenuShortcut
+        DesktopShortcut   = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
+        CreatedPaths      = @($created.ToArray())
+    }
+}
+
+function Remove-PickerShortcutSet {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
+
+        [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop'))
+    )
+    $paths = Get-ClaudeFixPickerShortcutPath `
+        -StartMenuProgramsDir $StartMenuProgramsDir `
+        -DesktopDir $DesktopDir
+
+    $removed = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($lnkPath in @($paths.StartMenuShortcut, $paths.DesktopShortcut)) {
+        if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+            if ($PSCmdlet.ShouldProcess($lnkPath, 'Remove Claude Profile Picker shortcut')) {
+                Remove-Item -LiteralPath $lnkPath -Force
+                $removed.Add($lnkPath) | Out-Null
+            }
+        }
+    }
+
+    if (Test-Path -LiteralPath $paths.StartMenuFolder -PathType Container) {
+        $remaining = @(Get-ChildItem -LiteralPath $paths.StartMenuFolder -Force -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            if ($PSCmdlet.ShouldProcess($paths.StartMenuFolder, 'Remove empty Claude Fix Start Menu folder')) {
+                Remove-Item -LiteralPath $paths.StartMenuFolder -Force
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        RemovedPaths = @($removed.ToArray())
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-SafeShortcutDisplayName',
     'Get-ClaudeFixShortcutPath',
+    'Get-ClaudeFixPickerShortcutPath',
     'New-ClaudeFixShortcut',
     'New-ProfileShortcutSet',
     'Remove-ProfileShortcutSet',
+    'New-PickerShortcutSet',
+    'Remove-PickerShortcutSet',
     'Set-ShortcutAppUserModelId',
     'Get-ShortcutAppUserModelId',
     'Send-ShellIconRefresh'

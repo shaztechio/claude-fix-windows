@@ -71,4 +71,31 @@ Describe 'Shortcuts management' {
         Test-Path -LiteralPath $created.StartMenuShortcut -PathType Leaf | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $script:Desktop 'Claude (Personal).lnk') | Should -BeFalse
     }
+
+    It 'Creates and removes Claude Profile Picker Start Menu and Desktop shortcuts' {
+        $pickerExe = Join-Path $script:WorkRoot 'claude-picker.exe'
+        $pickerIco = Join-Path $script:WorkRoot 'claude-picker.ico'
+        Set-Content -LiteralPath $pickerExe -Value ''
+        Set-Content -LiteralPath $pickerIco -Value ''
+
+        $created = New-PickerShortcutSet `
+            -PickerExePath $pickerExe `
+            -IconPath $pickerIco `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop
+
+        $created.CreatedPaths.Count | Should -Be 2
+        Test-Path -LiteralPath $created.StartMenuShortcut -PathType Leaf | Should -BeTrue
+        Test-Path -LiteralPath $created.DesktopShortcut -PathType Leaf | Should -BeTrue
+        (Split-Path -Path $created.StartMenuShortcut -Leaf) | Should -Be 'Claude Profile Picker.lnk'
+        (Split-Path -Path $created.DesktopShortcut -Leaf) | Should -Be 'Claude Profile Picker.lnk'
+        Get-ShortcutAppUserModelId -ShortcutPath $created.StartMenuShortcut | Should -Be 'ClaudeFix.Picker'
+        Get-ShortcutAppUserModelId -ShortcutPath $created.DesktopShortcut | Should -Be 'ClaudeFix.Picker'
+
+        $removed = Remove-PickerShortcutSet -StartMenuProgramsDir $script:StartMenu -DesktopDir $script:Desktop
+        $removed.RemovedPaths.Count | Should -Be 2
+        Test-Path -LiteralPath $created.StartMenuShortcut | Should -BeFalse
+        Test-Path -LiteralPath $created.DesktopShortcut | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:StartMenu 'Claude Fix') | Should -BeFalse
+    }
 }

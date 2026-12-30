@@ -1586,6 +1586,14 @@ function Import-ClaudeFixProfile {
             Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
         }
 
+        $null = Initialize-ClaudeFixPicker `
+            -InstallRoot $paths.InstallRoot `
+            -ProfilesRoot $paths.ProfilesRoot `
+            -StartMenuProgramsDir $StartMenuProgramsDir `
+            -DesktopDir $DesktopDir `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -NoDesktop:$NoDesktop
+
         return [pscustomobject]@{
             Profile                    = $profileObj
             Imported                   = $true

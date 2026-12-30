@@ -380,9 +380,10 @@ function Invoke-ClaudeFixSetup {
 
     Write-Host ''
     Write-Host 'All set! Launch your profiles anytime from:' -ForegroundColor Green
-    Write-Host '  Start Menu -> Claude Fix' -ForegroundColor White
+    Write-Host '  Start Menu -> Claude Fix -> Claude Profile Picker (or individual profile shortcuts)' -ForegroundColor White
     Write-Host ''
     Write-Host 'Useful commands:' -ForegroundColor Cyan
+    Write-Host '  claude-fix launch    Open the interactive Profile Picker dialog'
     Write-Host '  claude-fix list      List profiles and running status'
     Write-Host '  claude-fix doctor    Check environment health'
     if ($normSandboxMode -eq 'wsl2') {

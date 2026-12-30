@@ -12,7 +12,7 @@ Requires **Windows 10/11** with zero external dependencies and no administrator 
 
 - **Separate Windows Taskbar icons per profile:** Each profile gets its own colored letter badge (or any custom `.png`/`.ico`/`.jpg` image) and distinct Windows taskbar identity, so Work, Personal, and Client never collapse into a single generic button—and every profile can be **pinned to the taskbar** independently.
 - **Custom system tray icons & unified tray switcher:** Running profiles automatically update their system tray icon and **`Claude (<Name>)`** hover tooltip so you can tell accounts apart in the notification area at a glance. Run `claude-fix tray start` for an optional unified profile switcher menu (launch, focus, or quit any profile) that also keeps closed (`X`) profiles visible in the taskbar.
-- **Profile Chooser for browser OAuth & connector sign-in:** When you log in to Claude or connect an integration (Gmail, Calendar, Slack, MCP) in your browser, `claude-fix` intercepts the `claude://` callback and opens a Profile Chooser showing live **Running / Stopped** status, last-used preselection, and `1`–`9` instant keyboard shortcuts (or routes automatically when only one profile is running):
+- **Interactive Profile Picker & OAuth Profile Chooser:** Open the **Claude Profile Picker** dialog anytime via `claude-fix launch` or the **`Claude Profile Picker`** Start Menu/Desktop shortcut to launch or focus any profile with `1`–`9` keyboard shortcuts, custom profile icons, live **Running / Stopped** status, `F5` refresh, and right-click actions (Quit Profile, Open paired Claude Code CLI). The same picker also intercepts browser `claude://` sign-in and connector callbacks (Gmail, Calendar, Slack, MCP) and routes automatically when only one profile is running:
 
   ![Claude Fix Profile Chooser for claude:// sign-in and connector callbacks](docs/images/profile-chooser.png)
 - **[Optional WSL2 + WSLg sandbox ("The Glass Room")](#wsl2-sandboxing--privacy-the-glass-room) with seamless host-browser auth:** Run official Linux Claude Desktop inside an isolated `claude-fix-sandbox` VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, non-root user, NAT networking) with native Windows windows, persistent GNOME Keyring logins, opt-in single-folder mounting, and **seamless authentication via your host Windows web browser** (one-way `https://`-only URL bridge out + `claude://` OAuth routing back in—even with `interop=false`).
@@ -65,7 +65,8 @@ claude-fix sandbox update
 claude-fix sandbox mount "C:\Projects\my-app"
 claude-fix sandbox unmount "C:\Projects\my-app"
 
-# Launch a profile from the terminal (or from Start Menu -> Claude Fix)
+# Open the interactive Profile Picker dialog, or launch a specific profile directly
+claude-fix launch
 claude-fix launch Work
 
 # Rename an existing profile (updates shortcuts, launcher, CLI shims, and default data folder)

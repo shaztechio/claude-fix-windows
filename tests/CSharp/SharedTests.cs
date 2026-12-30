@@ -66,6 +66,7 @@ namespace ClaudeFix.Tests
             Run("BuildWslSandboxArguments builds direct --exec argv safely and rejects unsafe inputs", TestWslSandboxLaunchArguments);
             Run("ProfileDetector.ParseWslStatusOutput parses running/lock flags and strips UTF-16 NULs", TestWslStatusParser);
             Run("WSL2 https:// URL bridge validates safe HTTPS URLs and blocks unsafe schemes/chars", TestWslHttpsUrlBridge);
+            Run("PickerHelper formats subtitles, resolves action labels, and validates launcher/CLI paths", TestPickerHelper);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -596,6 +597,82 @@ namespace ClaudeFix.Tests
             ProfileConfig prof = new ProfileConfig { Name = "Work", Slug = "work", SandboxMode = "wsl2" };
             ProcessStartInfo psi = ProcessLauncher.CreateWslStartInfo(@"C:\Windows\System32\wsl.exe", cfg, prof, null, true);
             AssertEqual(true, psi.RedirectStandardOutput, "Bridge enables RedirectStandardOutput");
+        }
+
+        private static void TestPickerHelper()
+        {
+            string m1 = PickerHelper.BuildSingleInstanceMutexName(@"C:\Users\Alice\.claude-fix\");
+            string m2 = PickerHelper.BuildSingleInstanceMutexName(@"c:/users/alice/.claude-fix");
+            string m3 = PickerHelper.BuildSingleInstanceMutexName(@"C:\Users\Bob\.claude-fix");
+            AssertEqual(m1, m2, "Mutex name should normalize slashes and casing");
+            AssertTrue(m1 != m3, "Different install roots must produce different mutex names");
+            AssertTrue(m1.StartsWith(@"Local\ClaudeFix.Picker.", StringComparison.Ordinal), "Mutex prefix mismatch");
+
+            AssertEqual("No profiles configured", PickerHelper.FormatLaunchSubtitle(new List<ProfileRunningStatus>()), "Empty subtitle");
+
+            ProfileConfig pWork = new ProfileConfig { Name = "Work", Slug = "work" };
+            ProfileConfig pWsl = new ProfileConfig { Name = "Glass", Slug = "glass", SandboxMode = "wsl2" };
+
+            List<ProfileRunningStatus> singleStopped = new List<ProfileRunningStatus>
+            {
+                new ProfileRunningStatus { Profile = pWork, IsRunning = false }
+            };
+            AssertEqual("1 profile (stopped)", PickerHelper.FormatLaunchSubtitle(singleStopped), "Single stopped subtitle");
+
+            List<ProfileRunningStatus> twoOneRunning = new List<ProfileRunningStatus>
+            {
+                new ProfileRunningStatus { Profile = pWork, IsRunning = true },
+                new ProfileRunningStatus { Profile = pWsl, IsRunning = false }
+            };
+            AssertEqual("2 profiles (1 running)", PickerHelper.FormatLaunchSubtitle(twoOneRunning), "2 profiles 1 running");
+
+            AssertEqual("Open Profile", PickerHelper.ResolvePrimaryActionLabel(twoOneRunning[0], false), "OAuth label");
+            AssertEqual("Focus Profile", PickerHelper.ResolvePrimaryActionLabel(twoOneRunning[0], true), "Running native launch label");
+            AssertEqual("Launch Profile", PickerHelper.ResolvePrimaryActionLabel(twoOneRunning[1], true), "Stopped launch label");
+            AssertEqual(
+                "Launch Profile",
+                PickerHelper.ResolvePrimaryActionLabel(new ProfileRunningStatus { Profile = pWsl, IsRunning = true }, true),
+                "Running WSL2 launch label");
+
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-picker-test-" + Guid.NewGuid().ToString("N"));
+            string launchersDir = Path.Combine(tmpRoot, "launchers");
+            string binDir = Path.Combine(tmpRoot, "bin");
+            string outsideDir = Path.Combine(tmpRoot, "outside");
+            Directory.CreateDirectory(launchersDir);
+            Directory.CreateDirectory(binDir);
+            Directory.CreateDirectory(outsideDir);
+
+            try
+            {
+                string goodLauncher = Path.Combine(launchersDir, "claude-work.exe");
+                string badExtLauncher = Path.Combine(launchersDir, "claude-work.cmd");
+                string outsideLauncher = Path.Combine(outsideDir, "claude-work.exe");
+                File.WriteAllText(goodLauncher, "");
+                File.WriteAllText(badExtLauncher, "");
+                File.WriteAllText(outsideLauncher, "");
+
+                AssertTrue(PickerHelper.IsSafeManagedLauncherPath(tmpRoot, goodLauncher), "Managed launcher inside launchers\\ should pass");
+                AssertTrue(!PickerHelper.IsSafeManagedLauncherPath(tmpRoot, badExtLauncher), "Non-exe launcher must fail");
+                AssertTrue(!PickerHelper.IsSafeManagedLauncherPath(tmpRoot, outsideLauncher), "Launcher outside launchers\\ must fail");
+
+                string goodShim = Path.Combine(binDir, "claude-work.cmd");
+                File.WriteAllText(goodShim, "@echo off\r\n");
+
+                ProfileConfig unpaired = new ProfileConfig { Name = "Work", Slug = "work", ClaudeConfigDir = null };
+                ProfileConfig paired = new ProfileConfig { Name = "Work", Slug = "work", ClaudeConfigDir = @"C:\Users\Test\.claude-work" };
+                ProfileConfig badSlug = new ProfileConfig { Name = "Bad", Slug = "../evil", ClaudeConfigDir = @"C:\Users\Test\.claude-bad" };
+
+                AssertTrue(PickerHelper.ResolveSafePairedCliShim(tmpRoot, unpaired) == null, "Unpaired profile should return null shim");
+                AssertEqual(goodShim, PickerHelper.ResolveSafePairedCliShim(tmpRoot, paired), "Paired profile should resolve managed cmd shim");
+                AssertTrue(PickerHelper.ResolveSafePairedCliShim(tmpRoot, badSlug) == null, "Invalid slug must return null shim");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot))
+                {
+                    Directory.Delete(tmpRoot, true);
+                }
+            }
         }
     }
 }
