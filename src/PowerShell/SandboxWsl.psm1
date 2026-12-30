@@ -296,7 +296,7 @@ function Resolve-WslImageFromManifest {
     return $null
 }
 
-function Resolve-UbuntuWslImageFromSums {
+function Resolve-UbuntuWslImageFromSum {
     param(
         [Parameter(Mandatory = $true)]
         [string[]]$Sha256Lines,
@@ -335,7 +335,7 @@ function Resolve-UbuntuWslImageFromSums {
     return $fallbackMatch
 }
 
-function Get-WslSandboxProvisionArguments {
+function Get-WslSandboxProvisionArgumentList {
     param(
         [Parameter(Mandatory = $true)]
         [string]$DistroName,
@@ -672,7 +672,7 @@ function Get-VerifiedSandboxWslImage {
             Write-Host ("Falling back to Canonical SHA256SUMS ({0})..." -f $sumsUrl)
             $sumsResp = Invoke-WebRequest -Uri $sumsUrl -TimeoutSec 25 -UseBasicParsing
             $sumsLines = @($sumsResp.Content -split "`r?`n")
-            $spec = Resolve-UbuntuWslImageFromSums -Sha256Lines $sumsLines -BaseUrl $canonicalBase
+            $spec = Resolve-UbuntuWslImageFromSum -Sha256Lines $sumsLines -BaseUrl $canonicalBase
         }
 
         if ($null -eq $spec) {
@@ -875,7 +875,7 @@ function Initialize-ClaudeFixWslSandbox {
     }
 
     $localImage = Get-VerifiedSandboxWslImage -CacheDir $cacheDir -BaseDistroName $BaseDistro -OverrideRootfsPath $RootfsPath
-    $provArgs = Get-WslSandboxProvisionArguments -DistroName $DistroName -InstallDir $distroDir -LocalImagePath $localImage
+    $provArgs = Get-WslSandboxProvisionArgumentList -DistroName $DistroName -InstallDir $distroDir -LocalImagePath $localImage
 
     Write-Host ("Provisioning isolated WSL2 distro '{0}' offline into '{1}'..." -f $DistroName, $distroDir)
     $importRes = Invoke-WslSandboxCommand -Arguments $provArgs -TimeoutMs 600000
@@ -1195,8 +1195,8 @@ Export-ModuleMember -Function @(
     'Get-WslSandboxXdgOpenScriptContent',
     'Get-WslConfigPrivacyInfo',
     'Resolve-WslImageFromManifest',
-    'Resolve-UbuntuWslImageFromSums',
-    'Get-WslSandboxProvisionArguments',
+    'Resolve-UbuntuWslImageFromSum',
+    'Get-WslSandboxProvisionArgumentList',
     'ConvertTo-WslSandboxMountName',
     'Test-SafeSandboxMountHostPath',
     'Get-WslSandboxExecutablePath',
