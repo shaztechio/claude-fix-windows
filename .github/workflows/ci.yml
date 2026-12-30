@@ -130,3 +130,20 @@ jobs:
             throw "claude-fix.exe --version smoke test failed (exit=$LASTEXITCODE, out=$ver)."
           }
           Write-Host "claude-fix.exe smoke test passed: $ver"
+
+      - name: Compile claude-router.exe and claude-picker.exe WinExe binaries
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sharedCs = @(Get-ChildItem -Path './src/CSharp/Shared' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $sharedUiCs = @(Get-ChildItem -Path './src/CSharp/SharedUi' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $routerCs = @(Get-ChildItem -Path './src/CSharp/Router' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $pickerCs = @(Get-ChildItem -Path './src/CSharp/Picker' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $outDir = Join-Path $env:RUNNER_TEMP 'ui-build'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $routerOut = Join-Path $outDir 'claude-router.exe'
+          $pickerOut = Join-Path $outDir 'claude-picker.exe'
+          & $csc /nologo /target:winexe /optimize+ /out:$routerOut /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sharedCs @sharedUiCs @routerCs
+          if ($LASTEXITCODE -ne 0) { throw "claude-router.exe compilation failed with exit code $LASTEXITCODE." }
+          & $csc /nologo /target:winexe /optimize+ /out:$pickerOut /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sharedCs @sharedUiCs @pickerCs
+          if ($LASTEXITCODE -ne 0) { throw "claude-picker.exe compilation failed with exit code $LASTEXITCODE." }
+          Write-Host "Compiled claude-router.exe and claude-picker.exe cleanly."

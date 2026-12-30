@@ -65,7 +65,8 @@ Available Commands:
     --user-data-dir <Path>  Custom --user-data-dir path (single profile only)
     --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation (for older MSIX builds)
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
-  launch <Name>           Launch a profile's isolated Claude Desktop window (alias: open)
+  launch [Name]           Open the Profile Picker dialog, or launch a specific profile directly (alias: open)
+    --rebuild               Recompile claude-picker.exe before opening (when no profile name is given)
   icon <Name> [ImagePath] Change a profile's icon (.ico/.png/.jpg/.bmp) or badge color/label and rebuild launcher
     --default               Use the official Claude Desktop app icon
     --color <#Hex>          Regenerate colored badge .ico with a new hex color (#RRGGBB)
@@ -626,12 +627,23 @@ function Invoke-ClaudeFixCli {
         }
 
         { $_ -in @('launch', 'open') } {
-            if ($opts.Positional.Count -ne 1) {
-                Write-Host 'Usage: claude-fix launch <Profile>' -ForegroundColor Yellow
+            if ($opts.Positional.Count -gt 1) {
+                Write-Host 'Usage: claude-fix launch [Profile] [--rebuild]' -ForegroundColor Yellow
                 return 2
             }
 
             try {
+                if ($opts.Positional.Count -eq 0) {
+                    $null = Start-ClaudeFixPicker `
+                        -InstallRoot $paths.InstallRoot `
+                        -ProfilesRoot $paths.ProfilesRoot `
+                        -CSharpSourceRoot $script:CSharpSourceRoot `
+                        -Rebuild:$opts.Rebuild
+
+                    Write-Host 'Opened Claude Profile Picker.' -ForegroundColor Green
+                    return 0
+                }
+
                 $res = Start-ClaudeFixProfile `
                     -NameOrSlug $opts.Positional[0] `
                     -InstallRoot $paths.InstallRoot `

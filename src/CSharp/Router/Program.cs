@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using ClaudeFix.Shared;
+using ClaudeFix.SharedUi;
 
 namespace ClaudeFix.Router
 {

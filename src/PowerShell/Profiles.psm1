@@ -578,6 +578,14 @@ function New-ClaudeFixManagedProfile {
 
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
 
+    $pickerRes = Initialize-ClaudeFixPicker `
+        -InstallRoot $paths.InstallRoot `
+        -ProfilesRoot $paths.ProfilesRoot `
+        -StartMenuProgramsDir $StartMenuProgramsDir `
+        -DesktopDir $DesktopDir `
+        -CSharpSourceRoot $CSharpSourceRoot `
+        -NoDesktop:$NoDesktop
+
     return [pscustomobject]@{
         Profile            = $profileObj
         Created            = $true
@@ -586,6 +594,7 @@ function New-ClaudeFixManagedProfile {
         ClaudeConfigResult = $cliCfgDirResult
         ShimResult         = $shimResult
         Artifacts          = $artifacts
+        Picker             = $pickerRes
     }
 }
 
@@ -682,6 +691,15 @@ function Remove-ClaudeFixManagedProfile {
 
     $null = Remove-ClaudeFixProfile -Config $config -NameOrSlug ([string]$target.slug)
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
+
+    if (@($config.profiles).Count -eq 0) {
+        $pickerShortcutRem = Remove-PickerShortcutSet `
+            -StartMenuProgramsDir $StartMenuProgramsDir `
+            -DesktopDir $DesktopDir
+        foreach ($p in @($pickerShortcutRem.RemovedPaths)) {
+            $removedFiles.Add($p) | Out-Null
+        }
+    }
 
     if (Test-Path -LiteralPath $paths.StatePath -PathType Leaf) {
         $state = Get-ClaudeFixState -StatePath $paths.StatePath
@@ -802,6 +820,14 @@ function Import-ClaudeFixDefaultProfile {
 
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
 
+    $pickerRes = Initialize-ClaudeFixPicker `
+        -InstallRoot $paths.InstallRoot `
+        -ProfilesRoot $paths.ProfilesRoot `
+        -StartMenuProgramsDir $StartMenuProgramsDir `
+        -DesktopDir $DesktopDir `
+        -CSharpSourceRoot $CSharpSourceRoot `
+        -NoDesktop:$NoDesktop
+
     return [pscustomobject]@{
         Profile     = $profileObj
         Imported    = $true
@@ -810,6 +836,7 @@ function Import-ClaudeFixDefaultProfile {
         FilesCopied = $copyRes.FilesCopied
         Skipped     = $copyRes.Skipped
         Artifacts   = $artifacts
+        Picker      = $pickerRes
     }
 }
 
@@ -958,6 +985,159 @@ function Start-ClaudeFixProfile {
         Profile         = $profileObj
         LauncherExePath = $launcherExe
         Started         = $true
+    }
+}
+
+function New-ClaudeFixPickerBinary {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp'),
+
+        [switch]$Force
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
+    $sharedUiDir = Join-Path $CSharpSourceRoot 'SharedUi'
+    $pickerDir = Join-Path $CSharpSourceRoot 'Picker'
+    $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $sharedUiSources = @(Get-ChildItem -LiteralPath $sharedUiDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $pickerSources = @(Get-ChildItem -LiteralPath $pickerDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $sourceFiles = @($sharedSources) + @($sharedUiSources) + @($pickerSources)
+
+    if (-not $Force -and (Test-Path -LiteralPath $paths.PickerExePath -PathType Leaf)) {
+        return [pscustomobject]@{
+            PickerExePath  = $paths.PickerExePath
+            PickerIconPath = $paths.PickerIconPath
+            Compiled       = $false
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($paths.PickerExePath, 'Compile claude-picker.exe WinExe profile picker')) {
+        return [pscustomobject]@{
+            PickerExePath  = $paths.PickerExePath
+            PickerIconPath = $paths.PickerIconPath
+            Compiled       = $false
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $paths.InstallRoot)) {
+        New-Item -ItemType Directory -Path $paths.InstallRoot -Force | Out-Null
+    }
+
+    if ($Force -or -not (Test-Path -LiteralPath $paths.PickerIconPath -PathType Leaf)) {
+        $null = New-ProfileIcon `
+            -OutputPath $paths.PickerIconPath `
+            -Label 'C' `
+            -Color '#D97757'
+    }
+
+    $compileRes = Invoke-CscCompile `
+        -SourceFiles $sourceFiles `
+        -OutputPath $paths.PickerExePath `
+        -Target 'winexe' `
+        -References @('System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll') `
+        -Win32Icon $paths.PickerIconPath `
+        -Optimize
+
+    return [pscustomobject]@{
+        PickerExePath  = $paths.PickerExePath
+        PickerIconPath = $paths.PickerIconPath
+        Compiled       = $true
+        Compile        = $compileRes
+    }
+}
+
+function Initialize-ClaudeFixPicker {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
+
+        [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop')),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp'),
+
+        [switch]$NoDesktop,
+
+        [switch]$Force
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    if (-not $PSCmdlet.ShouldProcess($paths.PickerExePath, 'Initialize Claude Profile Picker binary and shortcuts')) {
+        return [pscustomobject]@{
+            PickerExePath  = $paths.PickerExePath
+            PickerIconPath = $paths.PickerIconPath
+            Compiled       = $false
+            Shortcuts      = $null
+        }
+    }
+
+    $buildRes = New-ClaudeFixPickerBinary `
+        -InstallRoot $paths.InstallRoot `
+        -ProfilesRoot $paths.ProfilesRoot `
+        -CSharpSourceRoot $CSharpSourceRoot `
+        -Force:$Force
+
+    $iconPath = if (Test-Path -LiteralPath $paths.PickerIconPath -PathType Leaf) { $paths.PickerIconPath } else { '' }
+    $shortcutRes = New-PickerShortcutSet `
+        -PickerExePath $paths.PickerExePath `
+        -IconPath $iconPath `
+        -StartMenuProgramsDir $StartMenuProgramsDir `
+        -DesktopDir $DesktopDir `
+        -NoDesktop:$NoDesktop
+
+    return [pscustomobject]@{
+        PickerExePath  = $paths.PickerExePath
+        PickerIconPath = $paths.PickerIconPath
+        Compiled       = [bool]$buildRes.Compiled
+        Shortcuts      = $shortcutRes
+    }
+}
+
+function Start-ClaudeFixPicker {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp'),
+
+        [switch]$Rebuild
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    if (@($config.profiles).Count -eq 0) {
+        throw "No Claude Desktop profiles are configured yet. Run 'claude-fix setup' or 'claude-fix create <Name>' first."
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($paths.PickerExePath, 'Open Claude Profile Picker dialog')) {
+        return [pscustomobject]@{
+            PickerExePath = $paths.PickerExePath
+            Compiled      = $false
+            Started       = $false
+        }
+    }
+
+    $buildRes = New-ClaudeFixPickerBinary `
+        -InstallRoot $paths.InstallRoot `
+        -ProfilesRoot $paths.ProfilesRoot `
+        -CSharpSourceRoot $CSharpSourceRoot `
+        -Force:$Rebuild
+
+    $argStr = '--install-root {0}' -f (ConvertTo-Win32CommandLineArgument -Argument $paths.InstallRoot -AlwaysQuote)
+    $null = Start-Process -FilePath $paths.PickerExePath -ArgumentList $argStr
+
+    return [pscustomobject]@{
+        PickerExePath = $paths.PickerExePath
+        Compiled      = [bool]$buildRes.Compiled
+        Started       = $true
     }
 }
 
@@ -1401,5 +1581,8 @@ Export-ModuleMember -Function @(
     'Import-ClaudeFixDefaultProfile',
     'Set-ClaudeFixProfileIcon',
     'Start-ClaudeFixProfile',
+    'New-ClaudeFixPickerBinary',
+    'Initialize-ClaudeFixPicker',
+    'Start-ClaudeFixPicker',
     'Rename-ClaudeFixManagedProfile'
 )

@@ -1072,7 +1072,7 @@ function Get-RunningClaudeProcessMatch {
                     $exeNorm.StartsWith($installPrefix, [System.StringComparison]::OrdinalIgnoreCase)
                 )
             )
-            $isClaudeOrRouter = ($pName -ieq 'Claude.exe' -or $pName -ieq 'claude-desktop.exe' -or $pName -ieq 'claude-router.exe' -or $pName -ieq 'claude-tray.exe')
+            $isClaudeOrRouter = ($pName -ieq 'Claude.exe' -or $pName -ieq 'claude-desktop.exe' -or $pName -ieq 'claude-router.exe' -or $pName -ieq 'claude-picker.exe' -or $pName -ieq 'claude-tray.exe')
             if (-not $isClaudeOrRouter -and -not $isOwnedLauncherExe) {
                 continue
             }

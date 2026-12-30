@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:CurrentSchemaVersion = 1
-$script:ReservedProfileSlugs = @('fix', 'router', 'tray', 'desktop', 'sandbox')
+$script:ReservedProfileSlugs = @('fix', 'router', 'tray', 'picker', 'desktop', 'sandbox')
 $script:DefaultColorPalette = @(
     '#D97757',
     '#4A90D9',
@@ -54,6 +54,8 @@ function Get-ClaudeFixPath {
         StatePath          = (Join-Path $normInstall 'state.json')
         RegistryBackupPath = (Join-Path $normInstall 'registry-backup.json')
         RouterExePath      = (Join-Path $normInstall 'claude-router.exe')
+        PickerExePath      = (Join-Path $normInstall 'claude-picker.exe')
+        PickerIconPath     = (Join-Path $normInstall 'claude-picker.ico')
         TrayExePath        = (Join-Path $normInstall 'claude-tray.exe')
         TrayIconPath       = (Join-Path $normInstall 'claude-tray.ico')
         SandboxDir         = (Join-Path $normInstall 'sandbox')
