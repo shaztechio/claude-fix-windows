@@ -29,7 +29,13 @@ Guidance for coding agents working on `claude-fix-windows`.
 
 ## Git & Pull Request Workflow
 
-- **Always use a Pull Request:** Every change—features, fixes, docs, chores, and each implementation phase—**must** go through a Pull Request. Never commit or push changes directly to `main`. Create a dedicated feature/topic branch for each unit of work and open a Pull Request.
+- **Always work in an isolated Git worktree:** Never edit files, switch branches, or commit directly in the primary repository checkout (multiple agents or sessions may work concurrently). Before making any changes, run `git fetch origin` and create a dedicated worktree branched from `origin/main`—prefer `.worktrees/<slug>` (gitignored, stays inside the workspace sandbox) or a sibling directory (`../claude-fix-windows-<slug>`):
+  ```powershell
+  git fetch origin
+  git worktree add .worktrees/<slug> -b <type>/<slug> origin/main
+  ```
+  Run all edits, tests, commits, and pushes from inside that worktree, and remove it (`git worktree remove <path>`) after the PR is merged.
+- **Always use a Pull Request:** Every change—features, fixes, docs, chores, and each implementation phase—**must** go through a Pull Request. Never commit or push changes directly to `main`.
 - **Conventional Commits:** Use [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<optional-scope>): <description>`, e.g., `feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`) for **all** commit titles and Pull Request titles.
 
 ## Development & Verification
