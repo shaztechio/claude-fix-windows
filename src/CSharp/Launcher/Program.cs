@@ -98,13 +98,17 @@ namespace ClaudeFix.Launcher
                     return 3;
                 }
 
-                string claudeExe = ClaudePathResolver.ResolveExecutable(config);
-                if (string.IsNullOrEmpty(claudeExe))
+                string claudeExe = null;
+                if (!profile.IsWslSandbox)
                 {
-                    ShowError(
-                        "Could not locate Claude Desktop (checked config override, WindowsApps aliases, MSIX, and legacy paths). Run 'claude-fix doctor' for details.",
-                        silentErrors);
-                    return 4;
+                    claudeExe = ClaudePathResolver.ResolveExecutable(config);
+                    if (string.IsNullOrEmpty(claudeExe))
+                    {
+                        ShowError(
+                            "Could not locate Claude Desktop (checked config override, WindowsApps aliases, MSIX, and legacy paths). Run 'claude-fix doctor' for details.",
+                            silentErrors);
+                        return 4;
+                    }
                 }
 
                 // Update state.json best-effort so OAuth router knows the most recently launched profile.
@@ -118,16 +122,23 @@ namespace ClaudeFix.Launcher
                 }
 
                 Stopwatch postLaunchWatch = Stopwatch.StartNew();
-                Process proc = ProcessLauncher.LaunchProfile(claudeExe, profile, claudeUri);
+                Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, profile, claudeUri);
                 if (proc == null)
                 {
-                    ShowError("Failed to start Claude Desktop at '" + claudeExe + "'.", silentErrors);
+                    ShowError(
+                        profile.IsWslSandbox
+                            ? "Failed to start WSL2-sandboxed Claude Desktop via wsl.exe."
+                            : "Failed to start Claude Desktop at '" + claudeExe + "'.",
+                        silentErrors);
                     return 5;
                 }
 
-                // Assign per-profile AppUserModelID + RelaunchIconResource so Windows Taskbar
-                // renders a separate taskbar button with this profile's custom icon.
-                TaskbarIdentity.WaitAndApplyToProcess(proc, profile, exeLocation, 15000);
+                if (!profile.IsWslSandbox)
+                {
+                    // Assign per-profile AppUserModelID + RelaunchIconResource so Windows Taskbar
+                    // renders a separate taskbar button with this profile's custom icon.
+                    TaskbarIdentity.WaitAndApplyToProcess(proc, profile, exeLocation, 15000);
+                }
 
                 if (!skipReassert)
                 {

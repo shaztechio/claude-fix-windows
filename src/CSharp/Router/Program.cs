@@ -136,13 +136,17 @@ namespace ClaudeFix.Router
                     return 0;
                 }
 
-                string claudeExe = ClaudePathResolver.ResolveExecutable(config);
-                if (string.IsNullOrEmpty(claudeExe))
+                string claudeExe = null;
+                if (!selectedProfile.IsWslSandbox)
                 {
-                    ShowError(
-                        "Could not locate Claude Desktop (checked config override, WindowsApps aliases, MSIX, and legacy paths). Run 'claude-fix doctor' for details.",
-                        silentErrors);
-                    return 4;
+                    claudeExe = ClaudePathResolver.ResolveExecutable(config);
+                    if (string.IsNullOrEmpty(claudeExe))
+                    {
+                        ShowError(
+                            "Could not locate Claude Desktop (checked config override, WindowsApps aliases, MSIX, and legacy paths). Run 'claude-fix doctor' for details.",
+                            silentErrors);
+                        return 4;
+                    }
                 }
 
                 // Best-effort state.json update
@@ -154,18 +158,25 @@ namespace ClaudeFix.Router
                 {
                 }
 
-                Process proc = ProcessLauncher.LaunchProfile(claudeExe, selectedProfile, claudeUri);
+                Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, selectedProfile, claudeUri);
                 if (proc == null)
                 {
-                    ShowError("Failed to forward claude:// link to Claude Desktop at '" + claudeExe + "'.", silentErrors);
+                    ShowError(
+                        selectedProfile.IsWslSandbox
+                            ? "Failed to forward claude:// link to WSL2-sandboxed Claude Desktop via wsl.exe."
+                            : "Failed to forward claude:// link to Claude Desktop at '" + claudeExe + "'.",
+                        silentErrors);
                     return 5;
                 }
 
-                // If the routed profile was cold-started, apply its per-profile taskbar identity.
-                string launcherExe = !string.IsNullOrWhiteSpace(selectedProfile.LauncherExePath)
-                    ? selectedProfile.LauncherExePath
-                    : Path.Combine(Path.Combine(installRoot, "launchers"), "claude-" + selectedProfile.Slug + ".exe");
-                TaskbarIdentity.WaitAndApplyToProcess(proc, selectedProfile, launcherExe, 15000);
+                if (!selectedProfile.IsWslSandbox)
+                {
+                    // If the routed profile was cold-started, apply its per-profile taskbar identity.
+                    string launcherExe = !string.IsNullOrWhiteSpace(selectedProfile.LauncherExePath)
+                        ? selectedProfile.LauncherExePath
+                        : Path.Combine(Path.Combine(installRoot, "launchers"), "claude-" + selectedProfile.Slug + ".exe");
+                    TaskbarIdentity.WaitAndApplyToProcess(proc, selectedProfile, launcherExe, 15000);
+                }
 
                 return 0;
             }

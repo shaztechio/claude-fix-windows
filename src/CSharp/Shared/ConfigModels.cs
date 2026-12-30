@@ -27,10 +27,57 @@ namespace ClaudeFix.Shared
         [DataMember(Name = "profiles", Order = 4)]
         public List<ProfileConfig> Profiles { get; set; }
 
+        [DataMember(Name = "sandbox", Order = 5, EmitDefaultValue = false)]
+        public SandboxConfig Sandbox { get; set; }
+
         public ClaudeFixConfig()
         {
             SchemaVersion = 1;
             Profiles = new List<ProfileConfig>();
+        }
+    }
+
+    [DataContract]
+    public sealed class SandboxMountConfig
+    {
+        [DataMember(Name = "name", Order = 1)]
+        public string Name { get; set; }
+
+        [DataMember(Name = "hostPath", Order = 2)]
+        public string HostPath { get; set; }
+
+        [DataMember(Name = "guestPath", Order = 3)]
+        public string GuestPath { get; set; }
+
+        [DataMember(Name = "readOnly", Order = 4)]
+        public bool ReadOnly { get; set; }
+    }
+
+    [DataContract]
+    public sealed class SandboxConfig
+    {
+        [DataMember(Name = "wslDistroName", Order = 1)]
+        public string WslDistroName { get; set; }
+
+        [DataMember(Name = "wslUser", Order = 2)]
+        public string WslUser { get; set; }
+
+        [DataMember(Name = "baseDistro", Order = 3)]
+        public string BaseDistro { get; set; }
+
+        [DataMember(Name = "oauthBrowserMode", Order = 4)]
+        public string OAuthBrowserMode { get; set; }
+
+        [DataMember(Name = "mounts", Order = 5)]
+        public List<SandboxMountConfig> Mounts { get; set; }
+
+        public SandboxConfig()
+        {
+            WslDistroName = "claude-fix-sandbox";
+            WslUser = "claude";
+            BaseDistro = "Ubuntu-24.04";
+            OAuthBrowserMode = "host";
+            Mounts = new List<SandboxMountConfig>();
         }
     }
 
@@ -66,6 +113,21 @@ namespace ClaudeFix.Shared
 
         [DataMember(Name = "createdAt", Order = 10)]
         public string CreatedAt { get; set; }
+
+        [DataMember(Name = "sandboxMode", Order = 11, EmitDefaultValue = false)]
+        public string SandboxMode { get; set; }
+
+        [DataMember(Name = "wslUserDataDir", Order = 12, EmitDefaultValue = false)]
+        public string WslUserDataDir { get; set; }
+
+        public bool IsWslSandbox
+        {
+            get
+            {
+                return !string.IsNullOrWhiteSpace(SandboxMode) &&
+                       string.Equals(SandboxMode.Trim(), "wsl2", StringComparison.OrdinalIgnoreCase);
+            }
+        }
     }
 
     [DataContract]
@@ -89,6 +151,8 @@ namespace ClaudeFix.Shared
     public static class JsonStore
     {
         private static readonly Regex SlugPattern = new Regex("^[a-z0-9][a-z0-9-]{0,62}$", RegexOptions.CultureInvariant);
+        private static readonly Regex SandboxDistroPattern = new Regex("^claude-fix-[a-z0-9][a-z0-9_-]{0,50}$", RegexOptions.CultureInvariant);
+        private static readonly Regex LinuxUserPattern = new Regex("^[a-z_][a-z0-9_-]{0,31}$", RegexOptions.CultureInvariant);
         private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
 
         public static bool IsValidSlug(string slug)
@@ -98,6 +162,24 @@ namespace ClaudeFix.Shared
                 return false;
             }
             return SlugPattern.IsMatch(slug);
+        }
+
+        public static bool IsValidSandboxDistroName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+            return SandboxDistroPattern.IsMatch(name);
+        }
+
+        public static bool IsValidLinuxUserName(string userName)
+        {
+            if (string.IsNullOrWhiteSpace(userName))
+            {
+                return false;
+            }
+            return LinuxUserPattern.IsMatch(userName);
         }
 
         public static string GetDefaultInstallRoot()

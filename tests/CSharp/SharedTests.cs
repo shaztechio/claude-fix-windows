@@ -62,6 +62,9 @@ namespace ClaudeFix.Tests
             Run("ProfileDetector probes lockfile, selects auto-route, computes picker default, and redacts URI query", TestProfileDetector);
             Run("TaskbarIdentity builds valid AppUserModelID, RelaunchCommand, DisplayName, and IconResource", TestTaskbarIdentityHelpers);
             Run("CliHelper resolves sibling/app entry scripts, strips extended prefixes, and escapes PowerShell args", TestCliHelper);
+            Run("WSL2 sandbox config round-trips via JsonStore and validates distro/user names", TestWslSandboxConfigRoundTrip);
+            Run("BuildWslSandboxArguments builds direct --exec argv safely and rejects unsafe inputs", TestWslSandboxLaunchArguments);
+            Run("ProfileDetector.ParseWslStatusOutput parses running/lock flags and strips UTF-16 NULs", TestWslStatusParser);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -466,6 +469,106 @@ namespace ClaudeFix.Tests
                     Directory.Delete(tmpRoot, true);
                 }
             }
+        }
+
+        private static void TestWslSandboxConfigRoundTrip()
+        {
+            AssertTrue(JsonStore.IsValidSandboxDistroName("claude-fix-sandbox"), "Valid default distro");
+            AssertTrue(JsonStore.IsValidSandboxDistroName("claude-fix-work_1"), "Valid custom distro");
+            AssertTrue(!JsonStore.IsValidSandboxDistroName("Ubuntu-24.04"), "Reject non-claude-fix distro");
+            AssertTrue(!JsonStore.IsValidSandboxDistroName("claude-fix-bad;id"), "Reject metacharacters in distro");
+            AssertTrue(JsonStore.IsValidLinuxUserName("claude"), "Valid linux user");
+            AssertTrue(!JsonStore.IsValidLinuxUserName("root;id"), "Reject bad linux user");
+
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-wsl-cfg-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpRoot);
+            try
+            {
+                string cfgPath = Path.Combine(tmpRoot, "config.json");
+                ClaudeFixConfig cfg = new ClaudeFixConfig();
+                cfg.ProfilesRoot = @"C:\Profiles";
+                cfg.Sandbox = new SandboxConfig
+                {
+                    WslDistroName = "claude-fix-sandbox",
+                    WslUser = "claude",
+                    BaseDistro = "Ubuntu-24.04",
+                    OAuthBrowserMode = "host",
+                    Mounts = new List<SandboxMountConfig>
+                    {
+                        new SandboxMountConfig { Name = "app", HostPath = @"C:\Projects\app", GuestPath = "/home/claude/workspace/app", ReadOnly = true }
+                    }
+                };
+                cfg.Profiles.Add(new ProfileConfig
+                {
+                    Name = "Sandboxed Work",
+                    Slug = "sandboxed-work",
+                    UserDataDir = @"C:\Profiles\sandboxed-work",
+                    SandboxMode = "wsl2",
+                    WslUserDataDir = "/home/claude/.claude-profiles/sandboxed-work"
+                });
+                JsonStore.SaveConfigAtomic(cfgPath, cfg);
+
+                ClaudeFixConfig loaded = JsonStore.LoadConfig(cfgPath);
+                AssertTrue(loaded.Sandbox != null, "Sandbox block persisted");
+                AssertEqual("claude-fix-sandbox", loaded.Sandbox.WslDistroName, "Distro round-trip");
+                AssertEqual(1, loaded.Sandbox.Mounts.Count, "Mount count");
+                AssertTrue(loaded.Sandbox.Mounts[0].ReadOnly, "Mount readOnly");
+                AssertEqual(1, loaded.Profiles.Count, "Profile count");
+                AssertTrue(loaded.Profiles[0].IsWslSandbox, "IsWslSandbox should be true");
+                AssertEqual("/home/claude/.claude-profiles/sandboxed-work", loaded.Profiles[0].WslUserDataDir, "WslUserDataDir round-trip");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot))
+                {
+                    Directory.Delete(tmpRoot, true);
+                }
+            }
+        }
+
+        private static void TestWslSandboxLaunchArguments()
+        {
+            string noUri = ProcessLauncher.BuildWslSandboxArguments("claude-fix-sandbox", "claude", "work", null);
+            AssertEqual("-d claude-fix-sandbox -u claude --exec /usr/local/bin/claude-fix-launch work", noUri, "No-URI WSL args");
+
+            string oauth = "claude://oauth/callback?code=abc&state=123^456%20";
+            string withUri = ProcessLauncher.BuildWslSandboxArguments("claude-fix-sandbox", "claude", "work", oauth);
+            string[] parsed = Win32Argv.Parse("\"C:\\Windows\\System32\\wsl.exe\" " + withUri);
+            AssertEqual(10, parsed.Length, "WSL argv count");
+            AssertEqual("-d", parsed[1], "Arg 1");
+            AssertEqual("claude-fix-sandbox", parsed[2], "Arg 2 distro");
+            AssertEqual("-u", parsed[3], "Arg 3");
+            AssertEqual("claude", parsed[4], "Arg 4 user");
+            AssertEqual("--exec", parsed[5], "Arg 5 --exec");
+            AssertEqual("/usr/local/bin/claude-fix-launch", parsed[6], "Arg 6 wrapper");
+            AssertEqual("work", parsed[7], "Arg 7 slug");
+            AssertEqual("--", parsed[8], "Arg 8 delimiter");
+            AssertEqual(oauth, parsed[9], "Arg 9 OAuth URI");
+
+            AssertThrows<ArgumentException>(() => ProcessLauncher.BuildWslSandboxArguments("Ubuntu-24.04", "claude", "work", null), "Non-claude-fix distro");
+            AssertThrows<ArgumentException>(() => ProcessLauncher.BuildWslSandboxArguments("claude-fix-sandbox", "bad;user", "work", null), "Bad linux user");
+            AssertThrows<ArgumentException>(() => ProcessLauncher.BuildWslSandboxArguments("claude-fix-sandbox", "claude", "bad;slug", null), "Bad slug");
+            AssertThrows<ArgumentException>(() => ProcessLauncher.BuildWslSandboxArguments("claude-fix-sandbox", "claude", "work", "https://evil.example"), "Non-claude URI");
+
+            ClaudeFixConfig cfg = new ClaudeFixConfig { Sandbox = new SandboxConfig { WslDistroName = "claude-fix-sandbox", WslUser = "claude" } };
+            ProfileConfig prof = new ProfileConfig { Name = "Work", Slug = "work", SandboxMode = "wsl2" };
+            ProcessStartInfo psi = ProcessLauncher.CreateWslStartInfo(@"C:\Windows\System32\wsl.exe", cfg, prof, oauth);
+            AssertEqual(false, psi.UseShellExecute, "UseShellExecute false");
+            AssertEqual(true, psi.CreateNoWindow, "CreateNoWindow true");
+            AssertEqual("1", psi.EnvironmentVariables["WSL_UTF8"], "WSL_UTF8 set");
+        }
+
+        private static void TestWslStatusParser()
+        {
+            string raw = "\uFEFFw\0o\0r\0k\0=\01\0:\01\0\r\npersonal=0:1\nbad line\n;invalid=1:1\nclient=0:0\n";
+            Dictionary<string, WslProfileProbeState> map = ProfileDetector.ParseWslStatusOutput(raw);
+            AssertEqual(3, map.Count, "Valid parsed slug count");
+            AssertTrue(map["work"].IsRunning, "work running");
+            AssertTrue(map["work"].LockfileExists, "work lockfile");
+            AssertTrue(!map["personal"].IsRunning, "personal stopped");
+            AssertTrue(map["personal"].LockfileExists, "personal lockfile");
+            AssertTrue(!map["client"].IsRunning, "client stopped");
+            AssertTrue(!map["client"].LockfileExists, "client no lockfile");
         }
     }
 }

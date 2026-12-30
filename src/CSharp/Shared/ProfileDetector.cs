@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Text;
 
 namespace ClaudeFix.Shared
 {
@@ -14,13 +16,17 @@ namespace ClaudeFix.Shared
         public bool LockfileExists { get; set; }
     }
 
+    public sealed class WslProfileProbeState
+    {
+        public bool IsRunning { get; set; }
+        public bool LockfileExists { get; set; }
+    }
+
     public static class ProfileDetector
     {
         /// <summary>
-        /// Fast, zero-WMI check of whether a profile is currently running by attempting
+        /// Fast, zero-WMI check of whether a native Windows profile is currently running by attempting
         /// a non-destructive exclusive open of Electron's &lt;userDataDir&gt;\lockfile.
-        /// Verified deterministic on Windows 10/11 Electron/MSIX builds without scanning
-        /// renderer or bundled claude-code subprocesses.
         /// </summary>
         public static bool IsProfileRunning(string userDataDir, out bool lockfileExists)
         {
@@ -54,6 +60,164 @@ namespace ClaudeFix.Shared
             }
         }
 
+        /// <summary>
+        /// Parses output lines from /usr/local/bin/claude-fix-status (&lt;slug&gt;=&lt;running&gt;:&lt;lock_exists&gt;).
+        /// </summary>
+        public static Dictionary<string, WslProfileProbeState> ParseWslStatusOutput(string rawOutput)
+        {
+            Dictionary<string, WslProfileProbeState> map = new Dictionary<string, WslProfileProbeState>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(rawOutput))
+            {
+                return map;
+            }
+
+            string cleaned = rawOutput.Replace("\0", string.Empty).Replace("\uFEFF", string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+            string[] lines = cleaned.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (string.IsNullOrEmpty(line))
+                {
+                    continue;
+                }
+                int eq = line.IndexOf('=');
+                if (eq <= 0 || eq >= line.Length - 1)
+                {
+                    continue;
+                }
+                string slug = line.Substring(0, eq).Trim();
+                string val = line.Substring(eq + 1).Trim();
+                if (!JsonStore.IsValidSlug(slug))
+                {
+                    continue;
+                }
+                string[] parts = val.Split(':');
+                bool running = parts.Length >= 1 && string.Equals(parts[0].Trim(), "1", StringComparison.Ordinal);
+                bool lockExists = parts.Length >= 2 && string.Equals(parts[1].Trim(), "1", StringComparison.Ordinal);
+                map[slug] = new WslProfileProbeState
+                {
+                    IsRunning = running,
+                    LockfileExists = lockExists
+                };
+            }
+            return map;
+        }
+
+        private static string RunWslCaptureQuick(string wslExe, string arguments, int timeoutMs)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = wslExe;
+            psi.Arguments = arguments;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.EnvironmentVariables["WSL_UTF8"] = "1";
+
+            using (Process proc = new Process())
+            {
+                proc.StartInfo = psi;
+                if (!proc.Start())
+                {
+                    return null;
+                }
+                string stdout = proc.StandardOutput.ReadToEnd();
+                if (!proc.WaitForExit(timeoutMs))
+                {
+                    try { proc.Kill(); } catch { }
+                    return null;
+                }
+                return proc.ExitCode == 0 ? stdout : null;
+            }
+        }
+
+        /// <summary>
+        /// Checks running state for all WSL2 profiles in a single batched probe,
+        /// without cold-booting a stopped WSL2 VM (fast-paths via wsl --list --running).
+        /// </summary>
+        public static Dictionary<string, WslProfileProbeState> GetWslRunningProfileMap(ClaudeFixConfig config, IList<ProfileConfig> wslProfiles)
+        {
+            Dictionary<string, WslProfileProbeState> empty = new Dictionary<string, WslProfileProbeState>(StringComparer.OrdinalIgnoreCase);
+            if (wslProfiles == null || wslProfiles.Count == 0)
+            {
+                return empty;
+            }
+
+            try
+            {
+                string wslExe = ProcessLauncher.ResolveWslExecutable();
+                if (string.IsNullOrEmpty(wslExe))
+                {
+                    return empty;
+                }
+
+                string distro = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslDistroName))
+                    ? config.Sandbox.WslDistroName.Trim()
+                    : "claude-fix-sandbox";
+                string linuxUser = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslUser))
+                    ? config.Sandbox.WslUser.Trim()
+                    : "claude";
+
+                if (!JsonStore.IsValidSandboxDistroName(distro) || !JsonStore.IsValidLinuxUserName(linuxUser))
+                {
+                    return empty;
+                }
+
+                // Never cold-boot a stopped WSL2 distro just to query profile status.
+                string runningRaw = RunWslCaptureQuick(wslExe, "--list --running --quiet", 3000);
+                if (string.IsNullOrWhiteSpace(runningRaw))
+                {
+                    return empty;
+                }
+
+                bool distroRunning = false;
+                string cleanedList = runningRaw.Replace("\0", string.Empty).Replace("\uFEFF", string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+                string[] runningDistros = cleanedList.Split('\n');
+                for (int i = 0; i < runningDistros.Length; i++)
+                {
+                    if (string.Equals(runningDistros[i].Trim(), distro, StringComparison.OrdinalIgnoreCase))
+                    {
+                        distroRunning = true;
+                        break;
+                    }
+                }
+                if (!distroRunning)
+                {
+                    return empty;
+                }
+
+                StringBuilder sb = new StringBuilder();
+                sb.Append("-d ");
+                sb.Append(ProcessLauncher.EscapeCommandLineArgument(distro, false));
+                sb.Append(" -u ");
+                sb.Append(ProcessLauncher.EscapeCommandLineArgument(linuxUser, false));
+                sb.Append(" --exec /usr/local/bin/claude-fix-status");
+
+                int validCount = 0;
+                for (int i = 0; i < wslProfiles.Count; i++)
+                {
+                    ProfileConfig p = wslProfiles[i];
+                    if (p != null && JsonStore.IsValidSlug(p.Slug))
+                    {
+                        sb.Append(' ');
+                        sb.Append(ProcessLauncher.EscapeCommandLineArgument(p.Slug, false));
+                        validCount++;
+                    }
+                }
+                if (validCount == 0)
+                {
+                    return empty;
+                }
+
+                string statusOut = RunWslCaptureQuick(wslExe, sb.ToString(), 4000);
+                return ParseWslStatusOutput(statusOut);
+            }
+            catch
+            {
+                return empty;
+            }
+        }
+
         public static List<ProfileRunningStatus> GetProfileStatuses(ClaudeFixConfig config)
         {
             List<ProfileRunningStatus> result = new List<ProfileRunningStatus>();
@@ -61,6 +225,18 @@ namespace ClaudeFix.Shared
             {
                 return result;
             }
+
+            List<ProfileConfig> wslProfiles = new List<ProfileConfig>();
+            for (int i = 0; i < config.Profiles.Count; i++)
+            {
+                ProfileConfig p = config.Profiles[i];
+                if (p != null && p.IsWslSandbox)
+                {
+                    wslProfiles.Add(p);
+                }
+            }
+
+            Dictionary<string, WslProfileProbeState> wslMap = GetWslRunningProfileMap(config, wslProfiles);
 
             for (int i = 0; i < config.Profiles.Count; i++)
             {
@@ -70,8 +246,22 @@ namespace ClaudeFix.Shared
                     continue;
                 }
 
-                bool exists;
-                bool running = IsProfileRunning(profile.UserDataDir, out exists);
+                bool exists = false;
+                bool running = false;
+                if (profile.IsWslSandbox)
+                {
+                    WslProfileProbeState st;
+                    if (!string.IsNullOrEmpty(profile.Slug) && wslMap.TryGetValue(profile.Slug, out st) && st != null)
+                    {
+                        running = st.IsRunning;
+                        exists = st.LockfileExists;
+                    }
+                }
+                else
+                {
+                    running = IsProfileRunning(profile.UserDataDir, out exists);
+                }
+
                 result.Add(new ProfileRunningStatus
                 {
                     Profile = profile,

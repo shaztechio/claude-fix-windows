@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
 # SPDX-License-Identifier: MIT
 
 <#
@@ -9,7 +9,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler', 'IconGenerator', 'Shortcuts', 'Shims')) {
+foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler', 'IconGenerator', 'Shortcuts', 'Shims', 'SandboxWsl')) {
     if (-not (Get-Module -Name $siblingModule)) {
         Import-Module (Join-Path $PSScriptRoot ($siblingModule + '.psm1')) -Global
     }
@@ -484,6 +484,10 @@ function New-ClaudeFixManagedProfile {
 
         [string]$IconLabel = '',
 
+        [string]$SandboxMode = 'none',
+
+        [switch]$SkipSandboxCheck,
+
         [switch]$NoDesktop,
 
         [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
@@ -498,8 +502,20 @@ function New-ClaudeFixManagedProfile {
         throw ("Icon source file not found: '{0}'" -f $IconPath)
     }
 
+    $normSandboxMode = if ([string]::IsNullOrWhiteSpace($SandboxMode)) { 'none' } else { $SandboxMode.Trim().ToLowerInvariant() }
+    if (-not (Test-ValidSandboxMode -Mode $normSandboxMode)) {
+        throw ("Invalid --sandbox value '{0}'. Expected 'none' or 'wsl2'." -f $SandboxMode)
+    }
+
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+
+    if ($normSandboxMode -eq 'wsl2' -and -not $SkipSandboxCheck) {
+        $sbStatus = Get-ClaudeFixWslSandboxStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+        if (-not $sbStatus.DistroExists) {
+            throw ("WSL2 sandbox distro '{0}' is not initialized yet. Run 'claude-fix sandbox init' first." -f $sbStatus.DistroName)
+        }
+    }
 
     $profileObj = Add-ClaudeFixProfile `
         -Config $config `
@@ -509,6 +525,7 @@ function New-ClaudeFixManagedProfile {
         -LocalAppDataDir $LocalAppDataDir `
         -ClaudeConfigDir $ClaudeConfigDir `
         -Color $Color `
+        -SandboxMode $normSandboxMode `
         -InstallRoot $paths.InstallRoot
 
     if (Test-Path -LiteralPath ([string]$profileObj.userDataDir) -PathType Container) {
@@ -702,6 +719,10 @@ function Import-ClaudeFixDefaultProfile {
         [string]$IconPath = '',
 
         [string]$IconLabel = '',
+
+        [string]$SandboxMode = 'none',
+
+        [switch]$SkipSandboxCheck,
 
         [switch]$NoDesktop,
 
@@ -997,6 +1018,10 @@ function Rename-ClaudeFixManagedProfile {
         [string]$IconPath = '',
 
         [string]$IconLabel = '',
+
+        [string]$SandboxMode = 'none',
+
+        [switch]$SkipSandboxCheck,
 
         [switch]$NoDesktop,
 

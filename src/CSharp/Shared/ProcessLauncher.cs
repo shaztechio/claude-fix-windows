@@ -194,7 +194,117 @@ namespace ClaudeFix.Shared
         }
 
         /// <summary>
-        /// Ensures required profile directories exist and spawns Claude Desktop.
+        /// Resolves wsl.exe from %WINDIR%\System32\wsl.exe (preferred) to avoid PATH hijacking.
+        /// </summary>
+        public static string ResolveWslExecutable()
+        {
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(winDir))
+            {
+                string sys32Wsl = Path.Combine(winDir, "System32\\wsl.exe");
+                if (File.Exists(sys32Wsl))
+                {
+                    return sys32Wsl;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Builds direct-argv wsl.exe --exec arguments for launching a WSL2-sandboxed profile
+        /// with zero shell interpolation (Invariant #1 &amp; SEC-W1).
+        /// </summary>
+        public static string BuildWslSandboxArguments(string distroName, string linuxUser, string profileSlug, string claudeUri)
+        {
+            string effectiveDistro = string.IsNullOrWhiteSpace(distroName) ? "claude-fix-sandbox" : distroName.Trim();
+            string effectiveUser = string.IsNullOrWhiteSpace(linuxUser) ? "claude" : linuxUser.Trim();
+
+            if (!JsonStore.IsValidSandboxDistroName(effectiveDistro))
+            {
+                throw new ArgumentException("Invalid or non-claude-fix sandbox distro name: " + effectiveDistro, "distroName");
+            }
+            if (!JsonStore.IsValidLinuxUserName(effectiveUser))
+            {
+                throw new ArgumentException("Invalid sandbox Linux username: " + effectiveUser, "linuxUser");
+            }
+            if (!JsonStore.IsValidSlug(profileSlug))
+            {
+                throw new ArgumentException("Invalid profile slug: " + profileSlug, "profileSlug");
+            }
+
+            string baseArgs = "-d " + EscapeCommandLineArgument(effectiveDistro, false) +
+                              " -u " + EscapeCommandLineArgument(effectiveUser, false) +
+                              " --exec /usr/local/bin/claude-fix-launch " + EscapeCommandLineArgument(profileSlug, false);
+
+            if (string.IsNullOrEmpty(claudeUri))
+            {
+                return baseArgs;
+            }
+
+            if (!IsValidClaudeUri(claudeUri))
+            {
+                throw new ArgumentException("Invalid or unsafe claude:// URI.", "claudeUri");
+            }
+
+            return baseArgs + " -- " + EscapeCommandLineArgument(claudeUri, true);
+        }
+
+        /// <summary>
+        /// Creates a ProcessStartInfo for launching a WSL2-sandboxed profile via wsl.exe --exec.
+        /// </summary>
+        public static ProcessStartInfo CreateWslStartInfo(string wslExePath, ClaudeFixConfig config, ProfileConfig profile, string claudeUri)
+        {
+            if (string.IsNullOrWhiteSpace(wslExePath))
+            {
+                throw new ArgumentException("wslExePath must not be empty.", "wslExePath");
+            }
+            if (profile == null)
+            {
+                throw new ArgumentNullException("profile");
+            }
+
+            string distro = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslDistroName))
+                ? config.Sandbox.WslDistroName
+                : "claude-fix-sandbox";
+            string linuxUser = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslUser))
+                ? config.Sandbox.WslUser
+                : "claude";
+
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = wslExePath;
+            psi.Arguments = BuildWslSandboxArguments(distro, linuxUser, profile.Slug, claudeUri);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.EnvironmentVariables["WSL_UTF8"] = "1";
+            return psi;
+        }
+
+        /// <summary>
+        /// Ensures required profile directories exist and spawns Claude Desktop (native or WSL2 sandbox).
+        /// </summary>
+        public static Process LaunchProfile(ClaudeFixConfig config, string executablePath, ProfileConfig profile, string claudeUri)
+        {
+            if (profile == null)
+            {
+                throw new ArgumentNullException("profile");
+            }
+
+            if (profile.IsWslSandbox)
+            {
+                string wslExe = ResolveWslExecutable();
+                if (string.IsNullOrEmpty(wslExe))
+                {
+                    throw new InvalidOperationException("wsl.exe was not found in System32. Install WSL2 before launching a WSL2-sandboxed profile.");
+                }
+                ProcessStartInfo wslPsi = CreateWslStartInfo(wslExe, config, profile, claudeUri);
+                return Process.Start(wslPsi);
+            }
+
+            return LaunchProfile(executablePath, profile, claudeUri);
+        }
+
+        /// <summary>
+        /// Ensures required profile directories exist and spawns native Windows Claude Desktop.
         /// </summary>
         public static Process LaunchProfile(string executablePath, ProfileConfig profile, string claudeUri)
         {

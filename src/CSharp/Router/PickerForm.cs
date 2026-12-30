@@ -221,8 +221,12 @@ namespace ClaudeFix.Router
                 g.DrawString(displayName, nameFont, nameBrush, e.Bounds.Left + 66, e.Bounds.Top + 6);
             }
 
-            // Subline: slug + last-used
+            // Subline: slug + sandbox badge + last-used
             string subText = profile != null ? profile.Slug : string.Empty;
+            if (profile != null && profile.IsWslSandbox)
+            {
+                subText = subText + "  •  WSL2 sandbox";
+            }
             if (isLastUsed)
             {
                 subText = subText + "  •  last used";
