@@ -54,6 +54,7 @@ Usage:
 
 Available Commands:
   setup                   Guided interactive setup (import/create profiles + enable OAuth router)
+    --sandbox <none|wsl2>   Initialize WSL2 sandbox and create sandboxed profiles (default: none)
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
   create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
     --sandbox <none|wsl2>   Run profile natively (none) or isolated inside WSL2 sandbox (wsl2)
@@ -131,6 +132,7 @@ Available Commands:
     --cli-path <Path>       Explicit path to Claude Code CLI executable
   clean                   Remove all claude-fix artifacts, shortcuts, PATH entry, and restore registry
     --purge-data            Also delete isolated profile data directories
+    --purge-sandbox         Also unregister the claude-fix-* WSL2 sandbox distro and delete sandbox files
     --remove-spike          Also delete %TEMP%\claude-fix-spike if present
     --force-restore         Restore backed-up Classes\claude even if overwritten by another app
     --open-default-apps     Open Windows Default Apps settings if UserChoice points to ClaudeFix.Router
@@ -171,6 +173,7 @@ function ConvertFrom-CliArgumentList {
     $isolateLocalAppData = $false
     $noDesktop = $false
     $purgeData = $false
+    $purgeSandbox = $false
     $openDefaultApps = $false
     $forceRestore = $false
     $removeSpike = $false
@@ -212,6 +215,9 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--purge-data|-PurgeData)$' {
                 $purgeData = $true
+            }
+            '^(--purge-sandbox|-PurgeSandbox)$' {
+                $purgeSandbox = $true
             }
             '^(--open-default-apps|-OpenDefaultApps)$' {
                 $openDefaultApps = $true
@@ -368,6 +374,7 @@ function ConvertFrom-CliArgumentList {
         IsolateLocalAppData = $isolateLocalAppData
         NoDesktop           = $noDesktop
         PurgeData           = $purgeData
+        PurgeSandbox        = $purgeSandbox
         OpenDefaultApps     = $openDefaultApps
         ForceRestore        = $forceRestore
         RemoveSpike         = $removeSpike
@@ -506,6 +513,7 @@ function Invoke-ClaudeFixCli {
     switch ($normalizedCmd) {
         'setup' {
             try {
+                $setupSandbox = if ([string]::IsNullOrWhiteSpace($opts.SandboxMode)) { 'none' } else { $opts.SandboxMode.Trim().ToLowerInvariant() }
                 $null = Invoke-ClaudeFixSetup `
                     -InstallRoot $paths.InstallRoot `
                     -ProfilesRoot $paths.ProfilesRoot `
@@ -513,6 +521,7 @@ function Invoke-ClaudeFixCli {
                     -StartMenuProgramsDir $opts.StartMenuDir `
                     -DesktopDir $opts.DesktopDir `
                     -CSharpSourceRoot $script:CSharpSourceRoot `
+                    -SandboxMode $setupSandbox `
                     -NoDesktop:$opts.NoDesktop
                 return 0
             }
@@ -1413,6 +1422,7 @@ function Invoke-ClaudeFixCli {
                     -ProfilesRoot $paths.ProfilesRoot `
                     -RegistrySoftwareRoot $RegistrySoftwareRoot `
                     -PurgeData:$opts.PurgeData `
+                    -PurgeSandbox:$opts.PurgeSandbox `
                     -RemoveSpike:$opts.RemoveSpike `
                     -ForceRestore:$opts.ForceRestore `
                     -OpenDefaultApps:$opts.OpenDefaultApps

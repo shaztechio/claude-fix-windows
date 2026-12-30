@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
 # SPDX-License-Identifier: MIT
 
 BeforeAll {
@@ -85,6 +85,39 @@ Describe 'Invoke-ClaudeFixSetup guided wizard' {
         Test-Path -LiteralPath (Join-Path $script:StartMenu 'Claude Fix\Claude (Personal).lnk') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $script:StartMenu 'Claude Fix\Claude (Work).lnk') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $script:StartMenu 'Claude Fix\Claude (Client).lnk') | Should -BeTrue
+    }
+
+    It 'Creates WSL2-sandboxed profiles and skips default native import when SandboxMode is wsl2' {
+        $answers = New-Object 'System.Collections.Generic.Queue[string]'
+        $answers.Enqueue('WorkWSL, PersonalWSL')
+        $answers.Enqueue('y')
+
+        $res = Invoke-ClaudeFixSetup `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -RegistrySoftwareRoot $script:RegRoot `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -CSharpSourceRoot $script:CSharpRoot `
+            -UserProfile $script:WorkRoot `
+            -LocalAppData $script:FakeLocalApp `
+            -AppData $script:FakeRoaming `
+            -SandboxMode 'wsl2' `
+            -SkipSandboxCheck `
+            -NoDesktop `
+            -SkipRouterCompile `
+            -PromptReader { param($PromptText) $null = $PromptText; return $answers.Dequeue() }
+
+        $res.SandboxMode | Should -Be 'wsl2'
+        $res.ImportedProfile | Should -BeNullOrEmpty
+        $res.CreatedProfiles | Should -Be @('WorkWSL', 'PersonalWSL')
+        $res.RouterEnabled | Should -BeTrue
+
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        @($cfg.profiles).Count | Should -Be 2
+        $cfg.profiles[0].sandboxMode | Should -Be 'wsl2'
+        $cfg.profiles[1].sandboxMode | Should -Be 'wsl2'
     }
 }
 

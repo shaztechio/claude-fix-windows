@@ -19,6 +19,11 @@
     Also delete profile data directories under -ProfilesRoot and any custom
     userDataDir / localAppDataDir recorded in config.json.
 
+.PARAMETER PurgeSandbox
+    Also unregister any claude-fix-* WSL2 sandbox distro recorded in config.json
+    and delete <InstallRoot>\sandbox (preserved by default so your WSL2 distro
+    and saved sandbox logins remain intact).
+
 .PARAMETER RemoveSpike
     Also delete the Phase 0 spike directory (-SpikeRoot) if present.
 
@@ -63,6 +68,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$PurgeData,
+
+    [switch]$PurgeSandbox,
 
     [switch]$RemoveSpike,
 
@@ -1301,10 +1308,92 @@ function Test-IsWinGetPackagePath {
     }
 }
 
+function Get-ConfiguredSandboxDistroName {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ConfigPath
+    )
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+        return $null
+    }
+    try {
+        $raw = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            return $null
+        }
+        $cfg = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $cfg -or -not $cfg.PSObject.Properties['sandbox'] -or $null -eq $cfg.sandbox) {
+            return $null
+        }
+        if ($cfg.sandbox.PSObject.Properties['wslDistroName'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.sandbox.wslDistroName)) {
+            $name = ([string]$cfg.sandbox.wslDistroName).Trim()
+            if ($name -cmatch '^claude-fix-[a-z0-9][a-z0-9_-]{0,50}$') {
+                return $name
+            }
+            Write-Warning ("Ignoring invalid or non-claude-fix sandbox distro name '{0}' in config.json." -f $name)
+        }
+    }
+    catch {
+        Write-Warning ("Could not read sandbox configuration from '{0}': {1}" -f $ConfigPath, $_.Exception.Message)
+    }
+    return $null
+}
+
+function Remove-WslSandboxDistroSafe {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DistroName
+    )
+    if ($DistroName -cnotmatch '^claude-fix-[a-z0-9][a-z0-9_-]{0,50}$') {
+        Write-Warning ("Refusing to unregister non-claude-fix WSL distro '{0}'." -f $DistroName)
+        return $false
+    }
+    $wslExe = Join-Path $env:WINDIR 'System32\wsl.exe'
+    if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) {
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($DistroName, 'Terminate and unregister claude-fix WSL2 sandbox distro (-PurgeSandbox)')) {
+        return $false
+    }
+    try {
+        $psiTerm = New-Object System.Diagnostics.ProcessStartInfo
+        $psiTerm.FileName = $wslExe
+        $psiTerm.Arguments = ('--terminate ' + (ConvertTo-Win32CommandLineArgument -Argument $DistroName))
+        $psiTerm.UseShellExecute = $false
+        $psiTerm.CreateNoWindow = $true
+        $psiTerm.EnvironmentVariables['WSL_UTF8'] = '1'
+        $pTerm = [System.Diagnostics.Process]::Start($psiTerm)
+        if ($null -ne $pTerm) { $null = $pTerm.WaitForExit(30000); $pTerm.Dispose() }
+
+        $psiUnreg = New-Object System.Diagnostics.ProcessStartInfo
+        $psiUnreg.FileName = $wslExe
+        $psiUnreg.Arguments = ('--unregister ' + (ConvertTo-Win32CommandLineArgument -Argument $DistroName))
+        $psiUnreg.UseShellExecute = $false
+        $psiUnreg.CreateNoWindow = $true
+        $psiUnreg.RedirectStandardError = $true
+        $psiUnreg.RedirectStandardOutput = $true
+        $psiUnreg.EnvironmentVariables['WSL_UTF8'] = '1'
+        $pUnreg = [System.Diagnostics.Process]::Start($psiUnreg)
+        if ($null -ne $pUnreg) {
+            $null = $pUnreg.WaitForExit(60000)
+            $ok = ($pUnreg.ExitCode -eq 0)
+            $pUnreg.Dispose()
+            return $ok
+        }
+    }
+    catch {
+        Write-Warning ("Could not unregister WSL2 sandbox distro '{0}': {1}" -f $DistroName, $_.Exception.Message)
+    }
+    return $false
+}
+
 function Invoke-ClaudeFixUninstall {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [switch]$PurgeData,
+
+        [switch]$PurgeSandbox,
 
         [switch]$RemoveSpike,
 
@@ -1340,6 +1429,7 @@ function Invoke-ClaudeFixUninstall {
     $configPath = Join-Path $InstallRoot 'config.json'
     $backupPath = Join-Path $InstallRoot 'registry-backup.json'
     $customProfileDirs = @(Get-ConfiguredProfilePath -ConfigPath $configPath)
+    $configuredSandboxDistro = Get-ConfiguredSandboxDistroName -ConfigPath $configPath
     $registryBackup = Get-RegistryBackup -BackupPath $backupPath
 
     # 1. Registry unregister & restore
@@ -1438,6 +1528,19 @@ function Invoke-ClaudeFixUninstall {
         }
     }
 
+    # 3c. WSL2 Sandbox distro cleanup (opt-in via -PurgeSandbox; preserved by default)
+    $sandboxDir = Join-Path $InstallRoot 'sandbox'
+    $preserveSandboxDir = (-not $PurgeSandbox) -and (Test-Path -LiteralPath $sandboxDir)
+    if ($PurgeSandbox -and -not [string]::IsNullOrWhiteSpace($configuredSandboxDistro)) {
+        if (Remove-WslSandboxDistroSafe -DistroName $configuredSandboxDistro) {
+            Write-Host ("[sandbox] Unregistered WSL2 sandbox distro '{0}'." -f $configuredSandboxDistro)
+        }
+    }
+    elseif (-not $PurgeSandbox -and (-not [string]::IsNullOrWhiteSpace($configuredSandboxDistro) -or $preserveSandboxDir)) {
+        $label = if (-not [string]::IsNullOrWhiteSpace($configuredSandboxDistro)) { $configuredSandboxDistro } else { $sandboxDir }
+        Write-Host ("[sandbox] Preserved WSL2 sandbox '{0}' (pass -PurgeSandbox to unregister and delete)." -f $label)
+    }
+
     # 4. InstallRoot
     if (Test-Path -LiteralPath $InstallRoot) {
         $installProcCheck = Get-RunningClaudeProcessMatch -TargetPaths @($InstallRoot) -InstallRoot $InstallRoot
@@ -1446,6 +1549,20 @@ function Invoke-ClaudeFixUninstall {
         }
         elseif (@($installProcCheck.Matches).Count -gt 0) {
             Write-Warning ("Skipping removal of '{0}' — {1} running process(es) still reference it. Close them and re-run uninstall.ps1." -f $InstallRoot, @($installProcCheck.Matches).Count)
+        }
+        elseif ($preserveSandboxDir) {
+            foreach ($childItem in @(Get-ChildItem -LiteralPath $InstallRoot -Force -ErrorAction SilentlyContinue)) {
+                if ([string]::Equals($childItem.Name, 'sandbox', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+                if ($childItem.PSIsContainer) {
+                    $null = Remove-DirectorySafely -LiteralPath $childItem.FullName -Reason 'Remove claude-fix install subdirectory (preserving sandbox)'
+                }
+                elseif ($PSCmdlet.ShouldProcess($childItem.FullName, 'Remove claude-fix file (preserving sandbox)')) {
+                    Remove-Item -LiteralPath $childItem.FullName -Force -ErrorAction Stop
+                }
+            }
+            Write-Host ("[install] Cleaned '{0}' while preserving '{1}'." -f $InstallRoot, $sandboxDir)
         }
         elseif (Remove-DirectorySafely -LiteralPath $InstallRoot -Reason 'Remove claude-fix installation directory') {
             Write-Host ("[install] Removed '{0}'." -f $InstallRoot)
@@ -1515,6 +1632,7 @@ function Invoke-ClaudeFixUninstall {
 if ($MyInvocation.InvocationName -ne '.') {
     Invoke-ClaudeFixUninstall `
         -PurgeData:$PurgeData `
+        -PurgeSandbox:$PurgeSandbox `
         -RemoveSpike:$RemoveSpike `
         -OpenDefaultApps:$OpenDefaultApps `
         -ForceRestore:$ForceRestore `
