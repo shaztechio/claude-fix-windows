@@ -17,15 +17,15 @@ Requires **Windows 10/11** with zero external dependencies and no administrator 
 
 ---
 
-## Planned: WSL2 Sandboxing & Privacy ("The Glass Room")
+## WSL2 Sandboxing & Privacy ("The Glass Room")
 
-> **Why we're building OS-level sandboxing:** In late December 2026, researchers discovered **Umber Finch** (`umber-finch.bin`), an encrypted device-fingerprinting module inside Claude Desktop that—when unlocked remotely by Anthropic's servers—ran 150+ native host queries (Windows Registry, WMI, TPM/SMBIOS hardware IDs, Windows Defender/BitLocker status, and listening ports) and uploaded an encrypted report. Although Anthropic disabled and removed `umber-finch.bin` in `v20.3155.2`, the incident proved that profile folders (`--user-data-dir`) and MSIX alone cannot prevent a full-trust Windows desktop app from inspecting your host PC.
+> **Why OS-level sandboxing matters:** In late December 2026, researchers discovered **Umber Finch** (`umber-finch.bin`), an encrypted device-fingerprinting module inside Claude Desktop that—when unlocked remotely by Anthropic's servers—ran 150+ native host queries (Windows Registry, WMI, TPM/SMBIOS hardware IDs, Windows Defender/BitLocker status, and listening ports) and uploaded an encrypted report. Although Anthropic disabled and removed `umber-finch.bin` in `v20.3155.2`, the incident proved that profile folders (`--user-data-dir`) and MSIX alone cannot prevent a full-trust Windows desktop app from inspecting your host PC.
 >
-> Read **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** for the full technical deep-dive, why `mitmproxy` / API shimming / Windows Sandbox (`.wsb`) fall short, architecture diagrams, and our phased **WSL2 + WSLg** sandbox plan (free on **Windows Home & Pro**).
+> `claude-fix-windows` now includes an optional **WSL2 + WSLg sandbox** (free on **Windows 10/11 Home & Pro**): run `claude-fix setup --sandbox wsl2` (or `claude-fix sandbox init` + `claude-fix create Work --sandbox wsl2`) to run official Linux Claude Desktop inside a locked-down `claude-fix-sandbox` VM (`automount=false`, `interop=false`, non-root user, NAT networking) while keeping native Windows windows and 1-click `claude://` OAuth routing. Read **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** for the full technical deep-dive and architecture diagrams.
 
 [![Claude-Fix Sunday Comics: The Glass Room — Part 1 of 4: The Nosy Roommate](docs/images/wsl2-comic/page-1-nosy-roommate.jpg)](docs/WSL2-SANDBOX-COMIC.md)
 
-**[Read all 4 pages of the Sunday Funnies comic strip (28 panels) →](docs/WSL2-SANDBOX-COMIC.md)** | **[Read the technical deep-dive & WSL2 plan →](docs/WSL2-SANDBOX.md)**
+**[Read all 4 pages of the Sunday Funnies comic strip (28 panels) →](docs/WSL2-SANDBOX-COMIC.md)** | **[Read the technical deep-dive & WSL2 guide →](docs/WSL2-SANDBOX.md)**
 
 ---
 
@@ -157,8 +157,8 @@ claude-fix config-dir Work default
 
 | Command | Description |
 | :--- | :--- |
-| `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` OAuth router) |
-| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
+| `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` OAuth router; pass `--sandbox wsl2` to initialize WSL2 sandboxing and create sandboxed profiles) |
+| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--sandbox <none\|wsl2>`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
 | `claude-fix import-default <Name>` | Copy your existing default Claude Desktop profile into an isolated profile without altering the original (`--color`, `--icon`, `--label`, `--no-desktop`) |
 | `claude-fix export <Profile\|--default> [ZipPath]` | Export a managed profile or the default Claude Desktop profile to a `.zip` archive, excluding regenerable caches by default (`--default`, `--include-cache`, `--include-claude-config`, `--source-dir`, `--force`, `--json`) |
 | `claude-fix import <ZipPath> [Name\|--default]` | Import a `.zip` archive as a managed profile or restore it to the default Claude Desktop profile (`--default`, `--replace`, `--backup`, `--backup-path`, `--target-dir`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`, `--json`) |
@@ -170,9 +170,10 @@ claude-fix config-dir Work default
 | `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair a Claude Code `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>` commands |
 | `claude-fix oauth-router <on\|off\|status>` | Enable, disable, or inspect `claude://` OAuth & connector link routing (`--open-default-apps`, `--force-restore`) |
 | `claude-fix tray <start\|stop\|status\|autostart>` | Start/stop the unified `claude-fix` system tray switcher (`start`, `stop`, `status`, `autostart on\|off`, `--rebuild`, `--keep-in-taskbar`, `--no-keep-in-taskbar`, `--json`) |
-| `claude-fix doctor [--json]` | Diagnose Claude Desktop discovery, `claude://` Default Apps settings, `PATH`, and Claude Code CLI setup |
+| `claude-fix sandbox <init\|status\|update\|mount\|unmount\|remove>` | Manage the isolated WSL2 + WSLg sandbox distro (`--distro-name`, `--base-distro`, `--rootfs`, `--skip-claude-install`, `--probe`, `--mount-name`, `--read-only`, `--keep-cache`, `--json`) |
+| `claude-fix doctor [--json]` | Diagnose Claude Desktop discovery, `umber-finch.bin` host privacy audit, WSL2 sandbox & `.wslconfig` privacy, `claude://` Default Apps, `PATH`, and Claude Code CLI setup |
 | `claude-fix remove <Name> [--purge-data]` | Remove a profile's shortcuts, launcher, and shims (preserves profile data unless `--purge-data`) |
-| `claude-fix clean [--purge-data]` | Uninstall `claude-fix`, remove shortcuts and `PATH`, and restore Windows registry settings |
+| `claude-fix clean [--purge-data] [--purge-sandbox]` | Uninstall `claude-fix`, remove shortcuts and `PATH`, and restore Windows registry settings (preserves profile data and WSL2 sandbox unless `--purge-data` / `--purge-sandbox` are passed) |
 
 ---
 
@@ -212,8 +213,9 @@ For low-level architectural details (MSIX vs. legacy discovery, `UserChoice`/`UC
 # Remove claude-fix and restore Windows registry settings (keeps your profile data)
 claude-fix clean
 
-# Also delete all isolated profile data
+# Also delete all isolated profile data (and optionally unregister the WSL2 sandbox distro)
 claude-fix clean --purge-data
+claude-fix clean --purge-data --purge-sandbox
 
 # If you installed via WinGet, run winget uninstall AFTER `claude-fix clean`:
 winget uninstall shaztechio.ClaudeFix
@@ -227,7 +229,7 @@ For advanced `uninstall.ps1` flags and registry restore details, see [DEVELOPMEN
 
 ## Development & Security
 
-- **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** — Umber Finch (`umber-finch.bin`) technical breakdown, sandboxing comparison, Mermaid architecture diagrams, and planned WSL2 sandbox roadmap.
+- **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** — Umber Finch (`umber-finch.bin`) technical breakdown, sandboxing comparison, Mermaid architecture diagrams, and WSL2 sandbox guide.
 - **[docs/WSL2-SANDBOX-COMIC.md](docs/WSL2-SANDBOX-COMIC.md)** — 4-page Sunday Funnies ELI5 comic strip (*The Glass Room*) explaining WSL2 sandboxing.
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — Architecture, macOS vs. Windows comparison, Windows-specific challenges, testing, diagnostic spike, release smoke-test checklist, and roadmap.
 - **[PLAN.md](PLAN.md)** — Phased implementation plan and CLI design contract.

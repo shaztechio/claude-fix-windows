@@ -1,6 +1,6 @@
-# WSL2 Sandboxing & Umber Finch Deep-Dive (Planned)
+# WSL2 Sandboxing & Umber Finch Deep-Dive
 
-> **Status:** Planned architecture & design specification. Native Windows multi-profile switching is available today; WSL2 sandbox commands (`claude-fix sandbox ...` and `--sandbox wsl2`) are slated for upcoming phased implementation.
+> **Status:** Available on `main` (Phases 0–3 shipped in PRs #30–#33). Works on **Windows 10/11 Home, Pro, Enterprise, and Education**.
 >
 > Prefer a visual ELI5 walkthrough? Read the **[4-Page Sunday Funnies Comic Strip: The Glass Room](WSL2-SANDBOX-COMIC.md)**.
 
@@ -40,7 +40,7 @@ In late December 2026, independent researchers reverse-engineering **Claude Desk
 
 ---
 
-## 3. How the Planned WSL2 Glass Room Works (ELI5)
+## 3. How the WSL2 Glass Room Works (ELI5)
 
 Think of your Windows PC as your **house**. Normally, Claude Desktop lives inside the house with keys to the filing cabinets (`C:\`), house blueprints (Registry & WMI), alarm panel (Defender & BitLocker), and open doors (ports).
 
@@ -109,11 +109,15 @@ sequenceDiagram
 
 ---
 
-## 4. Planned CLI UX & Security Invariants
+## 4. CLI Usage & Security Invariants
 
-### Planned Commands
+### Everyday Commands
 
 ```powershell
+# Guided one-command setup (initializes sandbox + creates WSL2 profiles + enables OAuth router)
+claude-fix setup --sandbox wsl2
+
+# Or step-by-step:
 # 1. One-time sandbox setup (creates locked-down distro + installs official Linux Claude Desktop)
 claude-fix sandbox init
 
@@ -124,7 +128,7 @@ claude-fix create Work Personal --sandbox wsl2
 claude-fix launch Work
 
 # 4. Everyday sandbox maintenance & opt-in single-folder mounting
-claude-fix sandbox status
+claude-fix sandbox status --probe
 claude-fix sandbox update
 claude-fix sandbox mount "C:\Projects\my-app"      # Supports --read-only
 claude-fix sandbox unmount "C:\Projects\my-app"
@@ -157,9 +161,9 @@ default=claude
 
 ---
 
-## 5. Phased Implementation Roadmap
+## 5. Implementation Milestones (Completed)
 
-- **Phase 0 — Feasibility Spike (`scripts/spike-wsl2.ps1`):** Validate automated distro creation (`claude-fix-sandbox`), `/etc/wsl.conf` enforcement (`automount=false`, `interop=false`), official Linux `claude-desktop` APT install, WSLg rendering, multi-profile `--user-data-dir`, persistent Electron keyring/login, and one-way `claude://` forwarding on Windows 10/11.
-- **Phase 1 — Provisioning & Diagnostics (`SandboxWsl.psm1`, `Doctor.psm1`, `Config.psm1`):** Implement `sandbox init|status|update|mount|unmount|remove`, backwards-compatible `config.json` sandbox schema, WSL2/mirrored-network diagnostics, and a `doctor` audit warning if a host Windows Claude Desktop install is `< 20.3155.2` or contains `umber-finch.bin`.
-- **Phase 2 — Shared C# Launcher, Router & Detector (`ConfigModels.cs`, `ProcessLauncher.cs`, `ProfileDetector.cs`, `Launcher`, `Router`, `Tray`):** Dispatch `sandboxMode: "wsl2"` profiles identically across launchers, `claude-router.exe`, and `claude-tray.exe`.
-- **Phase 3 — Setup Wizard, Uninstall & Tests (`Setup.psm1`, `uninstall.ps1`, Pester + C# tests):** Offer optional sandbox selection in `claude-fix setup`, preserve `claude-fix-sandbox` by default during uninstall (`-PurgeSandbox` opt-in), and add full CI test coverage.
+- [x] **Phase 0 — Feasibility Spike (`scripts/spike-wsl2.ps1`, PR #30):** Validated offline `.wsl` provisioning from Microsoft's `DistributionInfo.json` with SHA256 verification, hardened `/etc/wsl.conf` (`automount=false`, `interop=false`, `appendWindowsPath=false`, non-root `claude`), official Linux `claude-desktop` APT install, per-profile Wayland + `XDG_*` rendering, clipboard `xdg-open` sign-in bridge, and one-way `claude://` forwarding.
+- [x] **Phase 1 — Provisioning & Diagnostics (`SandboxWsl.psm1`, `Doctor.psm1`, `Config.psm1`, PR #31):** Implemented `sandbox init|status|update|mount|unmount|remove`, backwards-compatible `config.json` sandbox schema, WSL2/mirrored-network diagnostics, and host `umber-finch.bin` audit in `claude-fix doctor`.
+- [x] **Phase 2 — Shared C# Launcher, Router & Detector (`ConfigModels.cs`, `ProcessLauncher.cs`, `ProfileDetector.cs`, `Launcher`, `Router`, `Tray`, PR #32):** Wired direct-argv `wsl.exe --exec` launching, zero-cold-boot batched WSL2 detection, `[WSL2]` chooser/tray badges, and `claude-fix create --sandbox wsl2`.
+- [x] **Phase 3 — Setup Wizard, Uninstall & Tests (`Setup.psm1`, `uninstall.ps1`, PR #33):** Added `claude-fix setup --sandbox wsl2`, safe `-PurgeSandbox` / `--purge-sandbox` handling (preserving `<InstallRoot>\sandbox` by default), and Pester + C# unit tests.
