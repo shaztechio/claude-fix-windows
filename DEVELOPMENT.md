@@ -3,6 +3,7 @@
 Technical specification, Windows internals, local testing, and release verification for `claude-fix-windows`.
 
 - Looking to install and use `claude-fix`? See [README.md](README.md).
+- Looking for WSL2 sandboxing & Umber Finch isolation details? See [docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md).
 - See [PLAN.md](PLAN.md) for the phased implementation plan and CLI contract.
 - See [SECURITY.md](SECURITY.md) for security controls and hardening notes.
 - See [AGENTS.md](AGENTS.md) for contributor and coding-agent rules.
@@ -21,10 +22,10 @@ flowchart TD
     end
 
     subgraph Control["2. claude-fix Runtime & Control Plane (.claude-fix)"]
-        Launcher["Per-Profile Launcher WinExe (launchers/claude-slug.exe + .ico)"]
+        Launcher["Per-Profile Launcher WinExe (launchers/claude-slug.exe + .ico + https:// URL Bridge)"]
         Router["OAuth Router WinExe (claude-router.exe + WinForms PickerForm)"]
         TrayExe["Unified Tray Switcher (claude-tray.exe)"]
-        PsCli["PowerShell Control Plane (claude-fix.ps1 + 12 .psm1 modules)"]
+        PsCli["PowerShell Control Plane (claude-fix.ps1 + 13 .psm1 modules)"]
         Shims["Claude Code CLI Shims (bin/claude-slug.cmd & .ps1)"]
     end
 
@@ -34,9 +35,10 @@ flowchart TD
         Registry["HKCU Registry (ProgID ClaudeFix.Router, Classes/claude, Run, User PATH)"]
     end
 
-    subgraph Targets["4. Official Apps (Unmodified) & Isolated Storage"]
+    subgraph Targets["4. Official Apps (Unmodified), Isolated Storage & Optional WSL2 Sandbox"]
         ClaudeDesktop["Official Claude Desktop (MSIX claude-desktop.exe / Legacy)"]
         Profiles["Isolated Profiles (%APPDATA%/Claude-Profiles/slug — lockfile, DPAPI, MCP)"]
+        WslSandbox["Optional WSL2 Sandbox (claude-fix-sandbox: Linux Claude, GNOME Keyring, Private FIFO, WSLg)"]
         ClaudeCode["Paired Claude Code CLI (Resolved claude.exe + CLAUDE_CONFIG_DIR)"]
     end
 
@@ -53,6 +55,7 @@ flowchart TD
     PsCli --> State
     PsCli --> Registry
     PsCli -.->|"export / import .zip"| Profiles
+    PsCli -.->|"sandbox init / update / mount"| WslSandbox
 
     Launcher --> SharedCS
     Router --> SharedCS
@@ -62,6 +65,9 @@ flowchart TD
 
     SharedCS -->|"Win32 args + AUMID + tray icon"| ClaudeDesktop
     SharedCS -.->|"lockfile probe"| Profiles
+    SharedCS -->|"wsl.exe --exec (--url-bridge / claude://)"| WslSandbox
+    WslSandbox -.->|"Validated https:// only (FIFO -> stdout)"| Launcher
+    Launcher -.->|"Default Windows Browser"| Browser
     ClaudeDesktop -->|"--user-data-dir & second-instance"| Profiles
     Shims -->|"CLAUDE_CONFIG_DIR"| ClaudeCode
 ```
@@ -107,6 +113,23 @@ The router launches Claude Desktop with the target profile's `--user-data-dir` (
 ```
 
 Arguments are passed from C# using strict Win32 command-line escaping (never through `.cmd`/`.bat` parsing). Because Electron's `requestSingleInstanceLock()` is keyed to the user data directory, the brief secondary process hands the `claude://` URL to that specific profile window via Electron's `second-instance` event and exits. Other running profiles remain untouched.
+
+---
+
+## Architecture: WSL2 Sandbox & One-Way `https://` Host Browser Bridge
+
+For users who want OS-level isolation on Windows 10/11 (Home, Pro, Enterprise, and Education), `claude-fix-windows` provisions a dedicated `claude-fix-sandbox` WSL2 Linux distro (`src/PowerShell/SandboxWsl.psm1`) with `/etc/wsl.conf` hardened to `automount=false`, `interop=false`, `appendWindowsPath=false`, `systemd=true`, and non-root `default=claude`, running Anthropic's official Linux `claude-desktop` via WSLg.
+
+- **Direct-argv invocation (`wsl.exe --exec`):** Both `Launcher/Program.cs` and `Router/Program.cs` invoke `/usr/local/bin/claude-fix-launch` via `ProcessLauncher.BuildWslSandboxArguments` (zero shell interpolation, strict slug & `claude://` validation).
+- **One-way `https://`-only Host Browser Bridge (keeps `interop=false` locked):**
+  - Primary profile launches pass `--url-bridge`, creating a per-PID `chmod 600` FIFO (`/run/user/<uid>/claude-fix-url-$$.fifo`) held read-write on fd `3` and relayed to `wsl.exe` stdout while `claude-desktop`'s stdout/stderr go to `/dev/null` (and fd `3` is closed in `claude-desktop`).
+  - `/usr/local/bin/xdg-open` writes `__CLAUDE_FIX_OPEN_URL__:<https-url>` to `CLAUDE_FIX_URL_FIFO` (falling back to `wl-copy`/`xclip` + Zenity if launched outside `claude-<slug>.exe`).
+  - `Launcher/Program.cs` (`RunWslHttpsUrlBridgeLoop`) reads stdout silently while Claude is open, validates each line with `ProcessLauncher.TryExtractOpenUrlFromBridgeLine` / `IsValidExternalHttpsUrl` (strictly `https://` only, max 4 KB, rejecting `http://`, `file://`, `ms-*`, UNC paths, quotes, angle brackets, backticks, whitespace, and control chars), rate-limits opens to 1/sec, and launches the Windows default browser (`UseShellExecute = true`).
+  - When sign-in finishes in the Windows browser, `claude-router.exe` forwards the `claude://` callback one-way back into WSL2 (`--url-bridge` omitted).
+- **Headless GNOME Keyring & Wayland rendering:** `claude-fix-launch` checks `busctl` for an already-unlocked `org.freedesktop.secrets` collection before setting per-profile `XDG_*` dirs, unlocks `gnome-keyring-daemon` non-interactively via `~/.claude-profiles/.keyring-pass` (`chmod 600`) when locked/stopped, and launches with `--password-store=gnome-libsecret` and `--ozone-platform=wayland`.
+- **Zero-cold-boot running detection:** `ProfileDetector.GetWslRunningProfileMap` checks `wsl.exe --list --running --quiet` before issuing a single batched `/usr/local/bin/claude-fix-status` probe, avoiding waking a stopped WSL2 VM during `list`, `tray`, or `claude-router.exe` runs.
+
+See [docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md) for the full threat model, sequence diagram, and everyday commands.
 
 ---
 

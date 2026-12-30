@@ -122,7 +122,8 @@ namespace ClaudeFix.Launcher
                 }
 
                 Stopwatch postLaunchWatch = Stopwatch.StartNew();
-                Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, profile, claudeUri);
+                bool useWslUrlBridge = profile.IsWslSandbox && string.IsNullOrEmpty(claudeUri);
+                Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, profile, claudeUri, useWslUrlBridge);
                 if (proc == null)
                 {
                     ShowError(
@@ -131,6 +132,15 @@ namespace ClaudeFix.Launcher
                             : "Failed to start Claude Desktop at '" + claudeExe + "'.",
                         silentErrors);
                     return 5;
+                }
+
+                if (useWslUrlBridge)
+                {
+                    // Stay attached quietly to wsl.exe stdout while Claude Desktop is open,
+                    // opening strictly validated https:// URLs in the Windows default browser
+                    // while keeping WSL2 interop=false completely locked.
+                    RunWslHttpsUrlBridgeLoop(proc);
+                    return 0;
                 }
 
                 if (!profile.IsWslSandbox)
@@ -302,6 +312,54 @@ namespace ClaudeFix.Launcher
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// Reads strictly validated https:// URL directives emitted by /usr/local/bin/claude-fix-launch
+        /// and opens them in the Windows default browser (rate-limited to 1 open/sec).
+        /// </summary>
+        private static void RunWslHttpsUrlBridgeLoop(Process wslProcess)
+        {
+            const long MinIntervalMs = 1000;
+            Stopwatch rateWatch = Stopwatch.StartNew();
+            long lastOpenMs = -MinIntervalMs;
+
+            try
+            {
+                string line;
+                while ((line = wslProcess.StandardOutput.ReadLine()) != null)
+                {
+                    string url = ProcessLauncher.TryExtractOpenUrlFromBridgeLine(line);
+                    if (string.IsNullOrEmpty(url))
+                    {
+                        continue;
+                    }
+
+                    long nowMs = rateWatch.ElapsedMilliseconds;
+                    if ((nowMs - lastOpenMs) < MinIntervalMs)
+                    {
+                        continue;
+                    }
+                    lastOpenMs = nowMs;
+
+                    try
+                    {
+                        ProcessStartInfo openPsi = new ProcessStartInfo(url);
+                        openPsi.UseShellExecute = true;
+                        Process.Start(openPsi);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                try { wslProcess.Dispose(); } catch { }
+            }
         }
 
         private static void ShowError(string message, bool silent)

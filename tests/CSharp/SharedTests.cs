@@ -65,6 +65,7 @@ namespace ClaudeFix.Tests
             Run("WSL2 sandbox config round-trips via JsonStore and validates distro/user names", TestWslSandboxConfigRoundTrip);
             Run("BuildWslSandboxArguments builds direct --exec argv safely and rejects unsafe inputs", TestWslSandboxLaunchArguments);
             Run("ProfileDetector.ParseWslStatusOutput parses running/lock flags and strips UTF-16 NULs", TestWslStatusParser);
+            Run("WSL2 https:// URL bridge validates safe HTTPS URLs and blocks unsafe schemes/chars", TestWslHttpsUrlBridge);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -569,6 +570,32 @@ namespace ClaudeFix.Tests
             AssertTrue(map["personal"].LockfileExists, "personal lockfile");
             AssertTrue(!map["client"].IsRunning, "client stopped");
             AssertTrue(!map["client"].LockfileExists, "client no lockfile");
+        }
+
+        private static void TestWslHttpsUrlBridge()
+        {
+            string goodUrl = "https://claude.ai/login?returnTo=%2Fapp&state=abc123";
+            AssertTrue(ProcessLauncher.IsValidExternalHttpsUrl(goodUrl), "Valid HTTPS login URL");
+            AssertEqual(goodUrl, ProcessLauncher.TryExtractOpenUrlFromBridgeLine(ProcessLauncher.WslOpenUrlPrefix + goodUrl), "Extract valid bridge line");
+            AssertEqual(goodUrl, ProcessLauncher.TryExtractOpenUrlFromBridgeLine("\uFEFF" + ProcessLauncher.WslOpenUrlPrefix + goodUrl + "\r\n"), "Extract with BOM/CRLF");
+
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("http://claude.ai/login"), "Reject plain http://");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("file:///C:/Windows/System32/calc.exe"), "Reject file://");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("ms-msdt:/id"), "Reject ms-msdt:");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl(@"\\evil\share\payload.exe"), "Reject UNC path");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai/login --evil"), "Reject whitespace");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai/login\"bad"), "Reject double quote");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai/<script>"), "Reject angle brackets");
+            AssertTrue(ProcessLauncher.TryExtractOpenUrlFromBridgeLine("normal log line https://claude.ai") == null, "Ignore non-bridge stdout");
+            AssertTrue(ProcessLauncher.TryExtractOpenUrlFromBridgeLine(ProcessLauncher.WslOpenUrlPrefix + "file:///etc/passwd") == null, "Reject non-HTTPS bridge line");
+
+            string bridgeArgs = ProcessLauncher.BuildWslSandboxArguments("claude-fix-sandbox", "claude", "work", null, true);
+            AssertEqual("-d claude-fix-sandbox -u claude --exec /usr/local/bin/claude-fix-launch --url-bridge work", bridgeArgs, "Bridge launch args");
+
+            ClaudeFixConfig cfg = new ClaudeFixConfig { Sandbox = new SandboxConfig { WslDistroName = "claude-fix-sandbox", WslUser = "claude" } };
+            ProfileConfig prof = new ProfileConfig { Name = "Work", Slug = "work", SandboxMode = "wsl2" };
+            ProcessStartInfo psi = ProcessLauncher.CreateWslStartInfo(@"C:\Windows\System32\wsl.exe", cfg, prof, null, true);
+            AssertEqual(true, psi.RedirectStandardOutput, "Bridge enables RedirectStandardOutput");
         }
     }
 }
