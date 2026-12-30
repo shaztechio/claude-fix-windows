@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
 # SPDX-License-Identifier: MIT
 
 <#
@@ -9,7 +9,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler')) {
+foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler', 'SandboxWsl')) {
     if (-not (Get-Module -Name $siblingModule)) {
         Import-Module (Join-Path $PSScriptRoot ($siblingModule + '.psm1')) -Global
     }
@@ -236,6 +236,12 @@ function Invoke-ClaudeFixDoctor {
         [AllowNull()]
         [string]$UserPathValue = $null,
 
+        [AllowNull()]
+        [object]$HostAuditInfo = $null,
+
+        [AllowNull()]
+        [object]$WslSandboxInfo = $null,
+
         [string]$UserProfile = $env:USERPROFILE
     )
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
@@ -441,6 +447,70 @@ function Invoke-ClaudeFixDoctor {
                         -Status 'Pass' `
                         -Message ("Config {0} ({1} profile(s), {2} running)." -f $configState, $profileCount, $runningCount))) | Out-Null
         }
+    }
+
+    # 7. Host Claude Desktop privacy audit (umber-finch.bin check)
+    $hostAudit = if ($null -ne $HostAuditInfo) { $HostAuditInfo } else { Get-HostClaudeUmberFinchAudit }
+    if ($null -ne $hostAudit -and $hostAudit.UmberFinchFound) {
+        $checks.Add((ConvertTo-DoctorCheckResult `
+                    -Name 'Host Privacy Audit' `
+                    -Status 'Warn' `
+                    -Message ("Detected umber-finch.bin in host Claude Desktop package: {0}" -f (@($hostAudit.AffectedPaths) -join ', ')) `
+                    -Remediation 'Update Claude Desktop to v20.3155.2+ or isolate Claude Desktop in WSL2 ("claude-fix sandbox init").')) | Out-Null
+    }
+    else {
+        $checks.Add((ConvertTo-DoctorCheckResult `
+                    -Name 'Host Privacy Audit' `
+                    -Status 'Pass' `
+                    -Message 'No umber-finch.bin telemetry module detected in host Claude Desktop packages.')) | Out-Null
+    }
+
+    # 8. WSL2 Sandbox readiness & .wslconfig privacy check
+    $hasSandboxConfigured = ($null -ne $config -and (
+            ($config.PSObject.Properties['sandbox'] -and $null -ne $config.sandbox) -or
+            (@($config.profiles | Where-Object { $null -ne $_ -and [string]::Equals([string]$_.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0)
+        ))
+    if ($null -ne $WslSandboxInfo -or $hasSandboxConfigured) {
+        $sbInfo = if ($null -ne $WslSandboxInfo) {
+            $WslSandboxInfo
+        }
+        else {
+            Get-ClaudeFixWslSandboxStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+        }
+        if (-not $sbInfo.WslAvailable) {
+            $checks.Add((ConvertTo-DoctorCheckResult `
+                        -Name 'WSL2 Sandbox' `
+                        -Status 'Warn' `
+                        -Message 'WSL2 sandbox is configured, but wsl.exe was not found.' `
+                        -Remediation 'Install WSL2 via "wsl --install --no-distribution" and reboot.')) | Out-Null
+        }
+        elseif (-not $sbInfo.DistroExists) {
+            $checks.Add((ConvertTo-DoctorCheckResult `
+                        -Name 'WSL2 Sandbox' `
+                        -Status 'Warn' `
+                        -Message ("Configured sandbox distro '{0}' was not found in WSL." -f $sbInfo.DistroName) `
+                        -Remediation 'Run "claude-fix sandbox init" to provision the isolated WSL2 distro.')) | Out-Null
+        }
+        elseif ($null -ne $sbInfo.WslConfig -and $sbInfo.WslConfig.IsMirrored) {
+            $checks.Add((ConvertTo-DoctorCheckResult `
+                        -Name 'WSL2 Sandbox' `
+                        -Status 'Warn' `
+                        -Message ("Sandbox distro '{0}' is ready, but %USERPROFILE%\.wslconfig sets networkingMode=mirrored (shares host ports with WSL2)." -f $sbInfo.DistroName) `
+                        -Remediation 'Remove networkingMode=mirrored (or set networkingMode=nat) in %USERPROFILE%\.wslconfig and run "wsl --shutdown".')) | Out-Null
+        }
+        else {
+            $runLabel = if ($sbInfo.DistroRunning) { 'running' } else { 'stopped' }
+            $checks.Add((ConvertTo-DoctorCheckResult `
+                        -Name 'WSL2 Sandbox' `
+                        -Status 'Pass' `
+                        -Message ("Sandbox distro '{0}' is ready ({1}, networkingMode={2})." -f $sbInfo.DistroName, $runLabel, $sbInfo.WslConfig.NetworkingMode))) | Out-Null
+        }
+    }
+    else {
+        $checks.Add((ConvertTo-DoctorCheckResult `
+                    -Name 'WSL2 Sandbox' `
+                    -Status 'Pass' `
+                    -Message 'Not initialized (optional; run "claude-fix sandbox init" to isolate Claude Desktop in WSL2).')) | Out-Null
     }
 
     $passed = @($checks | Where-Object { $_.Status -eq 'Pass' }).Count

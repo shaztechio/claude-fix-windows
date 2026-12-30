@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
 # SPDX-License-Identifier: MIT
 
 <#
@@ -42,6 +42,7 @@ Import-Module (Join-Path $script:ModuleRoot 'ProfileArchive.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Registry.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Tray.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Setup.psm1') -Force
+Import-Module (Join-Path $script:ModuleRoot 'SandboxWsl.psm1') -Force
 
 function Get-ClaudeFixUsageText {
     return @"
@@ -116,6 +117,15 @@ Available Commands:
     --rebuild               Recompile claude-tray.exe before starting
     --keep-in-taskbar       Keep closed (hidden-to-tray) profiles minimized in taskbar (default)
     --no-keep-in-taskbar    Allow closed profiles to hide completely into system tray
+  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | status | update | mount | unmount | remove
+    --distro-name <Name>    Custom claude-fix-* WSL2 distro name (default: claude-fix-sandbox)
+    --base-distro <Name>    Base WSL distribution to install (default: Ubuntu-24.04)
+    --rootfs <Path>         Local .wsl or .tar.gz image path (offline init)
+    --skip-claude-install   Provision locked-down WSL2 distro without installing claude-desktop
+    --probe                 With status, run live isolation probes inside the WSL2 distro
+    --mount-name <Name>     Custom folder name under /home/claude/workspace/<Name> (with mount)
+    --read-only             Mount the shared host folder read-only (with mount)
+    --keep-cache            Keep cached .wsl image file when removing sandbox (with remove)
   config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims (use "default" to clear)
     --cli-path <Path>       Explicit path to Claude Code CLI executable
   clean                   Remove all claude-fix artifacts, shortcuts, PATH entry, and restore registry
@@ -130,7 +140,7 @@ Available Commands:
   version                 Show version information
 
 Global Options:
-  --json                  Output structured JSON (supported by doctor, list, status, rename, export, import, tray)
+  --json                  Output structured JSON (supported by doctor, list, status, rename, export, import, tray, sandbox)
   --install-root <Path>   Override installation root (default: %USERPROFILE%\.claude-fix)
   --profiles-root <Path>  Override profiles root (default: %APPDATA%\Claude-Profiles)
 "@
@@ -174,6 +184,14 @@ function ConvertFrom-CliArgumentList {
     $noKeepInTaskbar = $false
     $keepDataDir = $false
     $keepIcon = $false
+    $distroName = ''
+    $baseDistro = ''
+    $rootfsPath = ''
+    $mountName = ''
+    $readOnly = $false
+    $skipClaudeInstall = $false
+    $keepCache = $false
+    $probe = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
     $desktopDir = [System.Environment]::GetFolderPath('Desktop')
     $positional = New-Object 'System.Collections.Generic.List[string]'
@@ -242,6 +260,34 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--keep-icon|-KeepIcon)$' {
                 $keepIcon = $true
+            }
+            '^(--read-only|-ReadOnly)$' {
+                $readOnly = $true
+            }
+            '^(--skip-claude-install|-SkipClaudeInstall)$' {
+                $skipClaudeInstall = $true
+            }
+            '^(--keep-cache|-KeepCache)$' {
+                $keepCache = $true
+            }
+            '^(--probe|-Probe)$' {
+                $probe = $true
+            }
+            '^(--distro-name|-DistroName)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --distro-name requires a claude-fix-* distro name.' }
+                $i++; $distroName = $argList[$i]
+            }
+            '^(--base-distro|-BaseDistro)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --base-distro requires a WSL distribution name.' }
+                $i++; $baseDistro = $argList[$i]
+            }
+            '^(--rootfs|-Rootfs)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --rootfs requires a file path.' }
+                $i++; $rootfsPath = $argList[$i]
+            }
+            '^(--mount-name|-MountName)$' {
+                if (($i + 1) -ge $argList.Count) { throw 'Option --mount-name requires a mount folder name.' }
+                $i++; $mountName = $argList[$i]
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
@@ -330,6 +376,14 @@ function ConvertFrom-CliArgumentList {
         NoKeepInTaskbar     = $noKeepInTaskbar
         KeepDataDir         = $keepDataDir
         KeepIcon            = $keepIcon
+        DistroName          = $distroName
+        BaseDistro          = $baseDistro
+        RootfsPath          = $rootfsPath
+        MountName           = $mountName
+        ReadOnly            = $readOnly
+        SkipClaudeInstall   = $skipClaudeInstall
+        KeepCache           = $keepCache
+        Probe               = $probe
         StartMenuDir        = $startMenuDir
         DesktopDir          = $desktopDir
         Positional          = @($positional.ToArray())
@@ -1109,6 +1163,139 @@ function Invoke-ClaudeFixCli {
                     }
                     default {
                         Write-Host 'Usage: claude-fix tray <start|stop|status|autostart <on|off>> [--rebuild] [--keep-in-taskbar|--no-keep-in-taskbar]' -ForegroundColor Yellow
+                        return 2
+                    }
+                }
+            }
+            catch {
+                Write-Error $_.Exception.Message -ErrorAction Continue
+                return 1
+            }
+        }
+        'sandbox' {
+            if ($opts.Positional.Count -eq 0) {
+                Write-Host 'Usage: claude-fix sandbox <init|status|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                return 2
+            }
+            $sbAction = $opts.Positional[0].Trim().ToLowerInvariant()
+            try {
+                switch ($sbAction) {
+                    'init' {
+                        $initParams = @{
+                            InstallRoot       = $paths.InstallRoot
+                            ProfilesRoot      = $paths.ProfilesRoot
+                            SkipClaudeInstall = [bool]$opts.SkipClaudeInstall
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($opts.DistroName)) { $initParams['DistroName'] = $opts.DistroName }
+                        if (-not [string]::IsNullOrWhiteSpace($opts.BaseDistro)) { $initParams['BaseDistro'] = $opts.BaseDistro }
+                        if (-not [string]::IsNullOrWhiteSpace($opts.RootfsPath)) { $initParams['RootfsPath'] = $opts.RootfsPath }
+
+                        $res = Initialize-ClaudeFixWslSandbox @initParams
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host ("Initialized WSL2 sandbox distro '{0}' (user: {1})." -f $res.DistroName, $res.LinuxUser) -ForegroundColor Green
+                        if ($null -ne $res.Isolation -and $res.Isolation.Success) {
+                            foreach ($chk in @($res.Isolation.Checks)) {
+                                $tag = if ($chk.Pass) { '[PASS]' } else { '[FAIL]' }
+                                Write-Host ("  {0} {1}: {2}" -f $tag, $chk.Name, $chk.Value)
+                            }
+                        }
+                        if ($null -ne $res.WslConfig -and $res.WslConfig.IsMirrored) {
+                            Write-Warning 'Detected networkingMode=mirrored in %USERPROFILE%\.wslconfig. Remove it (or set networkingMode=nat) and run "wsl --shutdown" to block host port visibility.'
+                        }
+                        return 0
+                    }
+                    'status' {
+                        $st = Get-ClaudeFixWslSandboxStatus `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -ProbeIsolation:$opts.Probe
+                        if ($opts.AsJson) {
+                            Write-Output ($st | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host 'claude-fix WSL2 Sandbox Status'
+                        Write-Host ('  Configured:     {0}' -f $st.Configured)
+                        Write-Host ('  WSL Available:  {0}' -f $st.WslAvailable)
+                        Write-Host ('  Distro:         {0} (Exists={1}, Running={2})' -f $st.DistroName, $st.DistroExists, $st.DistroRunning)
+                        Write-Host ('  Networking:     {0}' -f $st.WslConfig.NetworkingMode)
+                        if ($st.WslConfig.IsMirrored) {
+                            Write-Warning 'networkingMode=mirrored exposes host Windows ports to WSL2. Switch to NAT in %USERPROFILE%\.wslconfig for strict isolation.'
+                        }
+                        Write-Host ('  Mounts:         {0}' -f @($st.Mounts).Count)
+                        foreach ($m in @($st.Mounts)) {
+                            $roTag = if ($m.readOnly) { ' [ro]' } else { ' [rw]' }
+                            Write-Host ('    - {0} -> {1}{2}' -f $m.hostPath, $m.guestPath, $roTag)
+                        }
+                        if ($null -ne $st.Isolation -and $st.Isolation.Success) {
+                            Write-Host '  Isolation Probes:'
+                            foreach ($chk in @($st.Isolation.Checks)) {
+                                $tag = if ($chk.Pass) { '[PASS]' } else { '[FAIL]' }
+                                Write-Host ("    {0} {1}: {2}" -f $tag, $chk.Name, $chk.Value)
+                            }
+                        }
+                        return 0
+                    }
+                    'update' {
+                        $res = Update-ClaudeFixWslSandbox -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host ("Updated WSL2 sandbox '{0}' (Linux claude-desktop {1})." -f $res.DistroName, $res.ClaudeVersion) -ForegroundColor Green
+                        return 0
+                    }
+                    'mount' {
+                        if ($opts.Positional.Count -lt 2) {
+                            Write-Host 'Usage: claude-fix sandbox mount <HostFolderPath> [--mount-name <Name>] [--read-only]' -ForegroundColor Yellow
+                            return 2
+                        }
+                        $entry = Mount-ClaudeFixWslFolder `
+                            -HostPath $opts.Positional[1] `
+                            -MountName $opts.MountName `
+                            -ReadOnly:$opts.ReadOnly `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot
+                        if ($opts.AsJson) {
+                            Write-Output ($entry | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        $modeStr = if ($entry.readOnly) { 'read-only' } else { 'read-write' }
+                        Write-Host ("Mounted '{0}' -> '{1}' ({2})." -f $entry.hostPath, $entry.guestPath, $modeStr) -ForegroundColor Green
+                        return 0
+                    }
+                    'unmount' {
+                        if ($opts.Positional.Count -lt 2) {
+                            Write-Host 'Usage: claude-fix sandbox unmount <MountName|HostPath|GuestPath>' -ForegroundColor Yellow
+                            return 2
+                        }
+                        $res = Dismount-ClaudeFixWslFolder `
+                            -MountNameOrPath $opts.Positional[1] `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host ("Unmounted '{0}' from '{1}'." -f $res.GuestPath, $res.DistroName) -ForegroundColor Green
+                        return 0
+                    }
+                    'remove' {
+                        $res = Remove-ClaudeFixWslSandbox `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -KeepCache:$opts.KeepCache
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host ("Removed WSL2 sandbox '{0}' (Unregistered={1})." -f $res.DistroName, $res.Unregistered) -ForegroundColor Green
+                        return 0
+                    }
+                    default {
+                        Write-Host 'Usage: claude-fix sandbox <init|status|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
                         return 2
                     }
                 }
