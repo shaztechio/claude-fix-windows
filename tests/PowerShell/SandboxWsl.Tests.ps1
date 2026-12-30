@@ -43,9 +43,10 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
 
     It 'generates production launcher, status probe, and HTTP(S)-only xdg-open scripts' {
         $launcher = Get-WslSandboxLauncherScriptContent
-        $launcher | Should -Match '\$HOME/\.claude-profiles/\$slug'
+        $launcher | Should -Match '\$profiles_root/\$slug'
         $launcher | Should -Match 'XDG_CONFIG_HOME='
-        $launcher | Should -Match '--password-store=basic'
+        $launcher | Should -Match 'gnome-keyring-daemon'
+        $launcher | Should -Match '--password-store=gnome-libsecret'
         $launcher | Should -Match '--ozone-platform=wayland'
         ($launcher.IndexOf("`r") -lt 0) | Should -BeTrue
 

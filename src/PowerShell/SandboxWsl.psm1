@@ -98,7 +98,33 @@ function Get-WslSandboxLauncherScriptContent {
         '  echo "Invalid slug: $slug" >&2',
         '  exit 2',
         'fi',
-        'profile_dir="$HOME/.claude-profiles/$slug"',
+        'uid="$(id -u)"',
+        'if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$uid" ]]; then',
+        '  export XDG_RUNTIME_DIR="/run/user/$uid"',
+        'fi',
+        'if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "/run/user/$uid/bus" ]]; then',
+        '  export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"',
+        'fi',
+        'profiles_root="$HOME/.claude-profiles"',
+        'mkdir -p "$profiles_root"',
+        'chmod 700 "$profiles_root"',
+        'if command -v gnome-keyring-daemon >/dev/null 2>&1; then',
+        '  keyring_unlocked=0',
+        '  if command -v busctl >/dev/null 2>&1; then',
+        '    if [[ "$(busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null || true)" == "b false" ]]; then',
+        '      keyring_unlocked=1',
+        '    fi',
+        '  fi',
+        '  if [[ "$keyring_unlocked" -eq 0 ]]; then',
+        '    keyfile="$profiles_root/.keyring-pass"',
+        '    if [[ ! -f "$keyfile" ]]; then',
+        '      (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$keyfile")',
+        '      chmod 600 "$keyfile"',
+        '    fi',
+        '    printf "%s\n" "$(cat "$keyfile")" | gnome-keyring-daemon --replace --unlock --components=secrets --daemonize >/dev/null 2>&1 || true',
+        '  fi',
+        'fi',
+        'profile_dir="$profiles_root/$slug"',
         'xdg_root="$profile_dir/xdg"',
         'mkdir -p "$profile_dir" "$xdg_root/config" "$xdg_root/cache" "$xdg_root/data"',
         'chmod 700 "$profile_dir"',
@@ -122,7 +148,7 @@ function Get-WslSandboxLauncherScriptContent {
         '  echo "claude-desktop binary is not installed in this distro." >&2',
         '  exit 127',
         'fi',
-        'extra_flags=(--password-store=basic)',
+        'extra_flags=(--password-store=gnome-libsecret)',
         'if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then',
         '  extra_flags+=(--ozone-platform=wayland --enable-features=UseOzonePlatform)',
         'fi',
@@ -720,7 +746,7 @@ function Invoke-WslSandboxIsolationProbe {
         'if echo "$PATH" | grep -qi "/mnt/"; then echo "WIN_PATH=EXPOSED"; else echo "WIN_PATH=BLOCKED"; fi',
         'if [[ -d /mnt/wslg ]]; then echo "WSLG=AVAILABLE"; else echo "WSLG=MISSING"; fi',
         'if command -v claude-desktop >/dev/null 2>&1; then echo "CLAUDE_BIN=$(command -v claude-desktop)"; else echo "CLAUDE_BIN=MISSING"; fi',
-        'dpkg-query -W -f="CLAUDE_VER=${Version}\n" claude-desktop 2>/dev/null || echo "CLAUDE_VER=none"'
+        'dpkg-query -W -f=''CLAUDE_VER=${Version}\n'' claude-desktop 2>/dev/null || echo "CLAUDE_VER=none"'
     ) -join "`n"
 
     $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', $LinuxUser, '--', 'bash', '-s') -StandardInput $probeScript -TimeoutMs 60000
@@ -904,7 +930,7 @@ function Initialize-ClaudeFixWslSandbox {
             'set -euo pipefail',
             'export DEBIAN_FRONTEND=noninteractive',
             'apt-get update -qq',
-            'apt-get install -y -qq ca-certificates curl gnupg libsecret-1-0 gnome-keyring dbus-x11 wl-clipboard xclip zenity',
+            'apt-get install -y -qq ca-certificates curl gnupg libsecret-1-0 libsecret-tools gnome-keyring dbus-x11 wl-clipboard xclip zenity',
             'install -d -m 0755 /usr/share/keyrings',
             'curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc',
             'echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list',
@@ -964,8 +990,9 @@ function Update-ClaudeFixWslSandbox {
         'set -euo pipefail',
         'export DEBIAN_FRONTEND=noninteractive',
         'apt-get update -qq',
+        'apt-get install -y -qq libsecret-tools gnome-keyring',
         'apt-get install -y --only-upgrade claude-desktop || apt-get install -y claude-desktop',
-        'dpkg-query -W -f="${Version}\n" claude-desktop'
+        'dpkg-query -W -f=''${Version}\n'' claude-desktop'
     ) -join "`n"
     $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput $updateScript -TimeoutMs 300000
     if (-not $res.Success) {
