@@ -92,6 +92,76 @@ namespace ClaudeFix.Shared
         }
 
         public const int MaxClaudeUriLength = 16384;
+        public const int MaxExternalHttpsUrlLength = 4096;
+        public const string WslOpenUrlPrefix = "__CLAUDE_FIX_OPEN_URL__:";
+
+        /// <summary>
+        /// Strictly validates an external https:// URL sent from the WSL2 sandbox URL bridge.
+        /// Only well-formed https:// URLs without whitespace, quotes, angle brackets, backticks,
+        /// or control characters are permitted (never file://, http://, ms-*, or local paths).
+        /// </summary>
+        public static bool IsValidExternalHttpsUrl(string candidate)
+        {
+            if (string.IsNullOrEmpty(candidate) || candidate.Length > MaxExternalHttpsUrlLength)
+            {
+                return false;
+            }
+
+            if (!candidate.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < candidate.Length; i++)
+            {
+                char c = candidate[i];
+                if (c <= 0x1F || (c >= 0x7F && c <= 0x9F) ||
+                    c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' ||
+                    char.IsWhiteSpace(c))
+                {
+                    return false;
+                }
+            }
+
+            Uri parsed;
+            if (!Uri.TryCreate(candidate, UriKind.Absolute, out parsed))
+            {
+                return false;
+            }
+
+            if (!string.Equals(parsed.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(parsed.Host) || parsed.HostNameType == UriHostNameType.Unknown)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Extracts and validates an external https:// URL from a bridge stdout line.
+        /// Returns null if the line is not a bridge directive or fails validation.
+        /// </summary>
+        public static string TryExtractOpenUrlFromBridgeLine(string line)
+        {
+            if (string.IsNullOrEmpty(line))
+            {
+                return null;
+            }
+
+            string cleaned = line.Replace("\0", string.Empty).Replace("\uFEFF", string.Empty).Trim();
+            if (!cleaned.StartsWith(WslOpenUrlPrefix, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            string url = cleaned.Substring(WslOpenUrlPrefix.Length).Trim();
+            return IsValidExternalHttpsUrl(url) ? url : null;
+        }
 
         /// <summary>
         /// Strictly validates a claude:// deep-link URI (SEC-W1, SEC-16).
@@ -216,6 +286,15 @@ namespace ClaudeFix.Shared
         /// </summary>
         public static string BuildWslSandboxArguments(string distroName, string linuxUser, string profileSlug, string claudeUri)
         {
+            return BuildWslSandboxArguments(distroName, linuxUser, profileSlug, claudeUri, false);
+        }
+
+        /// <summary>
+        /// Builds direct-argv wsl.exe --exec arguments for launching a WSL2-sandboxed profile,
+        /// optionally enabling the one-way https:// host browser URL bridge (--url-bridge).
+        /// </summary>
+        public static string BuildWslSandboxArguments(string distroName, string linuxUser, string profileSlug, string claudeUri, bool enableUrlBridge)
+        {
             string effectiveDistro = string.IsNullOrWhiteSpace(distroName) ? "claude-fix-sandbox" : distroName.Trim();
             string effectiveUser = string.IsNullOrWhiteSpace(linuxUser) ? "claude" : linuxUser.Trim();
 
@@ -232,9 +311,10 @@ namespace ClaudeFix.Shared
                 throw new ArgumentException("Invalid profile slug: " + profileSlug, "profileSlug");
             }
 
+            string bridgeFlag = enableUrlBridge ? "--url-bridge " : string.Empty;
             string baseArgs = "-d " + EscapeCommandLineArgument(effectiveDistro, false) +
                               " -u " + EscapeCommandLineArgument(effectiveUser, false) +
-                              " --exec /usr/local/bin/claude-fix-launch " + EscapeCommandLineArgument(profileSlug, false);
+                              " --exec /usr/local/bin/claude-fix-launch " + bridgeFlag + EscapeCommandLineArgument(profileSlug, false);
 
             if (string.IsNullOrEmpty(claudeUri))
             {
@@ -254,6 +334,15 @@ namespace ClaudeFix.Shared
         /// </summary>
         public static ProcessStartInfo CreateWslStartInfo(string wslExePath, ClaudeFixConfig config, ProfileConfig profile, string claudeUri)
         {
+            return CreateWslStartInfo(wslExePath, config, profile, claudeUri, false);
+        }
+
+        /// <summary>
+        /// Creates a ProcessStartInfo for launching a WSL2-sandboxed profile via wsl.exe --exec,
+        /// optionally enabling stdout redirection for the one-way https:// URL opener bridge.
+        /// </summary>
+        public static ProcessStartInfo CreateWslStartInfo(string wslExePath, ClaudeFixConfig config, ProfileConfig profile, string claudeUri, bool enableUrlBridge)
+        {
             if (string.IsNullOrWhiteSpace(wslExePath))
             {
                 throw new ArgumentException("wslExePath must not be empty.", "wslExePath");
@@ -272,10 +361,15 @@ namespace ClaudeFix.Shared
 
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = wslExePath;
-            psi.Arguments = BuildWslSandboxArguments(distro, linuxUser, profile.Slug, claudeUri);
+            psi.Arguments = BuildWslSandboxArguments(distro, linuxUser, profile.Slug, claudeUri, enableUrlBridge);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.EnvironmentVariables["WSL_UTF8"] = "1";
+            if (enableUrlBridge)
+            {
+                psi.RedirectStandardOutput = true;
+                psi.StandardOutputEncoding = new UTF8Encoding(false);
+            }
             return psi;
         }
 
@@ -283,6 +377,15 @@ namespace ClaudeFix.Shared
         /// Ensures required profile directories exist and spawns Claude Desktop (native or WSL2 sandbox).
         /// </summary>
         public static Process LaunchProfile(ClaudeFixConfig config, string executablePath, ProfileConfig profile, string claudeUri)
+        {
+            return LaunchProfile(config, executablePath, profile, claudeUri, false);
+        }
+
+        /// <summary>
+        /// Ensures required profile directories exist and spawns Claude Desktop (native or WSL2 sandbox),
+        /// optionally attaching the one-way https:// host browser URL bridge for WSL2 profiles.
+        /// </summary>
+        public static Process LaunchProfile(ClaudeFixConfig config, string executablePath, ProfileConfig profile, string claudeUri, bool enableWslUrlBridge)
         {
             if (profile == null)
             {
@@ -296,7 +399,7 @@ namespace ClaudeFix.Shared
                 {
                     throw new InvalidOperationException("wsl.exe was not found in System32. Install WSL2 before launching a WSL2-sandboxed profile.");
                 }
-                ProcessStartInfo wslPsi = CreateWslStartInfo(wslExe, config, profile, claudeUri);
+                ProcessStartInfo wslPsi = CreateWslStartInfo(wslExe, config, profile, claudeUri, enableWslUrlBridge);
                 return Process.Start(wslPsi);
             }
 

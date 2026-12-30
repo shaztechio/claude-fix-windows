@@ -48,6 +48,8 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         $launcher | Should -Match 'gnome-keyring-daemon'
         $launcher | Should -Match '--password-store=gnome-libsecret'
         $launcher | Should -Match '--ozone-platform=wayland'
+        $launcher | Should -Match '--url-bridge'
+        $launcher | Should -Match 'CLAUDE_FIX_URL_FIFO='
         ($launcher.IndexOf("`r") -lt 0) | Should -BeTrue
 
         $status = Get-WslSandboxStatusScriptContent
@@ -57,6 +59,7 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
 
         $xdg = Get-WslSandboxXdgOpenScriptContent
         $xdg | Should -Match '\^https\?://'
+        $xdg | Should -Match '__CLAUDE_FIX_OPEN_URL__:'
         $xdg | Should -Match 'wl-copy'
         $xdg | Should -Match 'zenity'
         ($xdg.IndexOf("`r") -lt 0) | Should -BeTrue
