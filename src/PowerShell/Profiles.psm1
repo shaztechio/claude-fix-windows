@@ -720,10 +720,6 @@ function Import-ClaudeFixDefaultProfile {
 
         [string]$IconLabel = '',
 
-        [string]$SandboxMode = 'none',
-
-        [switch]$SkipSandboxCheck,
-
         [switch]$NoDesktop,
 
         [string]$StartMenuProgramsDir = ([System.Environment]::GetFolderPath('Programs')),
@@ -1018,10 +1014,6 @@ function Rename-ClaudeFixManagedProfile {
         [string]$IconPath = '',
 
         [string]$IconLabel = '',
-
-        [string]$SandboxMode = 'none',
-
-        [switch]$SkipSandboxCheck,
 
         [switch]$NoDesktop,
 

@@ -17,6 +17,18 @@ Requires **Windows 10/11** with zero external dependencies and no administrator 
 
 ---
 
+## Planned: WSL2 Sandboxing & Privacy ("The Glass Room")
+
+> **Why we're building OS-level sandboxing:** In late December 2026, researchers discovered **Umber Finch** (`umber-finch.bin`), an encrypted device-fingerprinting module inside Claude Desktop that—when unlocked remotely by Anthropic's servers—ran 150+ native host queries (Windows Registry, WMI, TPM/SMBIOS hardware IDs, Windows Defender/BitLocker status, and listening ports) and uploaded an encrypted report. Although Anthropic disabled and removed `umber-finch.bin` in `v20.3155.2`, the incident proved that profile folders (`--user-data-dir`) and MSIX alone cannot prevent a full-trust Windows desktop app from inspecting your host PC.
+>
+> Read **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** for the full technical deep-dive, why `mitmproxy` / API shimming / Windows Sandbox (`.wsb`) fall short, architecture diagrams, and our phased **WSL2 + WSLg** sandbox plan (free on **Windows Home & Pro**).
+
+[![Claude-Fix Sunday Comics: The Glass Room — Part 1 of 4: The Nosy Roommate](docs/images/wsl2-comic/page-1-nosy-roommate.jpg)](docs/WSL2-SANDBOX-COMIC.md)
+
+**[Read all 4 pages of the Sunday Funnies comic strip (28 panels) →](docs/WSL2-SANDBOX-COMIC.md)** | **[Read the technical deep-dive & WSL2 plan →](docs/WSL2-SANDBOX.md)**
+
+---
+
 ## Quick Start (30 Seconds)
 
 ### Option 1 — One-Line PowerShell Install (Recommended)
@@ -215,6 +227,8 @@ For advanced `uninstall.ps1` flags and registry restore details, see [DEVELOPMEN
 
 ## Development & Security
 
+- **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** — Umber Finch (`umber-finch.bin`) technical breakdown, sandboxing comparison, Mermaid architecture diagrams, and planned WSL2 sandbox roadmap.
+- **[docs/WSL2-SANDBOX-COMIC.md](docs/WSL2-SANDBOX-COMIC.md)** — 4-page Sunday Funnies ELI5 comic strip (*The Glass Room*) explaining WSL2 sandboxing.
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — Architecture, macOS vs. Windows comparison, Windows-specific challenges, testing, diagnostic spike, release smoke-test checklist, and roadmap.
 - **[PLAN.md](PLAN.md)** — Phased implementation plan and CLI design contract.
 - **[SECURITY.md](SECURITY.md)** — Security model, threat review, and vulnerability reporting.

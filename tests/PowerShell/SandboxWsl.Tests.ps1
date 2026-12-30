@@ -78,15 +78,15 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         $res.FileName | Should -Be 'ubuntu-24.04.5-wsl-amd64.wsl'
         $res.Sha256 | Should -Be $sha
 
-        $fallback = Resolve-UbuntuWslImageFromSums -Sha256Lines @("$sha *ubuntu-24.04.5-wsl-amd64.wsl") -BaseUrl 'https://releases.ubuntu.com/24.04' -Architecture 'AMD64'
+        $fallback = Resolve-UbuntuWslImageFromSum -Sha256Lines @("$sha *ubuntu-24.04.5-wsl-amd64.wsl") -BaseUrl 'https://releases.ubuntu.com/24.04' -Architecture 'AMD64'
         $fallback.Url | Should -Be 'https://releases.ubuntu.com/24.04/ubuntu-24.04.5-wsl-amd64.wsl'
     }
 
     It 'builds offline --from-file for .wsl and --import for .tar.gz' {
-        $a1 = (Get-WslSandboxProvisionArguments -DistroName 'claude-fix-sandbox' -InstallDir 'C:\sb\distro' -LocalImagePath 'C:\sb\ubuntu.wsl') -join ' '
+        $a1 = (Get-WslSandboxProvisionArgumentList -DistroName 'claude-fix-sandbox' -InstallDir 'C:\sb\distro' -LocalImagePath 'C:\sb\ubuntu.wsl') -join ' '
         $a1 | Should -Be '--install --from-file C:\sb\ubuntu.wsl --name claude-fix-sandbox --location C:\sb\distro --no-launch --version 2'
 
-        $a2 = (Get-WslSandboxProvisionArguments -DistroName 'claude-fix-sandbox' -InstallDir 'C:\sb\distro' -LocalImagePath 'C:\sb\ubuntu.tar.gz') -join ' '
+        $a2 = (Get-WslSandboxProvisionArgumentList -DistroName 'claude-fix-sandbox' -InstallDir 'C:\sb\distro' -LocalImagePath 'C:\sb\ubuntu.tar.gz') -join ' '
         $a2 | Should -Be '--import claude-fix-sandbox C:\sb\distro C:\sb\ubuntu.tar.gz --version 2'
     }
 
