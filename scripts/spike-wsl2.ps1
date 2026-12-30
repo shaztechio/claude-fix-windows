@@ -526,7 +526,7 @@ function Resolve-WslImageFromDistributionInfo {
     return $null
 }
 
-function Resolve-UbuntuImageFromReleaseSums {
+function Resolve-UbuntuImageFromReleaseSum {
     param(
         [Parameter(Mandatory = $true)]
         [string[]]$Sha256Lines,
@@ -567,7 +567,7 @@ function Resolve-UbuntuImageFromReleaseSums {
     return $fallbackMatch
 }
 
-function Get-WslProvisionArguments {
+function Get-WslProvisionArgumentList {
     param(
         [Parameter(Mandatory = $true)]
         [string]$TargetDistroName,
@@ -1016,7 +1016,7 @@ function Get-VerifiedWslImage {
             Add-ReportLine ('- Fetching Canonical `SHA256SUMS` from `{0}`...' -f $sumsUrl)
             $sumsResp = Invoke-WebRequest -Uri $sumsUrl -TimeoutSec 25 -UseBasicParsing
             $sumsLines = @($sumsResp.Content -split "`r?`n")
-            $spec = Resolve-UbuntuImageFromReleaseSums -Sha256Lines $sumsLines -BaseUrl $canonicalBase
+            $spec = Resolve-UbuntuImageFromReleaseSum -Sha256Lines $sumsLines -BaseUrl $canonicalBase
         }
 
         if ($null -eq $spec) {
@@ -1114,7 +1114,7 @@ function Invoke-WslProvision {
         New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     }
 
-    $provArgs = Get-WslProvisionArguments -TargetDistroName $TargetDistroName -InstallDir $installDir -BaseDistroName $BaseDistroName -LocalImagePath $resolvedLocalImage
+    $provArgs = Get-WslProvisionArgumentList -TargetDistroName $TargetDistroName -InstallDir $installDir -BaseDistroName $BaseDistroName -LocalImagePath $resolvedLocalImage
     Add-ReportLine ('- Provisioning `{0}` offline from `{1}` into `{2}` (WSL 2)...' -f $TargetDistroName, $resolvedLocalImage, $installDir)
 
     $importRes = Invoke-WslProcess -Arguments $provArgs -TimeoutMs 600000

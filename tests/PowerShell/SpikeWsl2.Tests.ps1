@@ -112,21 +112,21 @@ Describe 'Phase 0 WSL2 Sandbox Spike (scripts/spike-wsl2.ps1)' {
 
     Context 'WSL provisioning arguments and report redaction' {
         It 'builds native wsl --install arguments for Ubuntu-24.04 by default' {
-            $argsDefault = Get-WslProvisionArguments -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro'
+            $argsDefault = Get-WslProvisionArgumentList -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro'
             ($argsDefault -join ' ') | Should -Be '--install Ubuntu-24.04 --name claude-fix-wsl-spike --location C:\Temp\distro --no-launch --version 2'
         }
 
         It 'uses --from-file for local .wsl packages and --import for .tar.gz archives' {
-            $argsWsl = Get-WslProvisionArguments -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro' -LocalImagePath 'C:\Images\ubuntu.wsl'
+            $argsWsl = Get-WslProvisionArgumentList -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro' -LocalImagePath 'C:\Images\ubuntu.wsl'
             ($argsWsl -join ' ') | Should -Be '--install --from-file C:\Images\ubuntu.wsl --name claude-fix-wsl-spike --location C:\Temp\distro --no-launch --version 2'
 
-            $argsTar = Get-WslProvisionArguments -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro' -LocalImagePath 'C:\Images\ubuntu.tar.gz'
+            $argsTar = Get-WslProvisionArgumentList -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro' -LocalImagePath 'C:\Images\ubuntu.tar.gz'
             ($argsTar -join ' ') | Should -Be '--import claude-fix-wsl-spike C:\Temp\distro C:\Images\ubuntu.tar.gz --version 2'
         }
 
         It 'rejects unsafe BaseDistro or non-claude-fix target distro names' {
-            { Get-WslProvisionArguments -TargetDistroName 'Ubuntu-24.04' -InstallDir 'C:\Temp\distro' } | Should -Throw
-            { Get-WslProvisionArguments -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro' -BaseDistroName 'Ubuntu;bad' } | Should -Throw
+            { Get-WslProvisionArgumentList -TargetDistroName 'Ubuntu-24.04' -InstallDir 'C:\Temp\distro' } | Should -Throw
+            { Get-WslProvisionArgumentList -TargetDistroName 'claude-fix-wsl-spike' -InstallDir 'C:\Temp\distro' -BaseDistroName 'Ubuntu;bad' } | Should -Throw
         }
 
         It 'resolves .wsl URL and SHA256 from Microsoft DistributionInfo.json' {
@@ -159,7 +159,7 @@ Describe 'Phase 0 WSL2 Sandbox Spike (scripts/spike-wsl2.ps1)' {
                 '0000000000000000000000000000000000000000000000000000000000000000 *ubuntu-24.04.2-desktop-amd64.iso',
                 ($sha + ' *ubuntu-24.04.2-wsl-amd64.wsl')
             )
-            $res = Resolve-UbuntuImageFromReleaseSums -Sha256Lines $lines -BaseUrl 'https://releases.ubuntu.com/24.04' -Architecture 'AMD64'
+            $res = Resolve-UbuntuImageFromReleaseSum -Sha256Lines $lines -BaseUrl 'https://releases.ubuntu.com/24.04' -Architecture 'AMD64'
             $res.FileName | Should -Be 'ubuntu-24.04.2-wsl-amd64.wsl'
             $res.Url | Should -Be 'https://releases.ubuntu.com/24.04/ubuntu-24.04.2-wsl-amd64.wsl'
             $res.Sha256 | Should -Be $sha
