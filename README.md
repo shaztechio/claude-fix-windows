@@ -13,19 +13,8 @@ Requires **Windows 10/11** with zero external dependencies and no administrator 
 - **Profile Chooser for browser OAuth & connector sign-in:** When you log in to Claude or connect an integration (Gmail, Calendar, Slack, MCP) in your browser, `claude-fix` intercepts the `claude://` callback and opens a Profile Chooser showing live **Running / Stopped** status, last-used preselection, and `1`–`9` instant keyboard shortcuts (or routes automatically when only one profile is running):
 
   ![Claude Fix Profile Chooser for claude:// sign-in and connector callbacks](docs/images/profile-chooser.png)
+- **Optional WSL2 + WSLg sandbox ("The Glass Room") with seamless host-browser auth:** Run official Linux Claude Desktop inside an isolated `claude-fix-sandbox` VM (free on **Windows 10/11 Home & Pro**; `automount=false`, `interop=false`, non-root user, NAT networking) with native Windows windows, persistent GNOME Keyring logins, opt-in single-folder mounting, and **seamless authentication via your host Windows web browser** (one-way `https://`-only URL bridge out + `claude://` OAuth routing back in—even with `interop=false`).
 - **Full isolation, Claude Code pairing & portable backups:** Run multiple accounts side-by-side without modifying official Claude Desktop, pair each profile with its own `CLAUDE_CONFIG_DIR` (`claude-<slug>` CLI shims), and back up or restore profiles with `claude-fix export` / `import`.
-
----
-
-## WSL2 Sandboxing & Privacy ("The Glass Room")
-
-> **Why OS-level sandboxing matters:** In late December 2026, researchers discovered **Umber Finch** (`umber-finch.bin`), an encrypted device-fingerprinting module inside Claude Desktop that—when unlocked remotely by Anthropic's servers—ran 150+ native host queries (Windows Registry, WMI, TPM/SMBIOS hardware IDs, Windows Defender/BitLocker status, and listening ports) and uploaded an encrypted report. Although Anthropic disabled and removed `umber-finch.bin` in `v20.3155.2`, the incident proved that profile folders (`--user-data-dir`) and MSIX alone cannot prevent a full-trust Windows desktop app from inspecting your host PC.
->
-> `claude-fix-windows` now includes an optional **WSL2 + WSLg sandbox** (free on **Windows 10/11 Home & Pro**): run `claude-fix setup --sandbox wsl2` (or `claude-fix sandbox init` + `claude-fix create Work --sandbox wsl2`) to run official Linux Claude Desktop inside a locked-down `claude-fix-sandbox` VM (`automount=false`, `interop=false`, non-root user, NAT networking) while keeping native Windows windows and 1-click `claude://` OAuth routing. Read **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** for the full technical deep-dive and architecture diagrams.
-
-[![Claude-Fix Sunday Comics: The Glass Room — Part 1 of 4: The Nosy Roommate](docs/images/wsl2-comic/page-1-nosy-roommate.jpg)](docs/WSL2-SANDBOX-COMIC.md)
-
-**[Read all 4 pages of the Sunday Funnies comic strip (28 panels) →](docs/WSL2-SANDBOX-COMIC.md)** | **[Read the technical deep-dive & WSL2 guide →](docs/WSL2-SANDBOX.md)**
 
 ---
 
@@ -49,15 +38,6 @@ This verifies the release SHA256 checksum, installs into `%USERPROFILE%\.claude-
 1. Download the latest `claude-fix-windows-v*.zip` from [GitHub Releases](https://github.com/shaztechio/claude-fix-windows/releases/latest).
 2. Extract the zip and double-click **`setup.cmd`**.
 
-### Option 3 — WinGet (Windows Package Manager)
-
-```powershell
-winget install shaztechio.ClaudeFix
-claude-fix setup
-```
-
-> WinGet installs the `claude-fix.exe` portable CLI directly onto your `PATH`. Running `claude-fix setup` or `claude-fix config-dir` automatically ensures `%USERPROFILE%\.claude-fix\bin` is added to your User `PATH` so paired `claude-<slug>` Claude Code commands work immediately. *(Requires a release `v1.0.1+` once published to `microsoft/winget-pkgs`.)*
-
 > Prefer a non-interactive install? Run `.\install.ps1` from an extracted release folder, then run `claude-fix setup` (or `claude-fix create Work Personal` and `claude-fix oauth-router on`) whenever you're ready.
 
 ---
@@ -72,6 +52,15 @@ claude-fix setup
 claude-fix create Work Client
 claude-fix create Work --color "#4A90D9" --icon "C:\path\to\logo.png"
 claude-fix import-default Personal
+
+# Optional WSL2 + WSLg sandbox ("The Glass Room" — Windows 10/11 Home & Pro)
+claude-fix setup --sandbox wsl2
+claude-fix sandbox init
+claude-fix create Work --sandbox wsl2
+claude-fix sandbox status --probe
+claude-fix sandbox update
+claude-fix sandbox mount "C:\Projects\my-app"
+claude-fix sandbox unmount "C:\Projects\my-app"
 
 # Launch a profile from the terminal (or from Start Menu -> Claude Fix)
 claude-fix launch Work
@@ -155,25 +144,19 @@ claude-fix config-dir Work default
 
 ### CLI Command Reference
 
-| Command | Description |
-| :--- | :--- |
-| `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` OAuth router; pass `--sandbox wsl2` to initialize WSL2 sandboxing and create sandboxed profiles) |
-| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu/Desktop shortcuts (`--sandbox <none\|wsl2>`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`) |
-| `claude-fix import-default <Name>` | Copy your existing default Claude Desktop profile into an isolated profile without altering the original (`--color`, `--icon`, `--label`, `--no-desktop`) |
-| `claude-fix export <Profile\|--default> [ZipPath]` | Export a managed profile or the default Claude Desktop profile to a `.zip` archive, excluding regenerable caches by default (`--default`, `--include-cache`, `--include-claude-config`, `--source-dir`, `--force`, `--json`) |
-| `claude-fix import <ZipPath> [Name\|--default]` | Import a `.zip` archive as a managed profile or restore it to the default Claude Desktop profile (`--default`, `--replace`, `--backup`, `--backup-path`, `--target-dir`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop`, `--json`) |
-| `claude-fix launch <Name>` | Launch a profile's isolated Claude Desktop window (alias: `open`) |
-| `claude-fix rename <Name> <NewName>` | Rename a profile, update shortcuts/launcher/CLI shims, and move its default data folder (`--keep-data-dir`, `--keep-icon`, `--color`, `--icon`, `--label`, `--no-desktop`, `--json`) |
-| `claude-fix icon <Name> [ImagePath]` | Change a profile's icon from any `.ico`/`.png`/`.jpg`/`.bmp`/`.exe`, use the official Claude icon (`--default`), or regenerate its colored badge (`--color`, `--label`, `--rebuild`, `--no-desktop`) |
-| `claude-fix list [--json]` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` |
-| `claude-fix status [--json]` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary |
-| `claude-fix config-dir <Profile> <Path\|default>` | Pair/unpair a Claude Code `CLAUDE_CONFIG_DIR` and generate/remove `claude-<slug>` commands |
-| `claude-fix oauth-router <on\|off\|status>` | Enable, disable, or inspect `claude://` OAuth & connector link routing (`--open-default-apps`, `--force-restore`) |
-| `claude-fix tray <start\|stop\|status\|autostart>` | Start/stop the unified `claude-fix` system tray switcher (`start`, `stop`, `status`, `autostart on\|off`, `--rebuild`, `--keep-in-taskbar`, `--no-keep-in-taskbar`, `--json`) |
-| `claude-fix sandbox <init\|status\|update\|mount\|unmount\|remove>` | Manage the isolated WSL2 + WSLg sandbox distro (`--distro-name`, `--base-distro`, `--rootfs`, `--skip-claude-install`, `--probe`, `--mount-name`, `--read-only`, `--keep-cache`, `--json`) |
-| `claude-fix doctor [--json]` | Diagnose Claude Desktop discovery, `umber-finch.bin` host privacy audit, WSL2 sandbox & `.wslconfig` privacy, `claude://` Default Apps, `PATH`, and Claude Code CLI setup |
-| `claude-fix remove <Name> [--purge-data]` | Remove a profile's shortcuts, launcher, and shims (preserves profile data unless `--purge-data`) |
-| `claude-fix clean [--purge-data] [--purge-sandbox]` | Uninstall `claude-fix`, remove shortcuts and `PATH`, and restore Windows registry settings (preserves profile data and WSL2 sandbox unless `--purge-data` / `--purge-sandbox` are passed) |
+See **[docs/CLI.md](docs/CLI.md)** for the full list of commands, subcommands, and flags.
+
+---
+
+## WSL2 Sandboxing & Privacy ("The Glass Room")
+
+> **Why OS-level sandboxing matters:** In late December 2026, researchers discovered **Umber Finch** (`umber-finch.bin`), an encrypted device-fingerprinting module inside Claude Desktop that—when unlocked remotely by Anthropic's servers—ran 150+ native host queries (Windows Registry, WMI, TPM/SMBIOS hardware IDs, Windows Defender/BitLocker status, and listening ports) and uploaded an encrypted report. Although Anthropic disabled and removed `umber-finch.bin` in `v20.3155.2`, the incident proved that profile folders (`--user-data-dir`) and MSIX alone cannot prevent a full-trust Windows desktop app from inspecting your host PC.
+>
+> `claude-fix-windows` now includes an optional **WSL2 + WSLg sandbox** (free on **Windows 10/11 Home & Pro**): run `claude-fix setup --sandbox wsl2` (or `claude-fix sandbox init` + `claude-fix create Work --sandbox wsl2`) to run official Linux Claude Desktop inside a locked-down `claude-fix-sandbox` VM (`automount=false`, `interop=false`, non-root user, NAT networking) while keeping native Windows windows and 1-click `claude://` OAuth routing. Read **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** for the full technical deep-dive and architecture diagrams.
+
+[![Claude-Fix Sunday Comics: The Glass Room — Part 1 of 4: The Nosy Roommate](docs/images/wsl2-comic/page-1-nosy-roommate.jpg)](docs/WSL2-SANDBOX-COMIC.md)
+
+**[Read all 4 pages of the Sunday Funnies comic strip (28 panels) →](docs/WSL2-SANDBOX-COMIC.md)** | **[Read the technical deep-dive & WSL2 guide →](docs/WSL2-SANDBOX.md)**
 
 ---
 
@@ -188,22 +171,7 @@ claude-fix config-dir Work default
 
 ## Differences vs. macOS `claude-fix`
 
-`claude-fix-windows` shares the same core goal as [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix) (isolated multi-account Claude Desktop profiles, `claude://` OAuth routing, and `CLAUDE_CONFIG_DIR` Claude Code pairing without modifying the official app), adapted natively for Windows 10/11 with several Windows-specific additions:
-
-| Feature | macOS (`sarhej/claude-fix`) | Windows (`claude-fix-windows`) |
-| :--- | :--- | :--- |
-| **Installation & dependencies** | Homebrew (`brew install`) or `curl \| bash` | One-line SHA256-verified PowerShell (`irm \| iex`), double-click `setup.cmd`, or `install.ps1` + guided `claude-fix setup`; **zero external dependencies** (native PowerShell + inbox `.NET Framework 4.x`) |
-| **Profile launchers** | AppleScript `.app` bundles in `~/Applications` (optional Desktop copies) | Silent compiled C# WinExe launchers (`claude-<slug>.exe`) + Start Menu & Desktop `.lnk` shortcuts; also launchable via CLI (`claude-fix launch <Name>`) |
-| **Taskbar / Dock differentiation** | Separate Dock icons + programmatic `--dock` pinning | Separate Windows Taskbar buttons (`AppUserModelID` + `RelaunchIconResource` + `WM_SETICON`) supporting manual **Pin to taskbar** per profile *(Windows restricts programmatic taskbar pinning)* |
-| **Custom icons** | Generated `.app` icons | `claude-fix icon` supports colored letter badges (`--color`, `--label`), any `.ico`/`.png`/`.jpg`/`.bmp`/`.exe`, or the official Claude icon (`--default`), with automatic Windows icon-cache busting |
-| **System tray & close behavior** | Native macOS menu bar | Automatically stamps each running profile's system tray icon and **`Claude (<Name>)`** hover tooltip; optional unified **`claude-fix tray`** switcher menu (icons, live running status, Focus/Quit, autostart) with **"Keep closed profiles in taskbar"** so clicking `X` keeps the taskbar running indicator lit |
-| **OAuth / `claude://` router** | Launch Services helper `.app` + `osascript` dialog | `claude-router.exe` registered via Windows Default Apps ProgID (`Capabilities\URLAssociations`) + native DPI-aware WinForms picker (`1–9` shortcuts, last-used preselection, auto-route when 1 profile is running) |
-| **Importing existing account** | Manual profile setup | `claude-fix import-default <Name>` copies your existing MSIX/legacy Claude Desktop profile non-destructively |
-| **Backup / export & import** | — | `claude-fix export` / `claude-fix import` `.zip` archives for managed or `--default` profiles (excludes regenerable Chromium caches by default, optional `--include-claude-config`, safe `--replace --backup`) |
-| **Claude Code CLI pairing** | Shell wrappers setting `CLAUDE_CONFIG_DIR` | `claude-<slug>` `.cmd` & `.ps1` shims that resolve the real Claude Code CLI directly (avoiding `WindowsApps` alias shadowing) |
-| **Diagnostics & uninstall** | Interactive menu, `status`, `clean` | `claude-fix doctor` / `status` / `list` (with `--json`), plus `claude-fix clean` & standalone `uninstall.ps1` (`-WhatIf`, verbatim registry backup/restore from `registry-backup.json`) |
-
-For low-level architectural details (MSIX vs. legacy discovery, `UserChoice`/`UCPD.sys`, and lockfile probing), see [DEVELOPMENT.md](DEVELOPMENT.md).
+See **[docs/MACOS-DIFFERENCES.md](docs/MACOS-DIFFERENCES.md)** for a feature-by-feature comparison with [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix), and **[DEVELOPMENT.md](DEVELOPMENT.md)** for low-level Windows architectural details.
 
 ---
 
@@ -216,9 +184,6 @@ claude-fix clean
 # Also delete all isolated profile data (and optionally unregister the WSL2 sandbox distro)
 claude-fix clean --purge-data
 claude-fix clean --purge-data --purge-sandbox
-
-# If you installed via WinGet, run winget uninstall AFTER `claude-fix clean`:
-winget uninstall shaztechio.ClaudeFix
 ```
 
 You can also run the standalone [uninstall.ps1](uninstall.ps1) script directly (`.\uninstall.ps1 -WhatIf` to preview changes first). Overwritten Windows registry settings are automatically restored, shortcuts and `PATH` entries are removed, and official Claude Desktop is left untouched.
@@ -229,6 +194,8 @@ For advanced `uninstall.ps1` flags and registry restore details, see [DEVELOPMEN
 
 ## Development & Security
 
+- **[docs/CLI.md](docs/CLI.md)** — Complete CLI command reference.
+- **[docs/MACOS-DIFFERENCES.md](docs/MACOS-DIFFERENCES.md)** — Feature-by-feature comparison with macOS `sarhej/claude-fix`.
 - **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** — Umber Finch (`umber-finch.bin`) technical breakdown, sandboxing comparison, Mermaid architecture diagrams, and WSL2 sandbox guide.
 - **[docs/WSL2-SANDBOX-COMIC.md](docs/WSL2-SANDBOX-COMIC.md)** — 4-page Sunday Funnies ELI5 comic strip (*The Glass Room*) explaining WSL2 sandboxing.
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — Architecture, macOS vs. Windows comparison, Windows-specific challenges, testing, diagnostic spike, release smoke-test checklist, and roadmap.
