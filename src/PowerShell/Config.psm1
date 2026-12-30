@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+﻿# Copyright (c) 2026 Shazron Abdullah (shaztechio)
 # SPDX-License-Identifier: MIT
 
 <#
@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:CurrentSchemaVersion = 1
-$script:ReservedProfileSlugs = @('fix', 'router', 'tray', 'desktop')
+$script:ReservedProfileSlugs = @('fix', 'router', 'tray', 'desktop', 'sandbox')
 $script:DefaultColorPalette = @(
     '#D97757',
     '#4A90D9',
@@ -56,6 +56,7 @@ function Get-ClaudeFixPath {
         RouterExePath      = (Join-Path $normInstall 'claude-router.exe')
         TrayExePath        = (Join-Path $normInstall 'claude-tray.exe')
         TrayIconPath       = (Join-Path $normInstall 'claude-tray.ico')
+        SandboxDir         = (Join-Path $normInstall 'sandbox')
         ProfilesRoot       = $normProfiles
     }
 }
@@ -728,6 +729,82 @@ function Write-Utf8FileAtomic {
     }
 }
 
+function Test-ValidSandboxMode {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Mode
+    )
+    if ([string]::IsNullOrWhiteSpace($Mode)) {
+        return $true
+    }
+    return ($Mode.Trim().ToLowerInvariant() -in @('none', 'wsl2'))
+}
+
+function ConvertTo-NormalizedSandboxObject {
+    param(
+        [AllowNull()]
+        [object]$SandboxObject
+    )
+    if ($null -eq $SandboxObject) {
+        return $null
+    }
+    $distro = if ($SandboxObject.PSObject.Properties['wslDistroName'] -and -not [string]::IsNullOrWhiteSpace([string]$SandboxObject.wslDistroName)) {
+        ([string]$SandboxObject.wslDistroName).Trim()
+    }
+    else {
+        'claude-fix-sandbox'
+    }
+    $wslUser = if ($SandboxObject.PSObject.Properties['wslUser'] -and -not [string]::IsNullOrWhiteSpace([string]$SandboxObject.wslUser)) {
+        ([string]$SandboxObject.wslUser).Trim()
+    }
+    else {
+        'claude'
+    }
+    $baseDistro = if ($SandboxObject.PSObject.Properties['baseDistro'] -and -not [string]::IsNullOrWhiteSpace([string]$SandboxObject.baseDistro)) {
+        ([string]$SandboxObject.baseDistro).Trim()
+    }
+    else {
+        'Ubuntu-24.04'
+    }
+    $oauthMode = if ($SandboxObject.PSObject.Properties['oauthBrowserMode'] -and -not [string]::IsNullOrWhiteSpace([string]$SandboxObject.oauthBrowserMode)) {
+        ([string]$SandboxObject.oauthBrowserMode).Trim().ToLowerInvariant()
+    }
+    else {
+        'host'
+    }
+    if ($oauthMode -notin @('host', 'sandbox')) {
+        $oauthMode = 'host'
+    }
+
+    $normMounts = New-Object 'System.Collections.Generic.List[object]'
+    if ($SandboxObject.PSObject.Properties['mounts'] -and $null -ne $SandboxObject.mounts) {
+        foreach ($m in @($SandboxObject.mounts)) {
+            if ($null -eq $m) { continue }
+            $mHost = if ($m.PSObject.Properties['hostPath']) { Format-NormalizedPath -Path ([string]$m.hostPath) } else { '' }
+            $mGuest = if ($m.PSObject.Properties['guestPath']) { ([string]$m.guestPath).Trim() } else { '' }
+            $mName = if ($m.PSObject.Properties['name'] -and -not [string]::IsNullOrWhiteSpace([string]$m.name)) { ([string]$m.name).Trim() } else { '' }
+            $mRo = if ($m.PSObject.Properties['readOnly']) { [bool]$m.readOnly } else { $false }
+            if (-not [string]::IsNullOrWhiteSpace($mHost) -and -not [string]::IsNullOrWhiteSpace($mGuest)) {
+                $normMounts.Add([pscustomobject]@{
+                    name      = $mName
+                    hostPath  = $mHost
+                    guestPath = $mGuest
+                    readOnly  = $mRo
+                }) | Out-Null
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        wslDistroName    = $distro
+        wslUser          = $wslUser
+        baseDistro       = $baseDistro
+        oauthBrowserMode = $oauthMode
+        mounts           = @($normMounts.ToArray())
+    }
+}
+
 function ConvertTo-NormalizedProfileObject {
     param(
         [Parameter(Mandatory = $true)]
@@ -782,6 +859,24 @@ function ConvertTo-NormalizedProfileObject {
     else {
         (Get-Date).ToUniversalTime().ToString('o')
     }
+    $sandboxMode = if ($ProfileObject.PSObject.Properties['sandboxMode'] -and -not [string]::IsNullOrWhiteSpace([string]$ProfileObject.sandboxMode)) {
+        ([string]$ProfileObject.sandboxMode).Trim().ToLowerInvariant()
+    }
+    else {
+        'none'
+    }
+    if (-not (Test-ValidSandboxMode -Mode $sandboxMode)) {
+        throw ("Invalid sandboxMode '{0}' for profile '{1}'. Expected 'none' or 'wsl2'." -f $sandboxMode, $slug)
+    }
+    $wslUserDataDir = if ($ProfileObject.PSObject.Properties['wslUserDataDir'] -and -not [string]::IsNullOrWhiteSpace([string]$ProfileObject.wslUserDataDir)) {
+        ([string]$ProfileObject.wslUserDataDir).Trim()
+    }
+    elseif ($sandboxMode -eq 'wsl2') {
+        ('/home/claude/.claude-profiles/' + $slug)
+    }
+    else {
+        $null
+    }
 
     return [pscustomobject]@{
         name                = $name
@@ -794,6 +889,8 @@ function ConvertTo-NormalizedProfileObject {
         launcherExePath     = $launcherExePath
         iconPath            = $iconPath
         createdAt           = $createdAt
+        sandboxMode         = $sandboxMode
+        wslUserDataDir      = $wslUserDataDir
     }
 }
 
@@ -805,6 +902,7 @@ function Get-DefaultClaudeFixConfig {
         schemaVersion = $script:CurrentSchemaVersion
         claudeExePath = $null
         profilesRoot  = (Format-NormalizedPath -Path $ProfilesRoot)
+        sandbox       = $null
         profiles      = @()
     }
 }
@@ -856,10 +954,18 @@ function Get-ClaudeFixConfig {
         }
     }
 
+    $normalizedSandbox = if ($parsed.PSObject.Properties['sandbox'] -and $null -ne $parsed.sandbox) {
+        ConvertTo-NormalizedSandboxObject -SandboxObject $parsed.sandbox
+    }
+    else {
+        $null
+    }
+
     return [pscustomobject]@{
         schemaVersion = $schemaVersion
         claudeExePath = $claudeExePath
         profilesRoot  = $resolvedProfilesRoot
+        sandbox       = $normalizedSandbox
         profiles      = @($normalizedProfiles.ToArray())
     }
 }
@@ -876,11 +982,21 @@ function Save-ClaudeFixConfig {
         $profilesList = @($Config.profiles | ForEach-Object { ConvertTo-NormalizedProfileObject -ProfileObject $_ })
     }
 
+    $normalizedSandbox = if ($Config.PSObject.Properties['sandbox'] -and $null -ne $Config.sandbox) {
+        ConvertTo-NormalizedSandboxObject -SandboxObject $Config.sandbox
+    }
+    else {
+        $null
+    }
+
     $payload = [ordered]@{
         schemaVersion = $script:CurrentSchemaVersion
         claudeExePath = if ($Config.PSObject.Properties['claudeExePath'] -and -not [string]::IsNullOrWhiteSpace([string]$Config.claudeExePath)) { [string]$Config.claudeExePath } else { $null }
         profilesRoot  = if ($Config.PSObject.Properties['profilesRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$Config.profilesRoot)) { Format-NormalizedPath -Path ([string]$Config.profilesRoot) } else { Format-NormalizedPath -Path (Join-Path $env:APPDATA 'Claude-Profiles') }
         profiles      = $profilesList
+    }
+    if ($null -ne $normalizedSandbox) {
+        $payload['sandbox'] = $normalizedSandbox
     }
 
     $json = ConvertTo-Json -InputObject $payload -Depth 10
@@ -929,8 +1045,14 @@ function Add-ClaudeFixProfile {
 
         [string]$Color = '',
 
+        [string]$SandboxMode = 'none',
+
         [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix')
     )
+    $normalizedSandboxMode = if ([string]::IsNullOrWhiteSpace($SandboxMode)) { 'none' } else { $SandboxMode.Trim().ToLowerInvariant() }
+    if (-not (Test-ValidSandboxMode -Mode $normalizedSandboxMode)) {
+        throw ("Invalid sandbox mode '{0}'. Expected 'none' or 'wsl2'." -f $SandboxMode)
+    }
     $trimmedName = $Name.Trim()
     if ([string]::IsNullOrWhiteSpace($trimmedName)) {
         throw 'Profile name cannot be empty.'
@@ -998,6 +1120,12 @@ function Add-ClaudeFixProfile {
         $null
     }
 
+    $wslUser = if ($Config.PSObject.Properties['sandbox'] -and $null -ne $Config.sandbox -and -not [string]::IsNullOrWhiteSpace([string]$Config.sandbox.wslUser)) {
+        [string]$Config.sandbox.wslUser
+    }
+    else {
+        'claude'
+    }
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $profilesRoot
     $profileObj = [pscustomobject]@{
         name                = $trimmedName
@@ -1010,6 +1138,8 @@ function Add-ClaudeFixProfile {
         launcherExePath     = (Join-Path $paths.LaunchersDir ('claude-{0}.exe' -f $slug))
         iconPath            = (Join-Path $paths.LaunchersDir ('claude-{0}.ico' -f $slug))
         createdAt           = (Get-Date).ToUniversalTime().ToString('o')
+        sandboxMode         = $normalizedSandboxMode
+        wslUserDataDir      = if ($normalizedSandboxMode -eq 'wsl2') { ('/home/' + $wslUser + '/.claude-profiles/' + $slug) } else { $null }
     }
 
     $list = New-Object 'System.Collections.Generic.List[object]'
@@ -1141,6 +1271,8 @@ Export-ModuleMember -Function @(
     'Format-NormalizedPath',
     'Get-ClaudeFixPath',
     'Test-ValidProfileSlug',
+    'Test-ValidSandboxMode',
+    'ConvertTo-NormalizedSandboxObject',
     'ConvertTo-ProfileSlug',
     'ConvertTo-Win32CommandLineArgument',
     'Test-PathWithinDirectory',
