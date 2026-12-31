@@ -51,14 +51,16 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         $launcher | Should -Match 'WaylandWindowDecorations'
         $launcher | Should -Match 'gtk-3\.0'
         $launcher | Should -Match 'gtk-4\.0'
-        $launcher | Should -Match 'gtk-decoration-layout=:minimize,maximize,close'
+        $launcher | Should -Match 'gtk-decoration-layout=:minimize,maximize'
+        $launcher | Should -Match 'sed -i'
         $launcher | Should -Match '--url-bridge'
         $launcher | Should -Match 'CLAUDE_FIX_URL_FIFO='
         ($launcher.IndexOf("`r") -lt 0) | Should -BeTrue
 
         $gschema = Get-WslSandboxGschemaOverrideContent
         $gschema | Should -Match '\[org\.gnome\.desktop\.wm\.preferences\]'
-        $gschema | Should -Match "button-layout=':minimize,maximize,close'"
+        $gschema | Should -Match "button-layout=':minimize,maximize'"
+        $gschema | Should -Not -Match ':minimize,maximize,close'
         ($gschema.IndexOf("`r") -lt 0) | Should -BeTrue
 
         $status = Get-WslSandboxStatusScriptContent
@@ -658,5 +660,23 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $script:CapturedUpdateStdin | Should -Match 'gsettings-desktop-schemas'
         $script:CapturedUpdateStdin | Should -Match '99-claude-fix\.gschema\.override'
         $script:CapturedUpdateStdin | Should -Match 'glib-compile-schemas'
+    }
+
+    It 'resets dismissed WSLg launch notice via sandbox reset-notice CLI command' {
+        $statePath = Join-Path $script:InstallRoot 'state.json'
+        $null = Update-ClaudeFixLastUsedProfile -Slug 'work' -StatePath $statePath
+        $null = Set-ClaudeFixWslgCloseNotice -Dismissed $true -StatePath $statePath
+        (Get-ClaudeFixState -StatePath $statePath).dismissedWslgCloseNotice | Should -BeTrue
+
+        $cliOut = @(Invoke-ClaudeFixCli -SubCommand 'sandbox' -SubArgs @('reset-notice', '--json', '--install-root', $script:InstallRoot, '--profiles-root', $script:ProfilesRoot) -RegistrySoftwareRoot $script:RegSoftwareRoot)
+        $cliOut[-1] | Should -Be 0
+        $parsed = ($cliOut[0..($cliOut.Count - 2)] -join "`n") | ConvertFrom-Json
+        $parsed.DismissedWslgCloseNotice | Should -BeFalse
+        $parsed.PreviousDismissed | Should -BeTrue
+        $parsed.Changed | Should -BeTrue
+
+        $reloaded = Get-ClaudeFixState -StatePath $statePath
+        $reloaded.dismissedWslgCloseNotice | Should -BeFalse
+        $reloaded.lastUsedProfile | Should -Be 'work'
     }
 }

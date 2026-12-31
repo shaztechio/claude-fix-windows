@@ -142,6 +142,9 @@ namespace ClaudeFix.Shared
         [DataMember(Name = "lastUpdatedAt", Order = 3)]
         public string LastUpdatedAt { get; set; }
 
+        [DataMember(Name = "dismissedWslgCloseNotice", Order = 4, EmitDefaultValue = false)]
+        public bool DismissedWslgCloseNotice { get; set; }
+
         public ClaudeFixState()
         {
             SchemaVersion = 1;
@@ -266,6 +269,16 @@ namespace ClaudeFix.Shared
             ClaudeFixState state = LoadState(statePath);
             state.SchemaVersion = 1;
             state.LastUsedProfile = slug;
+            state.LastUpdatedAt = DateTime.UtcNow.ToString("o");
+            SaveStateAtomic(statePath, state);
+            return state;
+        }
+
+        public static ClaudeFixState SetWslgCloseNoticeDismissed(string statePath, bool dismissed)
+        {
+            ClaudeFixState state = LoadState(statePath);
+            state.SchemaVersion = 1;
+            state.DismissedWslgCloseNotice = dismissed;
             state.LastUpdatedAt = DateTime.UtcNow.ToString("o");
             SaveStateAtomic(statePath, state);
             return state;
