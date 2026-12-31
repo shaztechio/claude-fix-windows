@@ -476,4 +476,148 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         Test-Path -LiteralPath $launchersDir | Should -BeFalse
         Test-Path -LiteralPath $cfgPath | Should -BeFalse
     }
+
+    It 'lists claude-fix-* distros, sandboxed profiles, and mounts without exposing unrelated WSL distros' {
+        $cfg = Get-ClaudeFixConfig -ConfigPath (Join-Path $script:InstallRoot 'config.json') -ProfilesRoot $script:ProfilesRoot
+        $cfg.sandbox = [pscustomobject]@{
+            wslDistroName    = 'claude-fix-sandbox'
+            wslUser          = 'claude'
+            baseDistro       = 'Ubuntu-24.04'
+            oauthBrowserMode = 'host'
+            mounts           = @(
+                [pscustomobject]@{ name = 'my-app'; hostPath = 'C:\Projects\my-app'; guestPath = '/home/claude/workspace/my-app'; readOnly = $true }
+            )
+        }
+        $cfg.profiles = @(
+            [pscustomobject]@{ name = 'Work'; slug = 'work'; sandboxMode = 'wsl2'; wslUserDataDir = '/home/claude/.claude-profiles/work'; launcherExePath = 'C:\x\claude-work.exe' },
+            [pscustomobject]@{ name = 'Native'; slug = 'native'; sandboxMode = 'none'; userDataDir = 'C:\p\native'; launcherExePath = 'C:\x\claude-native.exe' }
+        )
+        Save-ClaudeFixConfig -Config $cfg -ConfigPath (Join-Path $script:InstallRoot 'config.json')
+
+        $ready = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WslExecutable 'C:\Windows\System32\wsl.exe' `
+            -WindowsBuild 26100 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.5.1.0`nWSLg version: 1.0.65"
+
+        $sbList = Get-ClaudeFixWslSandboxList `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -ReadinessInfo $ready `
+            -InstalledDistros @('Ubuntu-24.04', 'claude-fix-sandbox', 'claude-fix-alt') `
+            -RunningDistros @('claude-fix-sandbox') `
+            -ProfileRunningMap @{ work = $true }
+
+        $sbList.Configured | Should -BeTrue
+        $sbList.ConfiguredDistro | Should -Be 'claude-fix-sandbox'
+        @($sbList.Distros).Count | Should -Be 2
+        ($sbList.Distros | Where-Object { $_.Name -eq 'Ubuntu-24.04' }) | Should -BeNullOrEmpty
+
+        $primary = $sbList.Distros | Where-Object { $_.Name -eq 'claude-fix-sandbox' }
+        $primary.Running | Should -BeTrue
+        $primary.Configured | Should -BeTrue
+
+        $alt = $sbList.Distros | Where-Object { $_.Name -eq 'claude-fix-alt' }
+        $alt.Running | Should -BeFalse
+        $alt.Configured | Should -BeFalse
+
+        @($sbList.Profiles).Count | Should -Be 1
+        $sbList.Profiles[0].Slug | Should -Be 'work'
+        $sbList.Profiles[0].Running | Should -BeTrue
+        @($sbList.Mounts).Count | Should -Be 1
+        $sbList.Mounts[0].name | Should -Be 'my-app'
+    }
+
+    It 're-attaches an existing unconfigured sandbox distro on init and fails cleanly if already configured' {
+        $ready = Resolve-WslSandboxReadiness `
+            -WslExeFound $true `
+            -WslExecutable 'C:\Windows\System32\wsl.exe' `
+            -WindowsBuild 26100 `
+            -VersionCommandSuccess $true `
+            -VersionStdOut "WSL version: 2.5.1.0`nWSLg version: 1.0.65"
+
+        Mock -ModuleName SandboxWsl -CommandName Get-WslSandboxDistroList -MockWith {
+            [pscustomobject]@{ Success = $true; Distros = @('claude-fix-sandbox'); Error = '' }
+        }
+        Mock -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -MockWith { }
+        Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
+            [pscustomobject]@{ Success = $true; ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxIsolationProbe -MockWith {
+            [pscustomobject]@{ Success = $true; AllPass = $true; Error = ''; Checks = @(); ClaudeVersion = '1.0.0' }
+        }
+
+        # 1. Config has no sandbox entry -> re-attaches existing distro without failing
+        $reattachRes = Initialize-ClaudeFixWslSandbox `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -ReadinessInfo $ready
+
+        $reattachRes.Reattached | Should -BeTrue
+        $reattachRes.DistroName | Should -Be 'claude-fix-sandbox'
+        Assert-MockCalled -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -Times 4 -Exactly
+
+        $savedCfg = Get-ClaudeFixConfig -ConfigPath (Join-Path $script:InstallRoot 'config.json') -ProfilesRoot $script:ProfilesRoot
+        $savedCfg.sandbox.wslDistroName | Should -Be 'claude-fix-sandbox'
+
+        # 2. Now that it is already configured, init must refuse cleanly
+        {
+            Initialize-ClaudeFixWslSandbox `
+                -InstallRoot $script:InstallRoot `
+                -ProfilesRoot $script:ProfilesRoot `
+                -ReadinessInfo $ready
+        } | Should -Throw '*already exists and is configured*'
+    }
+
+    It 'prints clean CLI stderr errors without PowerShell Write-Error stack frames' {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = (Get-Process -Id $PID).Path
+        $psi.Arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" sandbox --not-a-real-flag' -f $script:CliScript)
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $stdout = $proc.StandardOutput.ReadToEnd()
+            $stderr = $proc.StandardError.ReadToEnd()
+            $proc.WaitForExit(15000) | Should -BeTrue
+            $proc.ExitCode | Should -Be 2
+            $stdout.Trim() | Should -BeNullOrEmpty
+            $stderr | Should -Match "Error: Unknown option: '--not-a-real-flag'"
+            $stderr | Should -Not -Match 'Write-Error:'
+            $stderr | Should -Not -Match 'Invoke-ClaudeFixCli'
+        }
+        finally {
+            $proc.Dispose()
+        }
+    }
+
+    It 'routes sandbox list --json through Invoke-ClaudeFixCli cleanly' {
+        Mock -CommandName Get-ClaudeFixWslSandboxList -MockWith {
+            [pscustomobject]@{
+                Configured        = $true
+                WslReady          = $true
+                ConfiguredDistro  = 'claude-fix-sandbox'
+                DefaultDistroName = 'claude-fix-sandbox'
+                Distros           = @(
+                    [pscustomobject]@{ Name = 'claude-fix-sandbox'; Running = $false; Configured = $true }
+                )
+                Profiles          = @()
+                Mounts            = @()
+                DistroListError   = ''
+                Readiness         = $null
+            }
+        }
+
+        $cliOut = @(Invoke-ClaudeFixCli -SubCommand 'sandbox' -SubArgs @('list', '--json', '--install-root', $script:InstallRoot, '--profiles-root', $script:ProfilesRoot) -RegistrySoftwareRoot $script:RegSoftwareRoot)
+        $cliOut[-1] | Should -Be 0
+        $parsed = ($cliOut[0..($cliOut.Count - 2)] -join "`n") | ConvertFrom-Json
+        $parsed.Configured | Should -BeTrue
+        $parsed.ConfiguredDistro | Should -Be 'claude-fix-sandbox'
+        @($parsed.Distros).Count | Should -Be 1
+        $parsed.Distros[0].Name | Should -Be 'claude-fix-sandbox'
+    }
 }

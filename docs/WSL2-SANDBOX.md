@@ -208,6 +208,7 @@ claude-fix create Work Personal --sandbox wsl2
 claude-fix launch Work
 
 # 4. Everyday sandbox maintenance & opt-in single-folder mounting
+claude-fix sandbox list
 claude-fix sandbox status --probe
 claude-fix sandbox update
 claude-fix sandbox mount "C:\Projects\my-app"      # Supports --read-only

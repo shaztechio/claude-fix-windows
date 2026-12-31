@@ -60,6 +60,7 @@ claude-fix sandbox install-wsl       # First-time only if WSL2 isn't installed y
 claude-fix setup --sandbox wsl2
 claude-fix sandbox init
 claude-fix create Work --sandbox wsl2
+claude-fix sandbox list
 claude-fix sandbox status --probe
 claude-fix sandbox update
 claude-fix sandbox mount "C:\Projects\my-app"
