@@ -62,6 +62,29 @@ Describe 'Unified claude-fix Tray Switcher (Tray.psm1)' {
         $after.Running | Should -BeFalse
     }
 
+    It 'Skips recompile when claude-tray.exe is up to date and auto-rebuilds when stale' {
+        $first = New-ClaudeFixTrayBinary `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -CSharpSourceRoot $script:CSharpRoot
+        $first.Compiled | Should -BeTrue
+
+        $second = New-ClaudeFixTrayBinary `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -CSharpSourceRoot $script:CSharpRoot
+        $second.Compiled | Should -BeFalse
+
+        # Backdate binary to simulate a pre-upgrade executable older than C# sources
+        (Get-Item -LiteralPath $first.TrayExePath).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-5)
+
+        $rebuilt = New-ClaudeFixTrayBinary `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -CSharpSourceRoot $script:CSharpRoot
+        $rebuilt.Compiled | Should -BeTrue
+    }
+
     It 'Enables and disables tray autostart cleanly via isolated registry key and CLI' {
         $enableCode = Invoke-ClaudeFixCli `
             -SubCommand 'tray' `

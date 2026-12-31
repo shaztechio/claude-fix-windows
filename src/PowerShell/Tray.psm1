@@ -95,11 +95,12 @@ function New-ClaudeFixTrayBinary {
     $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
     $sourceFiles = @($sharedSources) + @($trayProgram)
 
-    if (-not $Force -and (Test-Path -LiteralPath $paths.TrayExePath -PathType Leaf)) {
+    if (-not $Force -and (Test-CompiledBinaryUpToDate -BinaryPath $paths.TrayExePath -SourceFiles $sourceFiles)) {
         return [pscustomobject]@{
             TrayExePath  = $paths.TrayExePath
             TrayIconPath = $paths.TrayIconPath
             Compiled     = $false
+            WasRunning   = $false
         }
     }
 
@@ -108,6 +109,7 @@ function New-ClaudeFixTrayBinary {
             TrayExePath  = $paths.TrayExePath
             TrayIconPath = $paths.TrayIconPath
             Compiled     = $false
+            WasRunning   = $false
         }
     }
 
@@ -124,7 +126,8 @@ function New-ClaudeFixTrayBinary {
 
     # Stop any running instance targeting this binary so csc.exe can overwrite it cleanly.
     $running = @(Get-RunningTrayProcess -TrayExePath $paths.TrayExePath)
-    if ($running.Count -gt 0) {
+    $wasRunning = ($running.Count -gt 0)
+    if ($wasRunning) {
         $null = Stop-ClaudeFixTray -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
     }
 
@@ -140,6 +143,7 @@ function New-ClaudeFixTrayBinary {
         TrayExePath  = $paths.TrayExePath
         TrayIconPath = $paths.TrayIconPath
         Compiled     = $true
+        WasRunning   = $wasRunning
         Compile      = $compileRes
     }
 }

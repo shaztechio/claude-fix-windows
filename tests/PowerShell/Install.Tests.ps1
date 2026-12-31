@@ -99,6 +99,30 @@ Describe 'install.ps1 end-to-end' {
         $LASTEXITCODE | Should -Be 0
         ($verOut -join "`n") | Should -Match 'claude-fix-windows 1\.1\.0'
     }
+
+    It 'Rebuilds existing stale claude-tray.exe and claude-picker.exe on upgrade install' {
+        $staleTray = Join-Path $script:InstallRoot 'claude-tray.exe'
+        $stalePicker = Join-Path $script:InstallRoot 'claude-picker.exe'
+        New-Item -ItemType Directory -Path $script:InstallRoot -Force | Out-Null
+        Set-Content -LiteralPath $staleTray -Value 'stale-tray' -Encoding ASCII
+        Set-Content -LiteralPath $stalePicker -Value 'stale-picker' -Encoding ASCII
+        $oldStamp = [DateTime]::UtcNow.AddDays(-7)
+        (Get-Item -LiteralPath $staleTray).LastWriteTimeUtc = $oldStamp
+        (Get-Item -LiteralPath $stalePicker).LastWriteTimeUtc = $oldStamp
+
+        & $script:InstallScript `
+            -InstallRoot $script:InstallRoot `
+            -ProfilesRoot $script:ProfilesRoot `
+            -SourceRoot $script:RepoRoot `
+            -SkipUserPath
+
+        $trayItem = Get-Item -LiteralPath $staleTray
+        $pickerItem = Get-Item -LiteralPath $stalePicker
+        $trayItem.LastWriteTimeUtc | Should -BeGreaterThan $oldStamp
+        $pickerItem.LastWriteTimeUtc | Should -BeGreaterThan $oldStamp
+        $trayItem.Length | Should -BeGreaterThan 4096
+        $pickerItem.Length | Should -BeGreaterThan 4096
+    }
 }
 
 Describe 'install-web.ps1 input validation and safe archive extraction (SEC-10)' {

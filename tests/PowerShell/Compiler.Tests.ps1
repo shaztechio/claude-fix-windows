@@ -104,4 +104,29 @@ namespace ClaudeFixInUseTest {
             $proc.Dispose()
         }
     }
+
+    It 'Detects missing, up-to-date, and stale binaries in Test-CompiledBinaryUpToDate' {
+        $workDir = Join-Path $TestDrive ('csc-uptodate-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+        $srcPath = Join-Path $workDir 'Check.cs'
+        $outExe = Join-Path $workDir 'check.exe'
+        @'
+namespace ClaudeFixUpToDateTest {
+    public static class Program {
+        public static int Main() { return 0; }
+    }
+}
+'@ | Set-Content -LiteralPath $srcPath -Encoding UTF8
+
+        Test-CompiledBinaryUpToDate -BinaryPath $outExe -SourceFiles @($srcPath) | Should -BeFalse
+
+        $res = Invoke-CscCompile -SourceFiles @($srcPath) -OutputPath $outExe -Target exe
+        $res.Success | Should -BeTrue
+        Test-CompiledBinaryUpToDate -BinaryPath $outExe -SourceFiles @($srcPath) | Should -BeTrue
+
+        # Backdate binary older than source file -> stale
+        (Get-Item -LiteralPath $outExe).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-2)
+        Test-CompiledBinaryUpToDate -BinaryPath $outExe -SourceFiles @($srcPath) | Should -BeFalse
+    }
 }

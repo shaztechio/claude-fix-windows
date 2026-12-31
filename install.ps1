@@ -274,6 +274,122 @@ function Copy-SourceTreeToInstallApp {
     return $true
 }
 
+function Update-InstalledCompiledBinary {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TargetInstallRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TargetProfilesRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ModuleBaseDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$CSharpSourceRoot,
+
+        [switch]$SkipRouter
+    )
+    $result = [pscustomobject]@{
+        RouterRebuilt    = $false
+        PickerRebuilt    = $false
+        TrayRebuilt      = $false
+        TrayRestarted    = $false
+        LaunchersRebuilt = 0
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($TargetInstallRoot, 'Rebuild existing compiled claude-fix binaries')) {
+        return $result
+    }
+
+    $paths = Get-ClaudeFixPath -InstallRoot $TargetInstallRoot -ProfilesRoot $TargetProfilesRoot
+
+    if (-not $SkipRouter -and (Test-Path -LiteralPath $paths.RouterExePath -PathType Leaf)) {
+        Import-Module (Join-Path $ModuleBaseDir 'Registry.psm1') -Force
+        $routerBuild = Invoke-BuildOAuthRouter -OutputPath $paths.RouterExePath -CSharpSourceRoot $CSharpSourceRoot
+        $result.RouterRebuilt = [bool]$routerBuild.Success
+    }
+
+    if (Test-Path -LiteralPath $paths.PickerExePath -PathType Leaf) {
+        Import-Module (Join-Path $ModuleBaseDir 'Profiles.psm1') -Force
+        $pickerBuild = New-ClaudeFixPickerBinary `
+            -InstallRoot $TargetInstallRoot `
+            -ProfilesRoot $TargetProfilesRoot `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -Force
+        $result.PickerRebuilt = [bool]$pickerBuild.Compiled
+    }
+
+    if (Test-Path -LiteralPath $paths.TrayExePath -PathType Leaf) {
+        Import-Module (Join-Path $ModuleBaseDir 'Tray.psm1') -Force
+        $trayBuild = New-ClaudeFixTrayBinary `
+            -InstallRoot $TargetInstallRoot `
+            -ProfilesRoot $TargetProfilesRoot `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -Force
+        $result.TrayRebuilt = [bool]$trayBuild.Compiled
+        if ($trayBuild.WasRunning) {
+            $trayStart = Start-ClaudeFixTray `
+                -InstallRoot $TargetInstallRoot `
+                -ProfilesRoot $TargetProfilesRoot `
+                -CSharpSourceRoot $CSharpSourceRoot
+            $result.TrayRestarted = [bool]$trayStart.Started
+        }
+    }
+
+    if (Test-Path -LiteralPath $paths.ConfigPath -PathType Leaf) {
+        Import-Module (Join-Path $ModuleBaseDir 'Compiler.psm1') -Force
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $TargetProfilesRoot
+        $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
+        $launcherProgram = Join-Path $CSharpSourceRoot 'Launcher\Program.cs'
+        if ((Test-Path -LiteralPath $sharedDir -PathType Container) -and (Test-Path -LiteralPath $launcherProgram -PathType Leaf)) {
+            $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+            $launcherSources = @($sharedSources) + @($launcherProgram)
+            foreach ($prof in @($cfg.profiles)) {
+                if ($null -eq $prof) { continue }
+                $launcherExe = [string]$prof.launcherExePath
+                if ([string]::IsNullOrWhiteSpace($launcherExe) -or -not (Test-Path -LiteralPath $launcherExe -PathType Leaf)) {
+                    continue
+                }
+                if (-not (Test-PathWithinDirectory -Path $launcherExe -BaseDirectory $paths.LaunchersDir)) {
+                    continue
+                }
+                $ext = ([System.IO.Path]::GetExtension($launcherExe)).ToLowerInvariant()
+                if ($ext -ne '.exe') {
+                    continue
+                }
+                $item = Get-Item -LiteralPath $launcherExe -Force -ErrorAction SilentlyContinue
+                if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    continue
+                }
+                $icoArg = if ($prof.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.iconPath) -and (Test-Path -LiteralPath ([string]$prof.iconPath) -PathType Leaf)) {
+                    [string]$prof.iconPath
+                }
+                else {
+                    ''
+                }
+                $comp = Invoke-CscCompile `
+                    -SourceFiles $launcherSources `
+                    -OutputPath $launcherExe `
+                    -Target 'winexe' `
+                    -References @('System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Windows.Forms.dll') `
+                    -Win32Icon $icoArg `
+                    -Optimize `
+                    -NoThrow
+                if ($comp.Success) {
+                    $result.LaunchersRebuilt++
+                }
+                else {
+                    Write-Warning ("Could not rebuild profile launcher '{0}': {1}" -f $launcherExe, $comp.Output)
+                }
+            }
+        }
+    }
+
+    return $result
+}
+
 function Invoke-ClaudeFixInstall {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -340,10 +456,11 @@ function Invoke-ClaudeFixInstall {
         }
     }
 
+    $csharpSrc = if ($copied) { Join-Path $appDir 'src\CSharp' } else { Join-Path $normSource 'src\CSharp' }
+
     $routerRes = $null
     if ($WithOAuthRouter) {
         Import-Module (Join-Path $moduleBase 'Registry.psm1') -Force
-        $csharpSrc = if ($copied) { Join-Path $appDir 'src\CSharp' } else { Join-Path $normSource 'src\CSharp' }
         $routerRes = Enable-ClaudeFixOAuthRouter `
             -InstallRoot $normInstall `
             -ProfilesRoot $normProfiles `
@@ -352,6 +469,14 @@ function Invoke-ClaudeFixInstall {
             -OpenDefaultApps:$LaunchDefaultApps `
             -WhatIf:$WhatIfPreference
     }
+
+    $refreshRes = Update-InstalledCompiledBinary `
+        -TargetInstallRoot $normInstall `
+        -TargetProfilesRoot $normProfiles `
+        -ModuleBaseDir $moduleBase `
+        -CSharpSourceRoot $csharpSrc `
+        -SkipRouter:$WithOAuthRouter `
+        -WhatIf:$WhatIfPreference
 
     Write-Host ('[install] Runtime directory: {0}' -f $appDir) -ForegroundColor Green
     Write-Host ('[shims]   CLI shims:         {0}, {1}' -f $shimRes.CmdShimPath, $shimRes.PsShimPath) -ForegroundColor Green
@@ -370,11 +495,24 @@ function Invoke-ClaudeFixInstall {
         Write-Host ('[router]  OAuth router enabled ({0}).' -f $routerRes.ProtocolStatus.EffectiveStatus) -ForegroundColor Green
     }
 
+    $rebuiltItems = New-Object 'System.Collections.Generic.List[string]'
+    if ($refreshRes.RouterRebuilt) { $rebuiltItems.Add('claude-router.exe') | Out-Null }
+    if ($refreshRes.PickerRebuilt) { $rebuiltItems.Add('claude-picker.exe') | Out-Null }
+    if ($refreshRes.TrayRebuilt) {
+        $trayLabel = if ($refreshRes.TrayRestarted) { 'claude-tray.exe (restarted)' } else { 'claude-tray.exe' }
+        $rebuiltItems.Add($trayLabel) | Out-Null
+    }
+    if ($refreshRes.LaunchersRebuilt -gt 0) {
+        $rebuiltItems.Add(('{0} profile launcher(s)' -f $refreshRes.LaunchersRebuilt)) | Out-Null
+    }
+    if ($rebuiltItems.Count -gt 0) {
+        Write-Host ('[rebuild] Refreshed binaries: {0}' -f ($rebuiltItems -join ', ')) -ForegroundColor Green
+    }
+
     $setupRes = $null
     if ($RunInteractiveSetup) {
         if ($PSCmdlet.ShouldProcess('claude-fix setup', 'Run guided interactive setup wizard')) {
             Import-Module (Join-Path $moduleBase 'Setup.psm1') -Force
-            $csharpSrc = if ($copied) { Join-Path $appDir 'src\CSharp' } else { Join-Path $normSource 'src\CSharp' }
             $setupRes = Invoke-ClaudeFixSetup `
                 -InstallRoot $normInstall `
                 -ProfilesRoot $normProfiles `
@@ -407,6 +545,7 @@ function Invoke-ClaudeFixInstall {
         UserPath           = $pathRes
         SessionPathUpdated = $sessionPathUpdated
         OAuthRouter        = $routerRes
+        RefreshedBinaries  = $refreshRes
         SetupResult        = $setupRes
     }
 }
