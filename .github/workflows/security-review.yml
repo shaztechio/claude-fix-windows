@@ -1,0 +1,67 @@
+# Copyright (c) 2026 Shazron Abdullah (shaztechio)
+# SPDX-License-Identifier: MIT
+
+# Copy of examples/caller.yml from shaztechio/multi-llm-security-review.
+# Optional: see security-review-advanced.yml for model and tuning overrides.
+# Needs repo secrets ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY (only for the
+# providers you use) and Settings → Actions → General →
+# "Allow GitHub Actions to create and approve pull requests".
+
+name: Security review
+
+on:
+  workflow_dispatch:
+    inputs:
+      anthropic:
+        description: "Anthropic (Claude Code)"
+        type: boolean
+        default: true
+      openai:
+        description: "OpenAI (Codex)"
+        type: boolean
+        default: true
+      gemini:
+        description: "Gemini Neon (experimental)"
+        type: boolean
+        default: false
+      openrouter:
+        description: "OpenRouter (experimental)"
+        type: boolean
+        default: false
+      stream-logs:
+        description: "Stream tool activity to the job log (public in public repos)"
+        type: boolean
+        default: true
+      draft:
+        description: "Open PRs as drafts"
+        type: boolean
+        default: true
+
+jobs:
+  security-review:
+    permissions:
+      contents: write
+      pull-requests: write
+      security-events: write # code scanning upload
+      actions: read          # needed by the SARIF upload on private repos
+    uses: shaztechio/multi-llm-security-review/.github/workflows/security-review.yml@7092ca51346557f626bdf8581a6b4a07556da67e # 1.1.5, pinned by commit; bump deliberately after reviewing the tool repo
+    with:
+      anthropic: ${{ inputs.anthropic }}
+      openai: ${{ inputs.openai }}
+      gemini: ${{ inputs.gemini }}
+      gemini-model: "gemini-4-neon"
+      openrouter: ${{ inputs.openrouter }}
+      openrouter-model: "z-ai/glm-5.3:floor"
+      openrouter-max-turns: ""
+      openrouter-auto-compact-window: ""
+      stream-logs: ${{ inputs.stream-logs }}
+      claude-model: ""
+      codex-model: ""
+      draft: ${{ inputs.draft }}
+      upload-sarif: true
+      tool-ref: 7092ca51346557f626bdf8581a6b4a07556da67e # 1.1.5; keep in step with the @ref on the uses: line
+    secrets: # only what the review needs, not every secret in the repo
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
