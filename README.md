@@ -1,5 +1,11 @@
 # claude-fix-windows
 
+[![CI](https://github.com/shaztechio/claude-fix-windows/actions/workflows/ci.yml/badge.svg)](https://github.com/shaztechio/claude-fix-windows/actions/workflows/ci.yml)
+[![Release](https://github.com/shaztechio/claude-fix-windows/actions/workflows/release.yml/badge.svg)](https://github.com/shaztechio/claude-fix-windows/actions/workflows/release.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/shaztechio/claude-fix-windows)](https://github.com/shaztechio/claude-fix-windows/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Windows](https://img.shields.io/badge/Windows-supported-blue.svg)](#quick-start-30-seconds)
+
 Run multiple isolated **Claude Desktop** accounts simultaneously on Windows (e.g., *Work*, *Personal*, *Client*).
 
 - **Independent sessions:** Separate logins and OAuth/connector sessions (Gmail, Calendar, Slack, MCP) per profile.
