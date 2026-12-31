@@ -65,6 +65,8 @@ on:
         type: boolean
         default: true
 
+permissions: {}
+
 jobs:
   security-review:
     permissions:
