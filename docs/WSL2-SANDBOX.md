@@ -227,6 +227,7 @@ claude-fix launch Work                             # Launch normally
 claude-fix sandbox list
 claude-fix sandbox status --probe
 claude-fix sandbox update
+claude-fix sandbox reset-notice                    # Re-enable the WSLg launch notice dialog
 claude-fix sandbox mount "C:\Projects\my-app"      # Supports --read-only
 claude-fix sandbox unmount "C:\Projects\my-app"
 claude-fix sandbox remove                          # Unregisters claude-fix-sandbox
@@ -245,6 +246,9 @@ claude-fix sandbox remove                          # Unregisters claude-fix-sand
   2. **Keyboard shortcuts:** Press **`Ctrl + Q`** or **`Alt + F4`** while the window is focused.
   3. **Title-bar context menu:** Right-click the window's title bar → **Close**.
   4. **Profile Picker or System Tray:** Right-click the `[WSL2]` profile in `claude-fix launch` (or select it in `claude-fix tray`) → **Quit Profile**.
+- **Dismissible launch notice:**
+  - When launching a WSLg profile, `claude-<slug>.exe` displays a non-blocking notice summarizing why the profile runs in WSLg, why `×` is disabled, and how to close it, with a **Don't show this notice again** checkbox saved globally in `%USERPROFILE%\.claude-fix\state.json`.
+  - Run `claude-fix sandbox reset-notice` anytime to clear the checkbox and show the notice again on the next launch (check its current state with `claude-fix sandbox status`).
 
 ### Hardened `/etc/wsl.conf` Inside `claude-fix-sandbox`
 

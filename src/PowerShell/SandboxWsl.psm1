@@ -10,8 +10,10 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if (-not (Get-Module -Name 'Config')) {
-    Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -Global
+foreach ($reqMod in @('Config', 'Compiler')) {
+    if (-not (Get-Module -Name $reqMod)) {
+        Import-Module (Join-Path $PSScriptRoot ($reqMod + '.psm1')) -Global
+    }
 }
 
 $script:DefaultSandboxDistroName = 'claude-fix-sandbox'
@@ -1372,24 +1374,26 @@ function Get-ClaudeFixWslSandboxStatus {
 
     $sandboxProfiles = @($config.profiles | Where-Object { $null -ne $_ -and [string]::Equals([string]$_.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase) })
     $mounts = if ($null -ne $sandboxCfg -and $null -ne $sandboxCfg.mounts) { @($sandboxCfg.mounts) } else { @() }
+    $state = Get-ClaudeFixState -StatePath $paths.StatePath
 
     return [pscustomobject]@{
-        Configured      = ($null -ne $sandboxCfg)
-        WslAvailable    = $wslAvailable
-        WslReady        = [bool]$readiness.Ready
-        WslVersion      = [string]$readiness.WslVersion
-        WslgVersion     = [string]$readiness.WslgVersion
-        WslExecutable   = $wslExe
-        Readiness       = $readiness
-        DistroName      = $distroName
-        LinuxUser       = $linuxUser
-        DistroExists    = $distroExists
-        DistroRunning   = $distroRunning
-        DistroListError = $listError
-        WslConfig       = $wslPrivacy
-        SandboxProfiles = @($sandboxProfiles | ForEach-Object { [string]$_.slug })
-        Mounts          = $mounts
-        Isolation       = $isolation
+        Configured           = ($null -ne $sandboxCfg)
+        WslAvailable         = $wslAvailable
+        WslReady             = [bool]$readiness.Ready
+        WslVersion           = [string]$readiness.WslVersion
+        WslgVersion          = [string]$readiness.WslgVersion
+        WslExecutable        = $wslExe
+        Readiness            = $readiness
+        DistroName           = $distroName
+        LinuxUser            = $linuxUser
+        DistroExists         = $distroExists
+        DistroRunning        = $distroRunning
+        DistroListError      = $listError
+        WslConfig            = $wslPrivacy
+        SandboxProfiles      = @($sandboxProfiles | ForEach-Object { [string]$_.slug })
+        Mounts               = $mounts
+        Isolation            = $isolation
+        CloseNoticeDismissed = [bool]$state.dismissedWslgCloseNotice
     }
 }
 
@@ -1668,7 +1672,9 @@ function Update-ClaudeFixWslSandbox {
     param(
         [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
 
-        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp')
     )
     $status = Get-ClaudeFixWslSandboxStatus -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     if (-not $status.DistroExists) {
@@ -1676,8 +1682,9 @@ function Update-ClaudeFixWslSandbox {
     }
     if (-not $PSCmdlet.ShouldProcess($status.DistroName, 'Update launcher wrappers and Linux claude-desktop inside WSL2 sandbox')) {
         return [pscustomobject]@{
-            DistroName    = $status.DistroName
-            ClaudeVersion = ''
+            DistroName       = $status.DistroName
+            ClaudeVersion    = ''
+            LaunchersRebuilt = 0
         }
     }
 
@@ -1702,9 +1709,61 @@ function Update-ClaudeFixWslSandbox {
     $lines = @($res.StdOut -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $newVersion = if ($lines.Count -gt 0) { $lines[$lines.Count - 1].Trim() } else { 'unknown' }
 
+    $launchersRebuilt = 0
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    if (Test-Path -LiteralPath $paths.ConfigPath -PathType Leaf) {
+        $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
+        $launcherProgram = Join-Path $CSharpSourceRoot 'Launcher\Program.cs'
+        if ((Test-Path -LiteralPath $sharedDir -PathType Container) -and (Test-Path -LiteralPath $launcherProgram -PathType Leaf)) {
+            $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+            $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+            $launcherSources = @($sharedSources) + @($launcherProgram)
+            foreach ($prof in @($cfg.profiles)) {
+                if ($null -eq $prof -or -not [string]::Equals([string]$prof.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+                $launcherExe = [string]$prof.launcherExePath
+                if ([string]::IsNullOrWhiteSpace($launcherExe) -or -not (Test-Path -LiteralPath $launcherExe -PathType Leaf)) {
+                    continue
+                }
+                if (-not (Test-PathWithinDirectory -Path $launcherExe -BaseDirectory $paths.LaunchersDir)) {
+                    continue
+                }
+                if (-not [string]::Equals(([System.IO.Path]::GetExtension($launcherExe)), '.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+                $item = Get-Item -LiteralPath $launcherExe -Force -ErrorAction SilentlyContinue
+                if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    continue
+                }
+                $icoArg = if ($prof.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.iconPath) -and (Test-Path -LiteralPath ([string]$prof.iconPath) -PathType Leaf)) {
+                    [string]$prof.iconPath
+                }
+                else {
+                    ''
+                }
+                $comp = Invoke-CscCompile `
+                    -SourceFiles $launcherSources `
+                    -OutputPath $launcherExe `
+                    -Target 'winexe' `
+                    -References @('System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll') `
+                    -Win32Icon $icoArg `
+                    -Optimize `
+                    -NoThrow
+                if ($comp.Success) {
+                    $launchersRebuilt++
+                }
+                else {
+                    Write-Warning ("Could not rebuild WSL2 profile launcher '{0}': {1}" -f $launcherExe, $comp.Output)
+                }
+            }
+        }
+    }
+
     return [pscustomobject]@{
-        DistroName    = $status.DistroName
-        ClaudeVersion = $newVersion
+        DistroName       = $status.DistroName
+        ClaudeVersion    = $newVersion
+        LaunchersRebuilt = $launchersRebuilt
     }
 }
 

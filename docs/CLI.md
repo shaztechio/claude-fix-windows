@@ -51,7 +51,7 @@ Complete command reference for `claude-fix`.
 
 | Command | Description | Options / Flags |
 | :--- | :--- | :--- |
-| `claude-fix sandbox <subcommand>` | Manage the isolated WSL2 + WSLg sandbox (`init`, `list`, `status`, `install-wsl`, `update`, `mount`, `unmount`, `remove`) | `--distro-name`, `--base-distro`, `--rootfs`, `--skip-claude-install`, `--probe`, `--mount-name`, `--read-only`, `--keep-cache`, `--json` |
+| `claude-fix sandbox <subcommand>` | Manage the isolated WSL2 + WSLg sandbox (`init`, `list`, `status`, `install-wsl`, `update`, `mount`, `unmount`, `reset-notice`, `remove`) | `--distro-name`, `--base-distro`, `--rootfs`, `--skip-claude-install`, `--probe`, `--mount-name`, `--read-only`, `--keep-cache`, `--json` |
 | `claude-fix list` | List profiles, data paths, running state, last-used marker, and paired `CLAUDE_CONFIG_DIR` | `--json` |
 | `claude-fix status` | Show resolved Claude Desktop executable, `claude://` router status, and profile summary | `--json` |
 | `claude-fix doctor` | Diagnose Claude Desktop discovery, `umber-finch.bin` host audit, WSL2 & `.wslconfig`, Default Apps, `PATH`, and Claude Code CLI | `--json` |
