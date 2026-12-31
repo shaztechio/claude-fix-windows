@@ -683,20 +683,10 @@ function New-PickerShortcutSet {
         }
     }
 
-    $pinnedUpdated = @()
-    if (-not [string]::IsNullOrWhiteSpace($iconPath) -and (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
-        $pinnedUpdated = @(Update-PinnedProfileShortcut `
-                -TargetExePath $targetExe `
-                -IconPath $iconPath `
-                -AppUserModelId $aumid `
-                -UserPinnedDir $UserPinnedDir)
-    }
-
     return [pscustomobject]@{
-        StartMenuShortcut  = $paths.StartMenuShortcut
-        DesktopShortcut    = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
-        CreatedPaths       = @($created.ToArray())
-        UpdatedPinnedPaths = @($pinnedUpdated)
+        StartMenuShortcut = $paths.StartMenuShortcut
+        DesktopShortcut   = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
+        CreatedPaths      = @($created.ToArray())
     }
 }
 
