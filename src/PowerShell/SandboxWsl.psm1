@@ -87,7 +87,7 @@ function Get-WslSandboxConfContent {
 function Get-WslSandboxGschemaOverrideContent {
     $lines = @(
         '[org.gnome.desktop.wm.preferences]',
-        'button-layout='':minimize,maximize,close''',
+        'button-layout='':minimize,maximize''',
         ''
     )
     return ($lines -join "`n")
@@ -164,12 +164,14 @@ function Get-WslSandboxLauncherScriptContent {
         '  mkdir -p "$gtk_dir"',
         '  gtk_ini="$gtk_dir/settings.ini"',
         '  if [[ ! -f "$gtk_ini" ]]; then',
-        '    printf "[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n" > "$gtk_ini"',
+        '    printf "[Settings]\ngtk-decoration-layout=:minimize,maximize\n" > "$gtk_ini"',
+        '  elif grep -q "^[[:space:]]*gtk-decoration-layout[[:space:]]*=[[:space:]]*:minimize,maximize,close[[:space:]]*$" "$gtk_ini" 2>/dev/null; then',
+        '    sed -i "s/^[[:space:]]*gtk-decoration-layout[[:space:]]*=[[:space:]]*:minimize,maximize,close[[:space:]]*$/gtk-decoration-layout=:minimize,maximize/" "$gtk_ini"',
         '  elif ! grep -q "^[[:space:]]*gtk-decoration-layout[[:space:]]*=" "$gtk_ini" 2>/dev/null; then',
         '    if grep -q "^\[Settings\]" "$gtk_ini" 2>/dev/null; then',
-        '      printf "\ngtk-decoration-layout=:minimize,maximize,close\n" >> "$gtk_ini"',
+        '      printf "\ngtk-decoration-layout=:minimize,maximize\n" >> "$gtk_ini"',
         '    else',
-        '      printf "\n[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n" >> "$gtk_ini"',
+        '      printf "\n[Settings]\ngtk-decoration-layout=:minimize,maximize\n" >> "$gtk_ini"',
         '    fi',
         '  fi',
         'done',

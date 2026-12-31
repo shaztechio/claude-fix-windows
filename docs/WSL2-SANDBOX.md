@@ -163,7 +163,7 @@ Enabling `interop=true` would let Linux invoke Windows binaries (`cmd.exe`, `pow
 - **Per-profile Wayland & XDG isolation:**
   - Assigns each profile isolated `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_DATA_HOME` directories under `~/.claude-profiles/<slug>/xdg/` (preventing `~/.config/Claude` collisions).
   - Launches with `--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations` for reliable side-by-side WSLg rendering.
-  - Overrides Ubuntu/GNOME's Close-only titlebar (`appmenu:close`) with Windows-style right-aligned **Minimize, Maximize, and Close** buttons by seeding per-profile GTK 3/4 `settings.ini` (`gtk-decoration-layout=:minimize,maximize,close`) and compiling a system-wide GSettings override (`/usr/share/glib-2.0/schemas/99-claude-fix.gschema.override`) during `sandbox init` / `sandbox update`.
+  - Overrides Ubuntu/GNOME's Close-only titlebar (`appmenu:close`) with right-aligned **Minimize** and **Maximize** buttons only (`:minimize,maximize`, intentionally omitting `×` so Windows close-to-tray muscle memory cannot accidentally stop running agents) by seeding per-profile GTK 3/4 `settings.ini` and compiling a system-wide GSettings override (`/usr/share/glib-2.0/schemas/99-claude-fix.gschema.override`) during `sandbox init` / `sandbox update`.
 
 ---
 
@@ -231,6 +231,20 @@ claude-fix sandbox mount "C:\Projects\my-app"      # Supports --read-only
 claude-fix sandbox unmount "C:\Projects\my-app"
 claude-fix sandbox remove                          # Unregisters claude-fix-sandbox
 ```
+
+### Why the `×` Button Is Disabled & How to Close WSLg Windows
+
+- **Why the `×` close button is hidden (protecting running agents):**
+  - On native Windows Claude Desktop, clicking `×` **always hides the window to the system tray**, leaving long-running **agents**, Cowork sessions, MCP tools, and scheduled tasks running safely in the background.
+  - Official Linux Claude Desktop inside WSLg has **no close-to-tray mode** (`window-all-closed` immediately calls `app.quit()`), so a single muscle-memory click on `×` terminates the entire app and aborts any active agent execution without warning.
+  - To match Windows' safe default behavior, WSLg profile windows show **Minimize (`—`)** and **Maximize (`□`)** only (`:minimize,maximize`), so top-right clicks never kill running agents.
+- **How to tuck a window away (keep agents running):**
+  - Click **`—` (Minimize)** on the title bar, click the profile's **Windows Taskbar icon**, or press **`Win + Down`**.
+- **How to intentionally close / quit a WSLg Claude Desktop window:**
+  1. **Windows Taskbar:** Right-click the profile's taskbar icon → **Close window**.
+  2. **Keyboard shortcuts:** Press **`Ctrl + Q`** or **`Alt + F4`** while the window is focused.
+  3. **Title-bar context menu:** Right-click the window's title bar → **Close**.
+  4. **Profile Picker or System Tray:** Right-click the `[WSL2]` profile in `claude-fix launch` (or select it in `claude-fix tray`) → **Quit Profile**.
 
 ### Hardened `/etc/wsl.conf` Inside `claude-fix-sandbox`
 

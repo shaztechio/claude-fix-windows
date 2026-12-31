@@ -229,6 +229,11 @@ claude-fix config-dir Work default
   - Change icons anytime with `claude-fix icon <Name> ...` (updates live on running WSL2 profiles without restarting).
   - Run `claude-fix tray start` for a unified profile switcher menu that keeps closed (`X`) profiles minimized in the taskbar.
 
+- **Why WSL2 (WSLg) windows hide the `×` button & how to close them**
+  - **Protecting running agents:** Native Windows Claude Desktop always hides to the system tray on `×`, keeping active **agents**, Cowork sessions, and background tasks alive. Official Linux Claude Desktop inside WSLg has no close-to-tray mode—closing the window quits immediately and stops any running agent without warning. To match Windows safety and prevent accidental clicks, WSLg title bars display **Minimize (`—`)** and **Maximize (`□`)** only (`:minimize,maximize`).
+  - **Keep agents running:** Click **`—` (Minimize)**, click the taskbar icon, or press **`Win + Down`**.
+  - **Intentionally close / quit a WSLg profile:** Right-click its **Windows Taskbar icon → Close window**, press **`Ctrl + Q`** or **`Alt + F4`**, **right-click the title bar → Close**, or choose **Quit Profile** in `claude-fix launch` / `claude-fix tray`.
+
 - **What `.zip` backups include (and skip)**
   - **Skipped by default** (keeps archives small and Explorer-compatible): lockfiles, regenerable Chromium caches (`Cache`, `Code Cache`, `GPUCache`, `logs`, etc.), and multi-GB auto-downloaded runtimes (`vm_bundles`, `claude-code`, `claude-code-vm`).
   - **Preserved:** settings, MCP configs (`claude_desktop_config.json`), sessions, and `claude-code-sessions/`.

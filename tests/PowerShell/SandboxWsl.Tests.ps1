@@ -51,14 +51,16 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         $launcher | Should -Match 'WaylandWindowDecorations'
         $launcher | Should -Match 'gtk-3\.0'
         $launcher | Should -Match 'gtk-4\.0'
-        $launcher | Should -Match 'gtk-decoration-layout=:minimize,maximize,close'
+        $launcher | Should -Match 'gtk-decoration-layout=:minimize,maximize'
+        $launcher | Should -Match 'sed -i'
         $launcher | Should -Match '--url-bridge'
         $launcher | Should -Match 'CLAUDE_FIX_URL_FIFO='
         ($launcher.IndexOf("`r") -lt 0) | Should -BeTrue
 
         $gschema = Get-WslSandboxGschemaOverrideContent
         $gschema | Should -Match '\[org\.gnome\.desktop\.wm\.preferences\]'
-        $gschema | Should -Match "button-layout=':minimize,maximize,close'"
+        $gschema | Should -Match "button-layout=':minimize,maximize'"
+        $gschema | Should -Not -Match ':minimize,maximize,close'
         ($gschema.IndexOf("`r") -lt 0) | Should -BeTrue
 
         $status = Get-WslSandboxStatusScriptContent
