@@ -1354,6 +1354,133 @@ function Get-ClaudeFixWslSandboxStatus {
     }
 }
 
+function Get-ClaudeFixWslSandboxList {
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [AllowNull()]
+        [object]$ReadinessInfo = $null,
+
+        [AllowNull()]
+        [string[]]$InstalledDistros = $null,
+
+        [AllowNull()]
+        [string[]]$RunningDistros = $null,
+
+        [AllowNull()]
+        [hashtable]$ProfileRunningMap = $null
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    $sandboxCfg = if ($config.PSObject.Properties['sandbox'] -and $null -ne $config.sandbox) { $config.sandbox } else { $null }
+
+    $configuredDistro = if ($null -ne $sandboxCfg -and -not [string]::IsNullOrWhiteSpace([string]$sandboxCfg.wslDistroName)) {
+        [string]$sandboxCfg.wslDistroName
+    }
+    else {
+        ''
+    }
+    $linuxUser = if ($null -ne $sandboxCfg -and -not [string]::IsNullOrWhiteSpace([string]$sandboxCfg.wslUser)) {
+        [string]$sandboxCfg.wslUser
+    }
+    else {
+        $script:DefaultSandboxLinuxUser
+    }
+
+    $readiness = if ($null -ne $ReadinessInfo) { $ReadinessInfo } else { Get-WslSandboxReadiness }
+
+    $allManagedNames = @()
+    $runningManagedNames = @()
+    $listError = ''
+
+    if ($null -ne $InstalledDistros) {
+        $allManagedNames = @($InstalledDistros | Where-Object { Test-ValidSandboxDistroName -Name $_ })
+        if ($null -ne $RunningDistros) {
+            $runningManagedNames = @($RunningDistros | Where-Object { Test-ValidSandboxDistroName -Name $_ })
+        }
+    }
+    elseif ($readiness.Ready) {
+        $allRes = Get-WslSandboxDistroList
+        if ($allRes.Success) {
+            $allManagedNames = @($allRes.Distros | Where-Object { Test-ValidSandboxDistroName -Name $_ })
+            if ($allManagedNames.Count -gt 0) {
+                $runRes = Get-WslSandboxDistroList -RunningOnly
+                if ($runRes.Success) {
+                    $runningManagedNames = @($runRes.Distros | Where-Object { Test-ValidSandboxDistroName -Name $_ })
+                }
+            }
+        }
+        else {
+            $listError = $allRes.Error
+        }
+    }
+    else {
+        $listError = [string]$readiness.Summary
+    }
+
+    $distroEntries = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($name in $allManagedNames) {
+        $isCfg = (-not [string]::IsNullOrEmpty($configuredDistro)) -and [string]::Equals($name, $configuredDistro, [System.StringComparison]::OrdinalIgnoreCase)
+        $distroEntries.Add([pscustomobject]@{
+            Name       = [string]$name
+            Running    = [bool]($runningManagedNames -contains $name)
+            Configured = [bool]$isCfg
+        }) | Out-Null
+    }
+
+    $wslProfilesRaw = @($config.profiles | Where-Object {
+        $null -ne $_ -and [string]::Equals([string]$_.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)
+    })
+
+    $wslRunningMap = @{}
+    if ($null -ne $ProfileRunningMap) {
+        $wslRunningMap = $ProfileRunningMap
+    }
+    elseif ($null -eq $InstalledDistros -and $wslProfilesRaw.Count -gt 0) {
+        $probeDistro = if (-not [string]::IsNullOrEmpty($configuredDistro)) { $configuredDistro } else { $script:DefaultSandboxDistroName }
+        if ($runningManagedNames -contains $probeDistro) {
+            $slugs = @($wslProfilesRaw | ForEach-Object { [string]$_.slug })
+            $probeArgs = @('-d', $probeDistro, '-u', $linuxUser, '--exec', '/usr/local/bin/claude-fix-status') + $slugs
+            $probeRes = Invoke-WslSandboxCommand -Arguments $probeArgs -TimeoutMs 5000
+            if ($probeRes.Success -and -not [string]::IsNullOrWhiteSpace($probeRes.StdOut)) {
+                foreach ($line in ($probeRes.StdOut -split "`n")) {
+                    if ($line -match '^([a-z0-9][a-z0-9-]{0,62})=([01]):([01])$') {
+                        $wslRunningMap[$Matches[1]] = ($Matches[2] -eq '1')
+                    }
+                }
+            }
+        }
+    }
+
+    $profileEntries = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($prof in $wslProfilesRaw) {
+        $slug = [string]$prof.slug
+        $profileEntries.Add([pscustomobject]@{
+            Name            = [string]$prof.name
+            Slug            = $slug
+            Running         = [bool]($wslRunningMap.ContainsKey($slug) -and [bool]$wslRunningMap[$slug])
+            WslUserDataDir  = if ($prof.PSObject.Properties['wslUserDataDir']) { [string]$prof.wslUserDataDir } else { '' }
+            LauncherExePath = if ($prof.PSObject.Properties['launcherExePath']) { [string]$prof.launcherExePath } else { '' }
+        }) | Out-Null
+    }
+
+    $mounts = if ($null -ne $sandboxCfg -and $null -ne $sandboxCfg.mounts) { @($sandboxCfg.mounts) } else { @() }
+
+    return [pscustomobject]@{
+        Configured            = ($null -ne $sandboxCfg)
+        WslReady              = [bool]$readiness.Ready
+        ConfiguredDistro      = $configuredDistro
+        DefaultDistroName     = $script:DefaultSandboxDistroName
+        Distros               = @($distroEntries.ToArray())
+        Profiles              = @($profileEntries.ToArray())
+        Mounts                = $mounts
+        DistroListError       = $listError
+        Readiness             = $readiness
+    }
+}
+
 function Initialize-ClaudeFixWslSandbox {
     param(
         [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
@@ -1389,28 +1516,43 @@ function Initialize-ClaudeFixWslSandbox {
     if (-not $existing.Success) {
         throw ("Could not list WSL distros: {0}" -f $existing.Error)
     }
-    if ($existing.Distros -contains $DistroName) {
-        throw ("WSL2 sandbox distro '{0}' already exists. Use 'claude-fix sandbox status', 'claude-fix sandbox update', or 'claude-fix sandbox remove' first." -f $DistroName)
-    }
 
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    $distroExistsAlready = ($existing.Distros -contains $DistroName)
+
+    $isAlreadyConfigured = (
+        $config.PSObject.Properties['sandbox'] -and
+        $null -ne $config.sandbox -and
+        [string]::Equals([string]$config.sandbox.wslDistroName, $DistroName, [System.StringComparison]::OrdinalIgnoreCase)
+    )
+    if ($distroExistsAlready -and $isAlreadyConfigured) {
+        throw ("WSL2 sandbox distro '{0}' already exists and is configured. Use 'claude-fix sandbox status', 'claude-fix sandbox update', or 'claude-fix sandbox remove' first." -f $DistroName)
+    }
+
     $null = New-ProtectedDirectory -Path $paths.InstallRoot
     $sandboxRoot = $paths.SandboxDir
     $cacheDir = Join-Path $sandboxRoot 'cache'
     $distroDir = Join-Path $sandboxRoot 'distro'
-    foreach ($dir in @($sandboxRoot, $cacheDir, $distroDir)) {
-        if (-not (Test-Path -LiteralPath $dir)) {
-            New-Item -ItemType Directory -Path $dir -Force | Out-Null
-        }
+
+    if ($distroExistsAlready) {
+        Write-Host ("Found existing unconfigured WSL2 sandbox distro '{0}'; re-attaching and verifying lockdown..." -f $DistroName)
     }
+    else {
+        foreach ($dir in @($sandboxRoot, $cacheDir, $distroDir)) {
+            if (-not (Test-Path -LiteralPath $dir)) {
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            }
+        }
 
-    $localImage = Get-VerifiedSandboxWslImage -CacheDir $cacheDir -BaseDistroName $BaseDistro -OverrideRootfsPath $RootfsPath
-    $provArgs = Get-WslSandboxProvisionArgumentList -DistroName $DistroName -InstallDir $distroDir -LocalImagePath $localImage
+        $localImage = Get-VerifiedSandboxWslImage -CacheDir $cacheDir -BaseDistroName $BaseDistro -OverrideRootfsPath $RootfsPath
+        $provArgs = Get-WslSandboxProvisionArgumentList -DistroName $DistroName -InstallDir $distroDir -LocalImagePath $localImage
 
-    Write-Host ("Provisioning isolated WSL2 distro '{0}' offline into '{1}'..." -f $DistroName, $distroDir)
-    $importRes = Invoke-WslSandboxCommand -Arguments $provArgs -TimeoutMs 600000
-    if (-not $importRes.Success) {
-        throw ("WSL2 distro provisioning failed (Exit {0}): {1} {2}" -f $importRes.ExitCode, $importRes.StdOut, $importRes.StdErr)
+        Write-Host ("Provisioning isolated WSL2 distro '{0}' offline into '{1}'..." -f $DistroName, $distroDir)
+        $importRes = Invoke-WslSandboxCommand -Arguments $provArgs -TimeoutMs 600000
+        if (-not $importRes.Success) {
+            throw ("WSL2 distro provisioning failed (Exit {0}): {1} {2}" -f $importRes.ExitCode, $importRes.StdOut, $importRes.StdErr)
+        }
     }
 
     Write-Host 'Locking down /etc/wsl.conf (automount=false, interop=false, appendWindowsPath=false, user=claude)...'
@@ -1428,7 +1570,15 @@ function Initialize-ClaudeFixWslSandbox {
 
     $null = Invoke-WslSandboxCommand -Arguments @('--terminate', $DistroName) -TimeoutMs 30000
 
-    if (-not $SkipClaudeInstall) {
+    $needClaudeInstall = -not $SkipClaudeInstall
+    if ($needClaudeInstall -and $distroExistsAlready) {
+        $binCheck = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', $script:DefaultSandboxLinuxUser, '--', 'bash', '-ec', 'command -v claude-desktop >/dev/null 2>&1') -TimeoutMs 30000
+        if ($binCheck.Success) {
+            $needClaudeInstall = $false
+        }
+    }
+
+    if ($needClaudeInstall) {
         Write-Host 'Installing official Linux Claude Desktop & WSLg clipboard bridge via APT (this may take 1-3 minutes)...'
         $aptScript = @(
             'set -euo pipefail',
@@ -1447,13 +1597,18 @@ function Initialize-ClaudeFixWslSandbox {
         }
     }
 
-    $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+    $existingMounts = if ($config.PSObject.Properties['sandbox'] -and $null -ne $config.sandbox -and $null -ne $config.sandbox.mounts) {
+        @($config.sandbox.mounts)
+    }
+    else {
+        @()
+    }
     $config.sandbox = [pscustomobject]@{
         wslDistroName    = $DistroName
         wslUser          = $script:DefaultSandboxLinuxUser
         baseDistro       = $BaseDistro
         oauthBrowserMode = 'host'
-        mounts           = @()
+        mounts           = $existingMounts
     }
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
 
@@ -1462,6 +1617,7 @@ function Initialize-ClaudeFixWslSandbox {
         DistroName = $DistroName
         LinuxUser  = $script:DefaultSandboxLinuxUser
         InstallDir = $distroDir
+        Reattached = [bool]$distroExistsAlready
         Isolation  = $probe
         WslConfig  = (Get-WslConfigPrivacyInfo)
     }
@@ -1743,6 +1899,7 @@ Export-ModuleMember -Function @(
     'Get-HostClaudeUmberFinchAudit',
     'Invoke-WslSandboxIsolationProbe',
     'Get-ClaudeFixWslSandboxStatus',
+    'Get-ClaudeFixWslSandboxList',
     'Initialize-ClaudeFixWslSandbox',
     'Update-ClaudeFixWslSandbox',
     'Mount-ClaudeFixWslFolder',

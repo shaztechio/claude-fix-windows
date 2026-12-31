@@ -120,7 +120,7 @@ Available Commands:
     --rebuild               Recompile claude-tray.exe before starting
     --keep-in-taskbar       Keep closed (hidden-to-tray) profiles minimized in taskbar (default)
     --no-keep-in-taskbar    Allow closed profiles to hide completely into system tray
-  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | status | install-wsl | update | mount | unmount | remove
+  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | list | status | install-wsl | update | mount | unmount | remove
     --distro-name <Name>    Custom claude-fix-* WSL2 distro name (default: claude-fix-sandbox)
     --base-distro <Name>    Base WSL distribution to install (default: Ubuntu-24.04)
     --rootfs <Path>         Local .wsl or .tar.gz image path (offline init)
@@ -476,6 +476,39 @@ function Get-ProfileStatusEntry {
     return @($rows.ToArray())
 }
 
+function Write-ClaudeFixError {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Message = ''
+    )
+    $text = if ([string]::IsNullOrWhiteSpace($Message)) { 'Unknown error.' } else { $Message.Trim() }
+    $line = 'Error: ' + $text
+    if ([System.Console]::IsErrorRedirected) {
+        [System.Console]::Error.WriteLine($line)
+    }
+    else {
+        $prevColor = $null
+        $colorSet = $false
+        try {
+            $prevColor = [System.Console]::ForegroundColor
+            [System.Console]::ForegroundColor = [System.ConsoleColor]::Red
+            $colorSet = $true
+        }
+        catch {
+            $colorSet = $false
+        }
+        try {
+            [System.Console]::Error.WriteLine($line)
+        }
+        finally {
+            if ($colorSet) {
+                try { [System.Console]::ForegroundColor = $prevColor } catch { Write-Verbose 'Could not restore console color.' }
+            }
+        }
+    }
+}
+
 function Invoke-ClaudeFixCli {
     param(
         [string]$SubCommand = 'help',
@@ -505,7 +538,7 @@ function Invoke-ClaudeFixCli {
         $opts = ConvertFrom-CliArgumentList -RawArgs $safeSubArgs
     }
     catch {
-        Write-Error $_.Exception.Message
+        Write-ClaudeFixError -Message $_.Exception.Message
         return 2
     }
 
@@ -527,7 +560,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -544,7 +577,7 @@ function Invoke-ClaudeFixCli {
                     -not [string]::IsNullOrWhiteSpace($opts.ClaudeConfigDir) -or
                     -not [string]::IsNullOrWhiteSpace($opts.UserDataDir)
                 )) {
-                Write-Error 'Options --color, --icon, --label, --claude-config-dir, and --user-data-dir can only be used when creating a single profile.'
+                Write-ClaudeFixError -Message 'Options --color, --icon, --label, --claude-config-dir, and --user-data-dir can only be used when creating a single profile.'
                 return 2
             }
 
@@ -621,7 +654,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -653,7 +686,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -686,7 +719,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -716,7 +749,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -771,7 +804,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -808,7 +841,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -866,14 +899,14 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
 
         'import' {
             if (($opts.Backup -or -not [string]::IsNullOrWhiteSpace($opts.BackupPath)) -and -not $opts.Replace) {
-                Write-Error 'Option --backup / --backup-path can only be used with --replace.' -ErrorAction Continue
+                Write-ClaudeFixError -Message 'Option --backup / --backup-path can only be used with --replace.'
                 return 2
             }
 
@@ -891,7 +924,7 @@ function Invoke-ClaudeFixCli {
                     $opts.IsolateLocalAppData -or
                     $opts.NoDesktop
                 ) {
-                    Write-Error 'Managed profile options (--color, --icon, --label, --user-data-dir, --claude-config-dir, --isolate-localappdata, --no-desktop) cannot be used with --default.' -ErrorAction Continue
+                    Write-ClaudeFixError -Message 'Managed profile options (--color, --icon, --label, --user-data-dir, --claude-config-dir, --isolate-localappdata, --no-desktop) cannot be used with --default.'
                     return 2
                 }
 
@@ -920,7 +953,7 @@ function Invoke-ClaudeFixCli {
                     return 0
                 }
                 catch {
-                    Write-Error $_.Exception.Message -ErrorAction Continue
+                    Write-ClaudeFixError -Message $_.Exception.Message
                     return 1
                 }
             }
@@ -930,7 +963,7 @@ function Invoke-ClaudeFixCli {
                     return 2
                 }
                 if (-not [string]::IsNullOrWhiteSpace($opts.TargetDir)) {
-                    Write-Error 'Option --target-dir can only be used with --default. Use --user-data-dir for managed profiles.' -ErrorAction Continue
+                    Write-ClaudeFixError -Message 'Option --target-dir can only be used with --default. Use --user-data-dir for managed profiles.'
                     return 2
                 }
 
@@ -985,7 +1018,7 @@ function Invoke-ClaudeFixCli {
                     return 0
                 }
                 catch {
-                    Write-Error $_.Exception.Message -ErrorAction Continue
+                    Write-ClaudeFixError -Message $_.Exception.Message
                     return 1
                 }
             }
@@ -1152,7 +1185,7 @@ function Invoke-ClaudeFixCli {
                 }
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -1254,13 +1287,13 @@ function Invoke-ClaudeFixCli {
                 }
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
         'sandbox' {
             if ($opts.Positional.Count -eq 0) {
-                Write-Host 'Usage: claude-fix sandbox <init|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
                 return 2
             }
             $sbAction = $opts.Positional[0].Trim().ToLowerInvariant()
@@ -1281,7 +1314,12 @@ function Invoke-ClaudeFixCli {
                             Write-Output ($res | ConvertTo-Json -Depth 6)
                             return 0
                         }
-                        Write-Host ("Initialized WSL2 sandbox distro '{0}' (user: {1})." -f $res.DistroName, $res.LinuxUser) -ForegroundColor Green
+                        if ($res.PSObject.Properties['Reattached'] -and [bool]$res.Reattached) {
+                            Write-Host ("Re-attached existing WSL2 sandbox distro '{0}' (user: {1})." -f $res.DistroName, $res.LinuxUser) -ForegroundColor Green
+                        }
+                        else {
+                            Write-Host ("Initialized WSL2 sandbox distro '{0}' (user: {1})." -f $res.DistroName, $res.LinuxUser) -ForegroundColor Green
+                        }
                         if ($null -ne $res.Isolation -and $res.Isolation.Success) {
                             foreach ($chk in @($res.Isolation.Checks)) {
                                 $tag = if ($chk.Pass) { '[PASS]' } else { '[FAIL]' }
@@ -1290,6 +1328,58 @@ function Invoke-ClaudeFixCli {
                         }
                         if ($null -ne $res.WslConfig -and $res.WslConfig.IsMirrored) {
                             Write-Warning 'Detected networkingMode=mirrored in %USERPROFILE%\.wslconfig. Remove it (or set networkingMode=nat) and run "wsl --shutdown" to block host port visibility.'
+                        }
+                        return 0
+                    }
+                    'list' {
+                        $sbList = Get-ClaudeFixWslSandboxList `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot
+                        if ($opts.AsJson) {
+                            Write-Output ($sbList | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        Write-Host 'WSL2 Sandbox Distros (claude-fix-*):'
+                        if (-not $sbList.WslReady -and @($sbList.Distros).Count -eq 0) {
+                            Write-Host ('  (WSL2 not ready: {0})' -f $sbList.DistroListError) -ForegroundColor Yellow
+                        }
+                        elseif (-not [string]::IsNullOrWhiteSpace([string]$sbList.DistroListError) -and @($sbList.Distros).Count -eq 0) {
+                            Write-Host ('  (unable to list WSL2 distros: {0})' -f $sbList.DistroListError) -ForegroundColor Yellow
+                        }
+                        elseif (@($sbList.Distros).Count -eq 0) {
+                            Write-Host '  (none)'
+                        }
+                        else {
+                            foreach ($d in @($sbList.Distros)) {
+                                $runState = if ($d.Running) { 'running' } else { 'stopped' }
+                                $cfgTag = if ($d.Configured) { ' [active]' } else { ' [unattached]' }
+                                Write-Host ('  - {0} [{1}]{2}' -f $d.Name, $runState, $cfgTag)
+                            }
+                        }
+
+                        Write-Host 'Sandboxed Profiles ([WSL2]):'
+                        if (@($sbList.Profiles).Count -eq 0) {
+                            Write-Host '  (none)'
+                        }
+                        else {
+                            foreach ($p in @($sbList.Profiles)) {
+                                $runState = if ($p.Running) { 'running' } else { 'stopped' }
+                                Write-Host ('  - {0} ({1}) [{2}]' -f $p.Name, $p.Slug, $runState)
+                                if (-not [string]::IsNullOrWhiteSpace([string]$p.WslUserDataDir)) {
+                                    Write-Host ('      WSL Data: {0}' -f $p.WslUserDataDir)
+                                }
+                            }
+                        }
+
+                        Write-Host 'Shared Host Mounts:'
+                        if (@($sbList.Mounts).Count -eq 0) {
+                            Write-Host '  (none)'
+                        }
+                        else {
+                            foreach ($m in @($sbList.Mounts)) {
+                                $roTag = if ($m.readOnly) { ' [ro]' } else { ' [rw]' }
+                                Write-Host ('  - {0} -> {1}{2}' -f $m.hostPath, $m.guestPath, $roTag)
+                            }
                         }
                         return 0
                     }
@@ -1402,13 +1492,13 @@ function Invoke-ClaudeFixCli {
                         return 0
                     }
                     default {
-                        Write-Host 'Usage: claude-fix sandbox <init|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                        Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
                         return 2
                     }
                 }
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
@@ -1439,14 +1529,14 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
         'clean' {
             $uninstallScript = Join-Path $PSScriptRoot 'uninstall.ps1'
             if (-not (Test-Path -LiteralPath $uninstallScript -PathType Leaf)) {
-                Write-Error ("Uninstaller script not found at '{0}'." -f $uninstallScript)
+                Write-ClaudeFixError -Message ("Uninstaller script not found at '{0}'." -f $uninstallScript)
                 return 1
             }
             try {
@@ -1462,7 +1552,7 @@ function Invoke-ClaudeFixCli {
                 return 0
             }
             catch {
-                Write-Error $_.Exception.Message -ErrorAction Continue
+                Write-ClaudeFixError -Message $_.Exception.Message
                 return 1
             }
         }
