@@ -92,7 +92,15 @@ namespace ClaudeFixInUseTest {
             (& $outExe) | Should -Be 'V2'
         }
         finally {
-            try { if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit(3000) | Out-Null } } catch { }
+            try {
+                if (-not $proc.HasExited) {
+                    $proc.Kill()
+                    $proc.WaitForExit(3000) | Out-Null
+                }
+            }
+            catch {
+                Write-Verbose ("Cleanup ignore: {0}" -f $_.Exception.Message)
+            }
             $proc.Dispose()
         }
     }
