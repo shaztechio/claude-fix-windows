@@ -100,13 +100,28 @@ Describe 'Config and State CRUD' {
     It 'Persists and reads last-used profile state' {
         $initial = Get-ClaudeFixState -StatePath $script:Paths.StatePath
         $initial.lastUsedProfile | Should -BeNullOrEmpty
+        $initial.dismissedWslgCloseNotice | Should -BeFalse
 
         $updated = Update-ClaudeFixLastUsedProfile -Slug 'work' -StatePath $script:Paths.StatePath
         $updated.lastUsedProfile | Should -Be 'work'
         $updated.lastUpdatedAt | Should -Not -BeNullOrEmpty
+        $updated.dismissedWslgCloseNotice | Should -BeFalse
+
+        $dismissed = Set-ClaudeFixWslgCloseNotice -Dismissed $true -StatePath $script:Paths.StatePath
+        $dismissed.DismissedWslgCloseNotice | Should -BeTrue
+        $dismissed.Changed | Should -BeTrue
+
+        $afterUpdate = Update-ClaudeFixLastUsedProfile -Slug 'personal' -StatePath $script:Paths.StatePath
+        $afterUpdate.lastUsedProfile | Should -Be 'personal'
+        $afterUpdate.dismissedWslgCloseNotice | Should -BeTrue
+
+        $reset = Set-ClaudeFixWslgCloseNotice -Dismissed $false -StatePath $script:Paths.StatePath
+        $reset.DismissedWslgCloseNotice | Should -BeFalse
+        $reset.Changed | Should -BeTrue
 
         $reloaded = Get-ClaudeFixState -StatePath $script:Paths.StatePath
-        $reloaded.lastUsedProfile | Should -Be 'work'
+        $reloaded.lastUsedProfile | Should -Be 'personal'
+        $reloaded.dismissedWslgCloseNotice | Should -BeFalse
     }
 }
 

@@ -1210,9 +1210,10 @@ function Get-ClaudeFixState {
         [string]$StatePath = (Get-ClaudeFixPath).StatePath
     )
     $defaultState = [pscustomobject]@{
-        schemaVersion   = $script:CurrentSchemaVersion
-        lastUsedProfile = $null
-        lastUpdatedAt   = $null
+        schemaVersion            = $script:CurrentSchemaVersion
+        lastUsedProfile          = $null
+        lastUpdatedAt            = $null
+        dismissedWslgCloseNotice = $false
     }
     if (-not (Test-Path -LiteralPath $StatePath)) {
         return $defaultState
@@ -1226,9 +1227,10 @@ function Get-ClaudeFixState {
         return $defaultState
     }
     return [pscustomobject]@{
-        schemaVersion   = if ($parsed.PSObject.Properties['schemaVersion'] -and $null -ne $parsed.schemaVersion) { [int]$parsed.schemaVersion } else { $script:CurrentSchemaVersion }
-        lastUsedProfile = if ($parsed.PSObject.Properties['lastUsedProfile'] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.lastUsedProfile)) { [string]$parsed.lastUsedProfile } else { $null }
-        lastUpdatedAt   = if ($parsed.PSObject.Properties['lastUpdatedAt'] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.lastUpdatedAt)) { [string]$parsed.lastUpdatedAt } else { $null }
+        schemaVersion            = if ($parsed.PSObject.Properties['schemaVersion'] -and $null -ne $parsed.schemaVersion) { [int]$parsed.schemaVersion } else { $script:CurrentSchemaVersion }
+        lastUsedProfile          = if ($parsed.PSObject.Properties['lastUsedProfile'] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.lastUsedProfile)) { [string]$parsed.lastUsedProfile } else { $null }
+        lastUpdatedAt            = if ($parsed.PSObject.Properties['lastUpdatedAt'] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.lastUpdatedAt)) { [string]$parsed.lastUpdatedAt } else { $null }
+        dismissedWslgCloseNotice = if ($parsed.PSObject.Properties['dismissedWslgCloseNotice'] -and $null -ne $parsed.dismissedWslgCloseNotice) { [bool]$parsed.dismissedWslgCloseNotice } else { $false }
     }
 }
 
@@ -1244,8 +1246,40 @@ function Save-ClaudeFixState {
         lastUsedProfile = if ($State.PSObject.Properties['lastUsedProfile'] -and -not [string]::IsNullOrWhiteSpace([string]$State.lastUsedProfile)) { [string]$State.lastUsedProfile } else { $null }
         lastUpdatedAt   = if ($State.PSObject.Properties['lastUpdatedAt'] -and -not [string]::IsNullOrWhiteSpace([string]$State.lastUpdatedAt)) { [string]$State.lastUpdatedAt } else { (Get-Date).ToUniversalTime().ToString('o') }
     }
+    if ($State.PSObject.Properties['dismissedWslgCloseNotice'] -and [bool]$State.dismissedWslgCloseNotice) {
+        $payload['dismissedWslgCloseNotice'] = $true
+    }
     $json = ConvertTo-Json -InputObject $payload -Depth 5
     Write-Utf8FileAtomic -Path $StatePath -Content ($json + "`r`n")
+}
+
+function Set-ClaudeFixWslgCloseNotice {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [bool]$Dismissed,
+
+        [string]$StatePath = (Get-ClaudeFixPath).StatePath
+    )
+    $state = Get-ClaudeFixState -StatePath $StatePath
+    $wasDismissed = [bool]$state.dismissedWslgCloseNotice
+    if (-not $PSCmdlet.ShouldProcess($StatePath, ("Set dismissedWslgCloseNotice to {0}" -f $Dismissed))) {
+        return [pscustomobject]@{
+            StatePath                = $StatePath
+            PreviousDismissed        = $wasDismissed
+            DismissedWslgCloseNotice = $wasDismissed
+            Changed                  = $false
+        }
+    }
+    $state.dismissedWslgCloseNotice = $Dismissed
+    $state.lastUpdatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Save-ClaudeFixState -State $state -StatePath $StatePath
+    return [pscustomobject]@{
+        StatePath                = $StatePath
+        PreviousDismissed        = $wasDismissed
+        DismissedWslgCloseNotice = $Dismissed
+        Changed                  = ($wasDismissed -ne $Dismissed)
+    }
 }
 
 function Update-ClaudeFixLastUsedProfile {
@@ -1296,5 +1330,6 @@ Export-ModuleMember -Function @(
     'Set-ClaudeFixProfileConfigDir',
     'Get-ClaudeFixState',
     'Save-ClaudeFixState',
-    'Update-ClaudeFixLastUsedProfile'
+    'Update-ClaudeFixLastUsedProfile',
+    'Set-ClaudeFixWslgCloseNotice'
 )

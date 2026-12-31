@@ -373,7 +373,7 @@ function Update-InstalledCompiledBinary {
                     -SourceFiles $launcherSources `
                     -OutputPath $launcherExe `
                     -Target 'winexe' `
-                    -References @('System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Windows.Forms.dll') `
+                    -References @('System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll') `
                     -Win32Icon $icoArg `
                     -Optimize `
                     -NoThrow

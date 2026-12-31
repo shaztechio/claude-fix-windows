@@ -120,7 +120,7 @@ Available Commands:
     --rebuild               Recompile claude-tray.exe before starting
     --keep-in-taskbar       Keep closed (hidden-to-tray) profiles minimized in taskbar (default)
     --no-keep-in-taskbar    Allow closed profiles to hide completely into system tray
-  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | list | status | install-wsl | update | mount | unmount | remove
+  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | list | status | install-wsl | update | mount | unmount | reset-notice | remove
     --distro-name <Name>    Custom claude-fix-* WSL2 distro name (default: claude-fix-sandbox)
     --base-distro <Name>    Base WSL distribution to install (default: Ubuntu-24.04)
     --rootfs <Path>         Local .wsl or .tar.gz image path (offline init)
@@ -1301,7 +1301,7 @@ function Invoke-ClaudeFixCli {
         }
         'sandbox' {
             if ($opts.Positional.Count -eq 0) {
-                Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|reset-notice|remove> [options]' -ForegroundColor Yellow
                 return 2
             }
             $sbAction = $opts.Positional[0].Trim().ToLowerInvariant()
@@ -1416,6 +1416,13 @@ function Invoke-ClaudeFixCli {
                         }
                         Write-Host ('  Distro:         {0} (Exists={1}, Running={2})' -f $st.DistroName, $st.DistroExists, $st.DistroRunning)
                         Write-Host ('  Networking:     {0}' -f $st.WslConfig.NetworkingMode)
+                        $noticeText = if ($st.PSObject.Properties['CloseNoticeDismissed'] -and [bool]$st.CloseNoticeDismissed) {
+                            'dismissed (run "claude-fix sandbox reset-notice" to show again)'
+                        }
+                        else {
+                            'enabled (shown on WSLg profile launch)'
+                        }
+                        Write-Host ('  Launch Notice:  {0}' -f $noticeText)
                         if ($st.WslConfig.IsMirrored) {
                             Write-Warning 'networkingMode=mirrored exposes host Windows ports to WSL2. Switch to NAT in %USERPROFILE%\.wslconfig for strict isolation.'
                         }
@@ -1444,12 +1451,18 @@ function Invoke-ClaudeFixCli {
                         return $(if ($res.AlreadyReady -or $res.Succeeded) { 0 } else { 1 })
                     }
                     'update' {
-                        $res = Update-ClaudeFixWslSandbox -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+                        $res = Update-ClaudeFixWslSandbox `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot `
+                            -CSharpSourceRoot $script:CSharpSourceRoot
                         if ($opts.AsJson) {
                             Write-Output ($res | ConvertTo-Json -Depth 6)
                             return 0
                         }
                         Write-Host ("Updated WSL2 sandbox '{0}' (Linux claude-desktop {1})." -f $res.DistroName, $res.ClaudeVersion) -ForegroundColor Green
+                        if ($res.PSObject.Properties['LaunchersRebuilt'] -and [int]$res.LaunchersRebuilt -gt 0) {
+                            Write-Host ("  Refreshed {0} WSL2 profile launcher(s)." -f $res.LaunchersRebuilt) -ForegroundColor Green
+                        }
                         return 0
                     }
                     'mount' {
@@ -1487,6 +1500,20 @@ function Invoke-ClaudeFixCli {
                         Write-Host ("Unmounted '{0}' from '{1}'." -f $res.GuestPath, $res.DistroName) -ForegroundColor Green
                         return 0
                     }
+                    'reset-notice' {
+                        $res = Set-ClaudeFixWslgCloseNotice -Dismissed $false -StatePath $paths.StatePath
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        if ($res.Changed) {
+                            Write-Host 'Reset WSLg launch notice. It will be shown again on the next WSL2 profile launch.' -ForegroundColor Green
+                        }
+                        else {
+                            Write-Host 'WSLg launch notice is already enabled (not dismissed).' -ForegroundColor Green
+                        }
+                        return 0
+                    }
                     'remove' {
                         $res = Remove-ClaudeFixWslSandbox `
                             -InstallRoot $paths.InstallRoot `
@@ -1500,7 +1527,7 @@ function Invoke-ClaudeFixCli {
                         return 0
                     }
                     default {
-                        Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|remove> [options]' -ForegroundColor Yellow
+                        Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|reset-notice|remove> [options]' -ForegroundColor Yellow
                         return 2
                     }
                 }

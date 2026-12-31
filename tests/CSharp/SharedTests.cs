@@ -257,8 +257,25 @@ namespace ClaudeFix.Tests
 
                 ClaudeFixState state = JsonStore.UpdateLastUsedProfile(statePath, "work");
                 AssertEqual("work", state.LastUsedProfile, "Updated LastUsedProfile mismatch");
+                AssertEqual(false, state.DismissedWslgCloseNotice, "DismissedWslgCloseNotice should default to false");
+
+                ClaudeFixState dismissedState = JsonStore.SetWslgCloseNoticeDismissed(statePath, true);
+                AssertEqual(true, dismissedState.DismissedWslgCloseNotice, "DismissedWslgCloseNotice should be true");
+                AssertEqual("work", dismissedState.LastUsedProfile, "SetWslgCloseNoticeDismissed should preserve LastUsedProfile");
+
+                // Updating last-used profile must preserve dismissedWslgCloseNotice
+                ClaudeFixState afterLastUsed = JsonStore.UpdateLastUsedProfile(statePath, "personal");
+                AssertEqual("personal", afterLastUsed.LastUsedProfile, "Updated LastUsedProfile to personal mismatch");
+                AssertEqual(true, afterLastUsed.DismissedWslgCloseNotice, "UpdateLastUsedProfile should preserve DismissedWslgCloseNotice");
+
+                // Resetting notice back to false must preserve LastUsedProfile
+                ClaudeFixState resetState = JsonStore.SetWslgCloseNoticeDismissed(statePath, false);
+                AssertEqual(false, resetState.DismissedWslgCloseNotice, "Reset DismissedWslgCloseNotice should be false");
+                AssertEqual("personal", resetState.LastUsedProfile, "Reset should preserve LastUsedProfile");
+
                 ClaudeFixState stateReloaded = JsonStore.LoadState(statePath);
-                AssertEqual("work", stateReloaded.LastUsedProfile, "Reloaded LastUsedProfile mismatch");
+                AssertEqual("personal", stateReloaded.LastUsedProfile, "Reloaded LastUsedProfile mismatch");
+                AssertEqual(false, stateReloaded.DismissedWslgCloseNotice, "Reloaded DismissedWslgCloseNotice mismatch");
 
                 AssertTrue(JsonStore.IsValidSlug("work-1"), "Valid slug");
                 AssertTrue(!JsonStore.IsValidSlug("Work"), "Uppercase invalid");
