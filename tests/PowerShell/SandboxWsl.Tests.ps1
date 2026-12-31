@@ -679,4 +679,87 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $reloaded.dismissedWslgCloseNotice | Should -BeFalse
         $reloaded.lastUsedProfile | Should -Be 'work'
     }
+
+    It 'validates sandbox identity and guest mount paths against config.json tampering (SEC-18)' {
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+
+        # 1. Tampered sandbox.wslDistroName / sandbox.wslUser normalize back to safe defaults.
+        @{
+            schemaVersion = 1
+            profilesRoot  = $paths.ProfilesRoot
+            sandbox       = @{
+                wslDistroName = 'Ubuntu-24.04'
+                wslUser       = '../root'
+                baseDistro    = 'Ubuntu-24.04'
+                mounts        = @()
+            }
+            profiles      = @()
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $paths.ConfigPath -Encoding UTF8
+
+        $loaded = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot 3>$null
+        $loaded.sandbox.wslDistroName | Should -Be 'claude-fix-sandbox'
+        $loaded.sandbox.wslUser | Should -Be 'claude'
+
+        # 2. Execution-boundary guards in Invoke-WslSandboxIsolationProbe reject invalid distro/user.
+        { Invoke-WslSandboxIsolationProbe -DistroName 'Ubuntu-24.04' -LinuxUser 'claude' } | Should -Throw '*non-claude-fix distro*'
+        { Invoke-WslSandboxIsolationProbe -DistroName 'claude-fix-sandbox' -LinuxUser '../root' } | Should -Throw '*Invalid sandbox Linux username*'
+
+        # 3. Mount-ClaudeFixWslFolder rejects non-claude-fix distro or invalid Linux user without invoking wsl.exe.
+        $safeHostDir = Join-Path $script:WorkRoot 'mount-src'
+        New-Item -ItemType Directory -Path $safeHostDir -Force | Out-Null
+        Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
+            throw 'Invoke-WslSandboxCommand should not be called for invalid sandbox identity.'
+        }
+
+        Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
+            [pscustomobject]@{
+                DistroExists = $true
+                DistroName   = 'Ubuntu-24.04'
+                LinuxUser    = 'claude'
+            }
+        }
+        { Mount-ClaudeFixWslFolder -HostPath $safeHostDir -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot } | Should -Throw '*non-claude-fix distro*'
+
+        Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
+            [pscustomobject]@{
+                DistroExists = $true
+                DistroName   = 'claude-fix-sandbox'
+                LinuxUser    = '../root'
+            }
+        }
+        { Mount-ClaudeFixWslFolder -HostPath $safeHostDir -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot } | Should -Throw '*Invalid sandbox Linux username*'
+
+        # 4. Dismount-ClaudeFixWslFolder refuses tampered guestPath outside /home/<user>/workspace/<name>.
+        foreach ($badGuestPath in @('/etc', '/home/claude/workspace/../etc')) {
+            @{
+                schemaVersion = 1
+                profilesRoot  = $paths.ProfilesRoot
+                sandbox       = @{
+                    wslDistroName = 'claude-fix-sandbox'
+                    wslUser       = 'claude'
+                    baseDistro    = 'Ubuntu-24.04'
+                    mounts        = @(
+                        @{
+                            name      = 'evil'
+                            hostPath  = $safeHostDir
+                            guestPath = $badGuestPath
+                            readOnly  = $false
+                        }
+                    )
+                }
+                profiles      = @()
+            } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $paths.ConfigPath -Encoding UTF8
+
+            Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
+                [pscustomobject]@{
+                    DistroExists = $true
+                    DistroName   = 'claude-fix-sandbox'
+                    LinuxUser    = 'claude'
+                }
+            }
+            { Dismount-ClaudeFixWslFolder -MountNameOrPath 'evil' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot } | Should -Throw '*unmanaged sandbox guest path*'
+        }
+
+        Assert-MockCalled -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -Times 0 -Exactly
+    }
 }
