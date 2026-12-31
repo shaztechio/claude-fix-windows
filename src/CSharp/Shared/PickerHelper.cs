@@ -168,12 +168,12 @@ namespace ClaudeFix.Shared
                 {
                     return false;
                 }
-                string pattern = "user-data-dir=/home/" + linuxUser + "/.claude-profiles/" + profile.Slug;
+                string pattern = "user-data-dir=/home/" + linuxUser + "/\\.claude-profiles/" + profile.Slug + "([[:space:]]|$)";
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = wslExe;
                 psi.Arguments = "-d " + ProcessLauncher.EscapeCommandLineArgument(distro, false) +
                                 " -u " + ProcessLauncher.EscapeCommandLineArgument(linuxUser, false) +
-                                " --exec pkill -f " + ProcessLauncher.EscapeCommandLineArgument(pattern, true);
+                                " --exec pkill -f -- " + ProcessLauncher.EscapeCommandLineArgument(pattern, true);
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.EnvironmentVariables["WSL_UTF8"] = "1";

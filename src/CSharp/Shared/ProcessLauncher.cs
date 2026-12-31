@@ -4,6 +4,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace ClaudeFix.Shared
@@ -116,7 +118,7 @@ namespace ClaudeFix.Shared
             {
                 char c = candidate[i];
                 if (c <= 0x1F || (c >= 0x7F && c <= 0x9F) ||
-                    c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' ||
+                    c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' || c == '\\' ||
                     char.IsWhiteSpace(c))
                 {
                     return false;
@@ -134,12 +136,101 @@ namespace ClaudeFix.Shared
                 return false;
             }
 
+            if (!string.IsNullOrEmpty(parsed.UserInfo))
+            {
+                return false;
+            }
+
             if (string.IsNullOrWhiteSpace(parsed.Host) || parsed.HostNameType == UriHostNameType.Unknown)
             {
                 return false;
             }
 
+            if (parsed.IsLoopback)
+            {
+                return false;
+            }
+
+            string host = parsed.DnsSafeHost;
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                return false;
+            }
+            string normalizedHost = host.Trim().TrimEnd('.');
+            if (string.IsNullOrWhiteSpace(normalizedHost) ||
+                string.Equals(normalizedHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                normalizedHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+                normalizedHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            IPAddress ip;
+            if (IPAddress.TryParse(normalizedHost, out ip) && IsLocalOrLinkLocalAddress(ip))
+            {
+                return false;
+            }
+
             return true;
+        }
+
+        private static bool IsLocalOrLinkLocalAddress(IPAddress ip)
+        {
+            if (ip == null)
+            {
+                return true;
+            }
+            if (IPAddress.IsLoopback(ip) || IPAddress.Any.Equals(ip) || IPAddress.IPv6Any.Equals(ip))
+            {
+                return true;
+            }
+
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                byte[] b = ip.GetAddressBytes();
+                if (b.Length == 4)
+                {
+                    if (b[0] == 127 || b[0] == 0)
+                    {
+                        return true;
+                    }
+                    if (b[0] == 169 && b[1] == 254)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal)
+                {
+                    return true;
+                }
+                byte[] b = ip.GetAddressBytes();
+                if (b.Length == 16)
+                {
+                    bool isIpv4Mapped = true;
+                    for (int i = 0; i < 10; i++)
+                    {
+                        if (b[i] != 0)
+                        {
+                            isIpv4Mapped = false;
+                            break;
+                        }
+                    }
+                    if (isIpv4Mapped && b[10] == 0xFF && b[11] == 0xFF)
+                    {
+                        if (b[12] == 127 || b[12] == 0 || (b[12] == 169 && b[13] == 254))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

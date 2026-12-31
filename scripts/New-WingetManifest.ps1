@@ -77,8 +77,14 @@ function New-ClaudeFixWingetManifest {
     else {
         'https://github.com/shaztechio/claude-fix-windows/releases/download/{0}/claude-fix-windows-{0}.zip' -f $tag
     }
-    if ($resolvedUrl -notmatch '^https://') {
-        throw ("InstallerUrl must use https://. Got: '{0}'" -f $resolvedUrl)
+    if ($resolvedUrl -notmatch '^https://' -or $resolvedUrl -match '[\x00-\x1F\x7F\s"''`]') {
+        throw ("InstallerUrl must be a valid single-line https:// URL without whitespace or control characters. Got: '{0}'" -f $resolvedUrl)
+    }
+    $parsedUrl = $null
+    if (-not [System.Uri]::TryCreate($resolvedUrl, [System.UriKind]::Absolute, [ref]$parsedUrl) -or
+        -not [string]::Equals($parsedUrl.Scheme, 'https', [System.StringComparison]::OrdinalIgnoreCase) -or
+        [string]::IsNullOrWhiteSpace($parsedUrl.Host)) {
+        throw ("InstallerUrl must be a valid absolute https:// URL. Got: '{0}'" -f $resolvedUrl)
     }
 
     $idParts = $cleanId -split '\.'
