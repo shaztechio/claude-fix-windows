@@ -762,4 +762,41 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
 
         Assert-MockCalled -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -Times 0 -Exactly
     }
+
+    It 'blocks mounting InstallRoot/ProfilesRoot subtrees and guards guest mount scripts against symlinks' {
+        $installSub = Join-Path $script:InstallRoot 'app'
+        $profilesSub = Join-Path $script:ProfilesRoot 'work'
+        New-Item -ItemType Directory -Path $installSub, $profilesSub -Force | Out-Null
+
+        Test-SafeSandboxMountHostPath -HostPath $script:InstallRoot -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeSandboxMountHostPath -HostPath $installSub -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeSandboxMountHostPath -HostPath $script:ProfilesRoot -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        Test-SafeSandboxMountHostPath -HostPath $profilesSub -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+
+        $safeHostDir = Join-Path $script:WorkRoot 'mount-src-safe'
+        New-Item -ItemType Directory -Path $safeHostDir -Force | Out-Null
+        $script:CapturedMountArgs = @()
+
+        Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
+            [pscustomobject]@{
+                DistroExists = $true
+                DistroName   = 'claude-fix-sandbox'
+                LinuxUser    = 'claude'
+            }
+        }
+        Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
+            param($Arguments, $StandardInput, $TimeoutMs)
+            $null = $StandardInput; $null = $TimeoutMs
+            $script:CapturedMountArgs = @($Arguments)
+            return [pscustomobject]@{ Success = $true; ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $entry = Mount-ClaudeFixWslFolder -HostPath $safeHostDir -MountName 'safe-proj' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $entry.guestPath | Should -Be '/home/claude/workspace/safe-proj'
+        $capturedArgs = ($script:CapturedMountArgs -join "`n")
+        $capturedArgs | Should -Match 'Refusing symlinked'
+        $capturedArgs | Should -Match 'realpath --'
+        $capturedArgs | Should -Match 'chown -h'
+        $capturedArgs | Should -Match 'id -u'
+    }
 }

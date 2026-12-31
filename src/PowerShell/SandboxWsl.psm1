@@ -384,7 +384,7 @@ function Resolve-WslImageFromManifest {
                 continue
             }
             $fileName = [System.IO.Path]::GetFileName($uriObj.AbsolutePath)
-            if ([string]::IsNullOrWhiteSpace($fileName)) {
+            if ([string]::IsNullOrWhiteSpace($fileName) -or $fileName -eq '.' -or $fileName -eq '..' -or $fileName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
                 $fileName = ($BaseDistroName.ToLowerInvariant() + '-' + $archNorm.ToLowerInvariant() + '.wsl')
             }
             return [pscustomobject]@{
@@ -489,7 +489,11 @@ function Test-SafeSandboxMountHostPath {
     param(
         [AllowNull()]
         [AllowEmptyString()]
-        [string]$HostPath
+        [string]$HostPath,
+
+        [string]$InstallRoot = '',
+
+        [string]$ProfilesRoot = ''
     )
     if ([string]::IsNullOrWhiteSpace($HostPath)) {
         return $false
@@ -538,28 +542,124 @@ function Test-SafeSandboxMountHostPath {
         }
     }
 
-    # Refuse mounting inside Windows/ProgramFiles trees.
+    # Refuse mounting inside Windows/ProgramFiles trees or claude-fix/Claude config & profile trees
+    # (exposing installRoot/bin/app or profile data to the sandbox breaks host isolation).
+    $forbiddenTrees = New-Object 'System.Collections.Generic.List[string]'
     foreach ($envName in @('WINDIR', 'SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432')) {
         $sysDir = [System.Environment]::GetEnvironmentVariable($envName)
         if (-not [string]::IsNullOrWhiteSpace($sysDir)) {
-            $normSys = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($sysDir))
-            if ($normFull.StartsWith(($normSys + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            $forbiddenTrees.Add($sysDir) | Out-Null
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $forbiddenTrees.Add((Join-Path $env:USERPROFILE '.claude-fix')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $forbiddenTrees.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:APPDATA 'Claude-Profiles')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($InstallRoot)) {
+        $forbiddenTrees.Add($InstallRoot) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ProfilesRoot)) {
+        $forbiddenTrees.Add($ProfilesRoot) | Out-Null
+    }
+    foreach ($tree in $forbiddenTrees) {
+        try {
+            $normTree = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($tree))
+            if ([string]::Equals($normFull, $normTree, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $normFull.StartsWith(($normTree + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
                 return $false
             }
+        }
+        catch {
+            Write-Verbose ("Skipping forbidden tree candidate '{0}': {1}" -f $tree, $_.Exception.Message)
         }
     }
 
     return $true
 }
 
-function Get-WslSandboxExecutablePath {
-    $sys32 = Join-Path $env:WINDIR 'System32\wsl.exe'
-    if (Test-Path -LiteralPath $sys32 -PathType Leaf) {
-        return $sys32
+function Test-HostPathHasReparsePointAncestor {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FullPath
+    )
+    $norm = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($FullPath))
+    $root = Format-NormalizedPath -Path ([System.IO.Path]::GetPathRoot($norm))
+    $curr = $norm
+    while (-not [string]::IsNullOrWhiteSpace($curr) -and -not [string]::Equals($curr, $root, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if (Test-Path -LiteralPath $curr) {
+            $item = Get-Item -LiteralPath $curr -Force -ErrorAction Stop
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                return $true
+            }
+        }
+        $parent = Split-Path -Path $curr -Parent
+        if ([string]::IsNullOrWhiteSpace($parent) -or [string]::Equals($parent, $curr, [System.StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $curr = Format-NormalizedPath -Path $parent
     }
-    $cmd = Get-Command -Name 'wsl.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
-        return $cmd.Source
+    return $false
+}
+
+function Test-TrustedWslExecutablePath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Path
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $false
+    }
+    try {
+        if (-not [System.IO.Path]::IsPathRooted($Path)) {
+            return $false
+        }
+        $norm = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($Path))
+    }
+    catch {
+        return $false
+    }
+
+    $trustedCandidates = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($winEnv in @('WINDIR', 'SystemRoot')) {
+        $w = [System.Environment]::GetEnvironmentVariable($winEnv)
+        if (-not [string]::IsNullOrWhiteSpace($w)) {
+            $trustedCandidates.Add((Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath((Join-Path $w 'System32\wsl.exe'))))) | Out-Null
+        }
+    }
+    foreach ($pfEnv in @('ProgramFiles', 'ProgramW6432')) {
+        $pf = [System.Environment]::GetEnvironmentVariable($pfEnv)
+        if (-not [string]::IsNullOrWhiteSpace($pf)) {
+            $trustedCandidates.Add((Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath((Join-Path $pf 'WSL\wsl.exe'))))) | Out-Null
+        }
+    }
+
+    foreach ($cand in $trustedCandidates) {
+        if ([string]::Equals($norm, $cand, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-WslSandboxExecutablePath {
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    if (-not [string]::IsNullOrWhiteSpace($env:WINDIR)) {
+        $candidates.Add((Join-Path $env:WINDIR 'System32\wsl.exe')) | Out-Null
+    }
+    foreach ($pfEnv in @('ProgramFiles', 'ProgramW6432')) {
+        $pf = [System.Environment]::GetEnvironmentVariable($pfEnv)
+        if (-not [string]::IsNullOrWhiteSpace($pf)) {
+            $candidates.Add((Join-Path $pf 'WSL\wsl.exe')) | Out-Null
+        }
+    }
+    foreach ($cand in $candidates) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            return $cand
+        }
     }
     return $null
 }
@@ -1050,12 +1150,19 @@ function Install-ClaudeFixWslPrerequisite {
         $resolvedAction = if ($readiness.BootstrapAction -eq 'update') { 'Update' } else { 'Install' }
     }
 
-    $wslExe = if (-not [string]::IsNullOrWhiteSpace([string]$readiness.WslExecutable)) {
-        [string]$readiness.WslExecutable
+    $wslExe = $null
+    if (-not [string]::IsNullOrWhiteSpace([string]$readiness.WslExecutable) -and (Test-TrustedWslExecutablePath -Path ([string]$readiness.WslExecutable))) {
+        $wslExe = [string]$readiness.WslExecutable
     }
     else {
         $detected = Get-WslSandboxExecutablePath
-        if ([string]::IsNullOrEmpty($detected)) { 'wsl.exe' } else { $detected }
+        if (-not [string]::IsNullOrEmpty($detected)) {
+            $wslExe = $detected
+        }
+        else {
+            $winDir = if (-not [string]::IsNullOrWhiteSpace($env:WINDIR)) { $env:WINDIR } else { 'C:\Windows' }
+            $wslExe = Join-Path $winDir 'System32\wsl.exe'
+        }
     }
 
     $argList = if ($resolvedAction -eq 'Update') { @('--update') } else { @('--install', '--no-distribution') }
@@ -1083,6 +1190,9 @@ function Install-ClaudeFixWslPrerequisite {
             $exitCode = [int](& $ElevatedRunner $wslExe $argList)
         }
         else {
+            if (-not (Test-TrustedWslExecutablePath -Path $wslExe) -or -not (Test-Path -LiteralPath $wslExe -PathType Leaf)) {
+                throw ("Trusted Windows wsl.exe was not found at '{0}'. Run 'wsl --install --no-distribution' manually from an Administrator PowerShell." -f $wslExe)
+            }
             $proc = Start-Process -FilePath $wslExe -ArgumentList $argList -Verb RunAs -Wait -PassThru -ErrorAction Stop
             $exitCode = if ($null -ne $proc) { [int]$proc.ExitCode } else { 0 }
         }
@@ -1206,6 +1316,16 @@ function Get-VerifiedSandboxWslImage {
     $prevProgress = $ProgressPreference
     try {
         $ProgressPreference = 'SilentlyContinue'
+        try {
+            $tlsProtocols = [System.Net.SecurityProtocolType]::Tls12
+            if ([System.Enum]::IsDefined([System.Net.SecurityProtocolType], 'Tls13')) {
+                $tlsProtocols = $tlsProtocols -bor [System.Net.SecurityProtocolType]::Tls13
+            }
+            [System.Net.ServicePointManager]::SecurityProtocol = $tlsProtocols
+        }
+        catch {
+            Write-Verbose ("Could not enforce TLS 1.2+ SecurityProtocol: {0}" -f $_.Exception.Message)
+        }
 
         try {
             Write-Host ("Resolving '{0}' image from Microsoft DistributionInfo.json..." -f $BaseDistroName)
@@ -1607,7 +1727,20 @@ function Initialize-ClaudeFixWslSandbox {
     Write-Host 'Locking down /etc/wsl.conf (automount=false, interop=false, appendWindowsPath=false, user=claude)...'
     Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/etc/wsl.conf' -Content (Get-WslSandboxConfContent -LinuxUser $script:DefaultSandboxLinuxUser) -ModeOctal '0644'
 
-    $setupUserCmd = 'id -u claude >/dev/null 2>&1 || useradd -m -s /bin/bash claude; mkdir -p /home/claude/.claude-profiles /home/claude/workspace; chown -R claude:claude /home/claude/.claude-profiles /home/claude/workspace; chmod 700 /home/claude/.claude-profiles' + "`n" + (Get-WslSandboxGschemaCompileSnippet)
+    $setupUserCmd = @(
+        'set -euo pipefail',
+        'id -u claude >/dev/null 2>&1 || useradd -m -s /bin/bash claude',
+        'for d in /home/claude /home/claude/.claude-profiles /home/claude/workspace; do',
+        '  if [[ -L "$d" ]]; then echo "Refusing symlink at $d" >&2; exit 1; fi',
+        'done',
+        'mkdir -p /home/claude/.claude-profiles /home/claude/workspace',
+        'for d in /home/claude/.claude-profiles /home/claude/workspace; do',
+        '  if [[ -L "$d" || ! -d "$d" ]]; then echo "Refusing non-directory at $d" >&2; exit 1; fi',
+        'done',
+        'chown -RPh claude:claude /home/claude/.claude-profiles /home/claude/workspace',
+        'chmod 700 /home/claude/.claude-profiles',
+        (Get-WslSandboxGschemaCompileSnippet)
+    ) -join "`n"
     $userRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-ec', $setupUserCmd) -TimeoutMs 60000
     if (-not $userRes.Success) {
         throw ("Failed creating non-root sandbox user: {0}" -f $userRes.StdErr)
@@ -1635,7 +1768,7 @@ function Initialize-ClaudeFixWslSandbox {
             'apt-get update -qq',
             'apt-get install -y -qq ca-certificates curl gnupg libsecret-1-0 libsecret-tools gnome-keyring gsettings-desktop-schemas dbus-x11 wl-clipboard xclip zenity',
             'install -d -m 0755 /usr/share/keyrings',
-            'curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc',
+            'curl --proto ''=https'' --tlsv1.2 -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc',
             'echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list',
             'apt-get update -qq',
             'apt-get install -y claude-desktop',
@@ -1786,16 +1919,15 @@ function Mount-ClaudeFixWslFolder {
 
         [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
     )
-    if (-not (Test-SafeSandboxMountHostPath -HostPath $HostPath)) {
+    if (-not (Test-SafeSandboxMountHostPath -HostPath $HostPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot)) {
         throw ("Refusing to mount protected or unsafe host directory '{0}' into the sandbox. Pick a specific project folder." -f $HostPath)
     }
     $fullHost = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($HostPath))
     if (-not (Test-Path -LiteralPath $fullHost -PathType Container)) {
         throw ("Host directory does not exist: '{0}'" -f $fullHost)
     }
-    $hostItem = Get-Item -LiteralPath $fullHost -Force -ErrorAction Stop
-    if (($hostItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw ("Refusing to mount NTFS junction/symlink '{0}' into the sandbox." -f $fullHost)
+    if (Test-HostPathHasReparsePointAncestor -FullPath $fullHost) {
+        throw ("Refusing to mount NTFS junction/symlink '{0}' (or a path traversing one) into the sandbox." -f $fullHost)
     }
 
     $status = Get-ClaudeFixWslSandboxStatus -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
@@ -1811,23 +1943,67 @@ function Mount-ClaudeFixWslFolder {
 
     $safeName = ConvertTo-WslSandboxMountName -NameOrPath $(if ([string]::IsNullOrWhiteSpace($MountName)) { $fullHost } else { $MountName })
     $guestPath = '/home/' + $status.LinuxUser + '/workspace/' + $safeName
-
-    $mountOpts = 'metadata,uid=1000,gid=1000,umask=022'
-    if ($ReadOnly) {
-        $mountOpts = 'ro,' + $mountOpts
-    }
+    $readOnlyFlag = if ($ReadOnly) { '1' } else { '0' }
 
     $mountScript = @(
         'set -euo pipefail',
         'host_path="$1"',
-        'guest_path="$2"',
-        'opts="$3"',
-        'mkdir -p "$guest_path"',
-        'chown 1000:1000 "$guest_path"',
-        'if mountpoint -q "$guest_path"; then umount "$guest_path"; fi',
+        'linux_user="$2"',
+        'mount_name="$3"',
+        'read_only="$4"',
+        'home_dir="/home/$linux_user"',
+        'ws_dir="$home_dir/workspace"',
+        'guest_path="$ws_dir/$mount_name"',
+        'if [[ -L /home || -L "$home_dir" || ! -d "$home_dir" ]]; then',
+        '  echo "Refusing symlinked or missing sandbox home directory: $home_dir" >&2',
+        '  exit 1',
+        'fi',
+        'if [[ -L "$ws_dir" ]]; then',
+        '  echo "Refusing symlinked sandbox workspace directory: $ws_dir" >&2',
+        '  exit 1',
+        'fi',
+        'uid="$(id -u "$linux_user")"',
+        'gid="$(id -g "$linux_user")"',
+        'if [[ ! -d "$ws_dir" ]]; then',
+        '  mkdir -m 0755 "$ws_dir"',
+        '  chown -h "$uid:$gid" "$ws_dir"',
+        'fi',
+        'if [[ -L "$guest_path" ]]; then',
+        '  echo "Refusing symlinked sandbox mount target: $guest_path" >&2',
+        '  exit 1',
+        'fi',
+        'if mountpoint -q "$guest_path"; then',
+        '  resolved_existing="$(realpath -- "$guest_path")"',
+        '  if [[ "$resolved_existing" != "$guest_path" ]]; then',
+        '    echo "Refusing canonical path mismatch on existing mount: $resolved_existing" >&2',
+        '    exit 1',
+        '  fi',
+        '  umount "$guest_path"',
+        'fi',
+        'if [[ -L "$guest_path" ]]; then',
+        '  echo "Refusing symlinked sandbox mount target: $guest_path" >&2',
+        '  exit 1',
+        'fi',
+        'if [[ ! -d "$guest_path" ]]; then',
+        '  mkdir -m 0755 "$guest_path"',
+        'fi',
+        'if [[ -L "$ws_dir" || -L "$guest_path" || ! -d "$guest_path" ]]; then',
+        '  echo "Refusing invalid sandbox mount target: $guest_path" >&2',
+        '  exit 1',
+        'fi',
+        'resolved_guest="$(realpath -- "$guest_path")"',
+        'if [[ "$resolved_guest" != "$guest_path" ]]; then',
+        '  echo "Refusing canonical path mismatch for sandbox mount target: $resolved_guest" >&2',
+        '  exit 1',
+        'fi',
+        'chown -h "$uid:$gid" "$guest_path"',
+        'opts="metadata,uid=${uid},gid=${gid},umask=022"',
+        'if [[ "$read_only" == "1" ]]; then',
+        '  opts="ro,${opts}"',
+        'fi',
         'mount -t drvfs "$host_path" "$guest_path" -o "$opts"'
     ) -join "`n"
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-ec', $mountScript, '_', $fullHost, $guestPath, $mountOpts) -TimeoutMs 30000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-ec', $mountScript, '_', $fullHost, $status.LinuxUser, $safeName, $readOnlyFlag) -TimeoutMs 30000
     if (-not $res.Success) {
         throw ("Failed mounting '{0}' at '{1}': {2}" -f $fullHost, $guestPath, $res.StdErr)
     }
@@ -1909,7 +2085,25 @@ function Dismount-ClaudeFixWslFolder {
         if (-not (Test-ValidSandboxDistroName -Name $status.DistroName)) {
             throw ("Refusing to run unmount inside non-claude-fix distro '{0}'." -f $status.DistroName)
         }
-        $umountScript = 'set -euo pipefail; gp="$1"; if mountpoint -q "$gp"; then umount "$gp"; fi; if [[ -d "$gp" ]]; then rmdir "$gp" 2>/dev/null || true; fi'
+        $umountScript = @(
+            'set -euo pipefail',
+            'gp="$1"',
+            'ws_dir="$(dirname "$gp")"',
+            'home_dir="$(dirname "$ws_dir")"',
+            'if [[ -L /home || -L "$home_dir" || -L "$ws_dir" || -L "$gp" ]]; then',
+            '  echo "Refusing symlink in sandbox unmount path: $gp" >&2',
+            '  exit 1',
+            'fi',
+            'if [[ -e "$gp" ]]; then',
+            '  resolved_gp="$(realpath -- "$gp")"',
+            '  if [[ "$resolved_gp" != "$gp" ]]; then',
+            '    echo "Refusing canonical path mismatch for sandbox unmount target: $resolved_gp" >&2',
+            '    exit 1',
+            '  fi',
+            'fi',
+            'if mountpoint -q "$gp"; then umount "$gp"; fi',
+            'if [[ ! -L "$gp" && -d "$gp" ]]; then rmdir "$gp" 2>/dev/null || true; fi'
+        ) -join "`n"
         $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-ec', $umountScript, '_', $targetGuest) -TimeoutMs 30000
         if (-not $res.Success) {
             throw ("Failed unmounting '{0}': {1}" -f $targetGuest, $res.StdErr)

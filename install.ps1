@@ -262,7 +262,27 @@ function Copy-SourceTreeToInstallApp {
         $srcSub = Join-Path $SourceRootDir $dirRel
         $dstSub = Join-Path $AppDir $dirRel
         if (Test-Path -LiteralPath $dstSub) {
-            Remove-Item -LiteralPath $dstSub -Recurse -Force
+            $rootItem = Get-Item -LiteralPath $dstSub -Force -ErrorAction Stop
+            if (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                [System.IO.Directory]::Delete($dstSub, $false)
+            }
+            else {
+                $stack = New-Object 'System.Collections.Generic.Stack[string]'
+                $stack.Push($dstSub)
+                while ($stack.Count -gt 0) {
+                    $curr = $stack.Pop()
+                    $children = @(Get-ChildItem -LiteralPath $curr -Directory -Force -ErrorAction Stop)
+                    foreach ($child in $children) {
+                        if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                            [System.IO.Directory]::Delete($child.FullName, $false)
+                        }
+                        else {
+                            $stack.Push($child.FullName)
+                        }
+                    }
+                }
+                Remove-Item -LiteralPath $dstSub -Recurse -Force
+            }
         }
         $dstParent = Split-Path -Path $dstSub -Parent
         if (-not (Test-Path -LiteralPath $dstParent)) {

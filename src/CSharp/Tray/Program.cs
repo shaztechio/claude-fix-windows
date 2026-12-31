@@ -575,41 +575,7 @@ namespace ClaudeFix.Tray
 
         private static void QuitWslProfileBestEffort(ClaudeFixConfig config, ProfileConfig profile)
         {
-            if (profile == null || !profile.IsWslSandbox || !JsonStore.IsValidSlug(profile.Slug))
-            {
-                return;
-            }
-            try
-            {
-                string wslExe = ProcessLauncher.ResolveWslExecutable();
-                if (string.IsNullOrEmpty(wslExe))
-                {
-                    return;
-                }
-                string distro = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslDistroName))
-                    ? config.Sandbox.WslDistroName.Trim()
-                    : "claude-fix-sandbox";
-                string linuxUser = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslUser))
-                    ? config.Sandbox.WslUser.Trim()
-                    : "claude";
-                if (!JsonStore.IsValidSandboxDistroName(distro) || !JsonStore.IsValidLinuxUserName(linuxUser))
-                {
-                    return;
-                }
-                string pattern = "user-data-dir=/home/" + linuxUser + "/.claude-profiles/" + profile.Slug;
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = wslExe;
-                psi.Arguments = "-d " + ProcessLauncher.EscapeCommandLineArgument(distro, false) +
-                                " -u " + ProcessLauncher.EscapeCommandLineArgument(linuxUser, false) +
-                                " --exec pkill -f " + ProcessLauncher.EscapeCommandLineArgument(pattern, true);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.EnvironmentVariables["WSL_UTF8"] = "1";
-                Process.Start(psi);
-            }
-            catch
-            {
-            }
+            PickerHelper.QuitWslProfileBestEffort(config, profile);
         }
 
         private bool IsSafeManagedLauncherPath(string launcherPath)

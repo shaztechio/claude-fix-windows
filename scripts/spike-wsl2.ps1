@@ -512,7 +512,7 @@ function Resolve-WslImageFromDistributionInfo {
                 continue
             }
             $fileName = [System.IO.Path]::GetFileName($uriObj.AbsolutePath)
-            if ([string]::IsNullOrWhiteSpace($fileName)) {
+            if ([string]::IsNullOrWhiteSpace($fileName) -or $fileName -eq '.' -or $fileName -eq '..' -or $fileName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
                 $fileName = ($BaseDistroName.ToLowerInvariant() + '-' + $archNorm.ToLowerInvariant() + '.wsl')
             }
             return [pscustomobject]@{
@@ -740,13 +740,20 @@ function Remove-DirectorySafely {
 }
 
 function Get-WslExecutablePath {
-    $sys32 = Join-Path $env:WINDIR 'System32\wsl.exe'
-    if (Test-Path -LiteralPath $sys32 -PathType Leaf) {
-        return $sys32
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    if (-not [string]::IsNullOrWhiteSpace($env:WINDIR)) {
+        $candidates.Add((Join-Path $env:WINDIR 'System32\wsl.exe')) | Out-Null
     }
-    $cmd = Get-Command -Name 'wsl.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
-        return $cmd.Source
+    foreach ($pfEnv in @('ProgramFiles', 'ProgramW6432')) {
+        $pf = [System.Environment]::GetEnvironmentVariable($pfEnv)
+        if (-not [string]::IsNullOrWhiteSpace($pf)) {
+            $candidates.Add((Join-Path $pf 'WSL\wsl.exe')) | Out-Null
+        }
+    }
+    foreach ($cand in $candidates) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            return $cand
+        }
     }
     return $null
 }
@@ -998,6 +1005,16 @@ function Get-VerifiedWslImage {
     $prevProgress = $ProgressPreference
     try {
         $ProgressPreference = 'SilentlyContinue'
+        try {
+            $tlsProtocols = [System.Net.SecurityProtocolType]::Tls12
+            if ([System.Enum]::IsDefined([System.Net.SecurityProtocolType], 'Tls13')) {
+                $tlsProtocols = $tlsProtocols -bor [System.Net.SecurityProtocolType]::Tls13
+            }
+            [System.Net.ServicePointManager]::SecurityProtocol = $tlsProtocols
+        }
+        catch {
+            Write-Verbose ("Could not enforce TLS 1.2+ SecurityProtocol: {0}" -f $_.Exception.Message)
+        }
 
         try {
             Add-ReportLine ('- Resolving `{0}` image from Microsoft `DistributionInfo.json`...' -f $BaseDistroName)
@@ -1151,7 +1168,7 @@ function Invoke-WslProvision {
             'apt-get update -qq',
             'apt-get install -y -qq ca-certificates curl gnupg libsecret-1-0 gnome-keyring dbus-x11 wl-clipboard xclip zenity',
             'install -d -m 0755 /usr/share/keyrings',
-            'curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc',
+            'curl --proto ''=https'' --tlsv1.2 -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc',
             'echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list',
             'apt-get update -qq',
             'apt-get install -y claude-desktop'

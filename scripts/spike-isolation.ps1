@@ -482,7 +482,25 @@ function Get-MsixManifestInfo {
     }
 
     try {
-        [xml]$xml = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 -ErrorAction Stop
+        $rawXml = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 -ErrorAction Stop
+        $xmlSettings = New-Object System.Xml.XmlReaderSettings
+        $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $xmlSettings.XmlResolver = $null
+        $xml = New-Object System.Xml.XmlDocument
+        $xml.XmlResolver = $null
+        $sr = New-Object System.IO.StringReader($rawXml)
+        try {
+            $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
+            try {
+                $xml.Load($xr)
+            }
+            finally {
+                $xr.Dispose()
+            }
+        }
+        finally {
+            $sr.Dispose()
+        }
         $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
         $ns.AddNamespace('uap3', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/3')
         $ns.AddNamespace('uap5', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/5')

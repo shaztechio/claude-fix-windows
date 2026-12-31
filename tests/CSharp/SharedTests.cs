@@ -607,6 +607,15 @@ namespace ClaudeFix.Tests
             AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai/login --evil"), "Reject whitespace");
             AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai/login\"bad"), "Reject double quote");
             AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai/<script>"), "Reject angle brackets");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai\\evil"), "Reject backslash");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://claude.ai@evil.example/login"), "Reject embedded userinfo");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://localhost:8443/admin"), "Reject localhost");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://app.localhost/admin"), "Reject *.localhost");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://127.0.0.1:8443/admin"), "Reject 127.0.0.1");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://[::1]:8443/admin"), "Reject IPv6 loopback");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://[::ffff:127.0.0.1]/admin"), "Reject IPv4-mapped IPv6 loopback");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://169.254.169.254/latest/meta-data/"), "Reject link-local metadata IP");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://0.0.0.0/"), "Reject unspecified IPv4");
             AssertTrue(ProcessLauncher.TryExtractOpenUrlFromBridgeLine("normal log line https://claude.ai") == null, "Ignore non-bridge stdout");
             AssertTrue(ProcessLauncher.TryExtractOpenUrlFromBridgeLine(ProcessLauncher.WslOpenUrlPrefix + "file:///etc/passwd") == null, "Reject non-HTTPS bridge line");
 
