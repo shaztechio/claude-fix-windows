@@ -61,6 +61,7 @@ namespace ClaudeFix.Tests
             Run("ClaudePathResolver follows ManualOverride > Alias > MsixDirect > Legacy priority", TestClaudePathResolverPriority);
             Run("ProfileDetector probes lockfile, selects auto-route, computes picker default, and redacts URI query", TestProfileDetector);
             Run("TaskbarIdentity builds valid AppUserModelID, RelaunchCommand, DisplayName, and IconResource", TestTaskbarIdentityHelpers);
+            Run("TaskbarIdentity.ApplyToWindow clears PreventPinning and writes Relaunch properties + AUMID", TestTaskbarIdentityClearsPreventPinning);
             Run("TaskbarIdentity WSLg helpers validate distro names, RAIL titles, and profile AUMIDs", TestTaskbarIdentityWslgHelpers);
             Run("CliHelper resolves sibling/app entry scripts, strips extended prefixes, and escapes PowerShell args", TestCliHelper);
             Run("WSL2 sandbox config round-trips via JsonStore and validates distro/user names", TestWslSandboxConfigRoundTrip);
@@ -404,6 +405,7 @@ namespace ClaudeFix.Tests
                 AssertEqual("\"C:\\Users\\Test\\.claude-fix\\launchers\\claude-work.exe\"", TaskbarIdentity.BuildRelaunchCommand(@"C:\Users\Test\.claude-fix\launchers\claude-work.exe"), "RelaunchCommand mismatch");
                 AssertEqual(Path.GetFullPath(tmpIcon) + ",0", TaskbarIdentity.BuildRelaunchIconResource(prof, @"C:\Fallback\claude-work.exe"), "RelaunchIconResource should prefer existing .ico");
                 AssertTrue(!TaskbarIdentity.ApplyToWindow(IntPtr.Zero, prof, @"C:\Fallback\claude-work.exe"), "IntPtr.Zero should return false safely");
+                AssertTrue(!TaskbarIdentity.IsWindowPreventPinningSet(IntPtr.Zero), "IntPtr.Zero PreventPinning check should return false");
                 AssertTrue(!TaskbarIdentity.ApplyTrayIdentity(0, prof), "PID 0 tray apply should return false safely");
                 AssertTrue(!TaskbarIdentity.IsVerifiedClaudeDesktopPid(Process.GetCurrentProcess().Id), "Test runner process must not pass Claude Desktop identity check (SEC-17)");
                 TaskbarIdentity.ClearCachedWindowIcons();
@@ -598,6 +600,170 @@ namespace ClaudeFix.Tests
             ProfileConfig prof = new ProfileConfig { Name = "Work", Slug = "work", SandboxMode = "wsl2" };
             ProcessStartInfo psi = ProcessLauncher.CreateWslStartInfo(@"C:\Windows\System32\wsl.exe", cfg, prof, null, true);
             AssertEqual(true, psi.RedirectStandardOutput, "Bridge enables RedirectStandardOutput");
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct TestPropertyKey
+        {
+            public Guid fmtid;
+            public uint pid;
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        private struct TestPropVariant
+        {
+            [FieldOffset(0)]
+            public ushort vt;
+
+            [FieldOffset(8)]
+            public short boolVal;
+
+            [FieldOffset(8)]
+            public IntPtr ptr;
+        }
+
+        [ComImport]
+        [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ITestPropertyStore
+        {
+            [PreserveSig] int GetCount(out uint cProps);
+            [PreserveSig] int GetAt(uint iProp, out TestPropertyKey pkey);
+            [PreserveSig] int GetValue(ref TestPropertyKey key, out TestPropVariant pv);
+            [PreserveSig] int SetValue(ref TestPropertyKey key, ref TestPropVariant pv);
+            [PreserveSig] int Commit();
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWindowExW(
+            uint dwExStyle,
+            string lpClassName,
+            string lpWindowName,
+            uint dwStyle,
+            int x,
+            int y,
+            int nWidth,
+            int nHeight,
+            IntPtr hWndParent,
+            IntPtr hMenu,
+            IntPtr hInstance,
+            IntPtr lpParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out ITestPropertyStore propertyStore);
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref TestPropVariant pvar);
+
+        private static string ReadWindowAppUserModelString(ITestPropertyStore store, uint pid)
+        {
+            TestPropertyKey key = new TestPropertyKey
+            {
+                fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+                pid = pid
+            };
+            TestPropVariant pv;
+            if (store.GetValue(ref key, out pv) == 0 && pv.vt == 31 && pv.ptr != IntPtr.Zero)
+            {
+                try
+                {
+                    return Marshal.PtrToStringUni(pv.ptr) ?? string.Empty;
+                }
+                finally
+                {
+                    PropVariantClear(ref pv);
+                }
+            }
+            return string.Empty;
+        }
+
+        private static void TestTaskbarIdentityClearsPreventPinning()
+        {
+            IntPtr hwnd = CreateWindowExW(0, "STATIC", "ClaudeFixPreventPinningTest", 0, 0, 0, 10, 10, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            AssertTrue(hwnd != IntPtr.Zero, "CreateWindowExW should create a hidden test window");
+
+            string tmpIcon = Path.Combine(Path.GetTempPath(), "cf-pin-ico-" + Guid.NewGuid().ToString("N") + ".ico");
+            File.WriteAllText(tmpIcon, "");
+            try
+            {
+                Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+                Guid fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+
+                // Simulate WSLg/msrdc.exe stamping PreventPinning = VARIANT_TRUE and a RemoteApp AUMID.
+                ITestPropertyStore preStore;
+                AssertEqual(0, SHGetPropertyStoreForWindow(hwnd, ref iid, out preStore), "SHGetPropertyStoreForWindow pre-setup");
+                try
+                {
+                    TestPropertyKey pinKey = new TestPropertyKey { fmtid = fmtid, pid = 9 };
+                    TestPropVariant pinVal = new TestPropVariant { vt = 11, boolVal = -1 };
+                    AssertEqual(0, preStore.SetValue(ref pinKey, ref pinVal), "Set PreventPinning=TRUE");
+
+                    TestPropertyKey idKey = new TestPropertyKey { fmtid = fmtid, pid = 5 };
+                    TestPropVariant idVal = new TestPropVariant { vt = 31, ptr = Marshal.StringToCoTaskMemUni("Microsoft.RemoteApp.Test") };
+                    try
+                    {
+                        AssertEqual(0, preStore.SetValue(ref idKey, ref idVal), "Set RemoteApp AUMID");
+                    }
+                    finally
+                    {
+                        PropVariantClear(ref idVal);
+                    }
+                    AssertEqual(0, preStore.Commit(), "Pre-setup Commit");
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(preStore);
+                }
+
+                AssertTrue(TaskbarIdentity.IsWindowPreventPinningSet(hwnd), "PreventPinning should be detected before ApplyToWindow");
+
+                string fakeLauncher = Path.Combine(Path.GetTempPath(), "claude-wslpin.exe");
+                ProfileConfig prof = new ProfileConfig
+                {
+                    Name = "WslPin",
+                    Slug = "wslpin",
+                    SandboxMode = "wsl2",
+                    IconPath = tmpIcon
+                };
+
+                AssertTrue(TaskbarIdentity.ApplyToWindow(hwnd, prof, fakeLauncher), "ApplyToWindow should succeed");
+                AssertTrue(!TaskbarIdentity.IsWindowPreventPinningSet(hwnd), "ApplyToWindow must clear PreventPinning");
+                AssertEqual("ClaudeFix.Profile.wslpin", TaskbarIdentity.GetWindowAppUserModelId(hwnd), "AUMID must match profile");
+
+                ITestPropertyStore postStore;
+                AssertEqual(0, SHGetPropertyStoreForWindow(hwnd, ref iid, out postStore), "SHGetPropertyStoreForWindow post-check");
+                try
+                {
+                    AssertEqual(TaskbarIdentity.BuildRelaunchCommand(fakeLauncher), ReadWindowAppUserModelString(postStore, 2), "RelaunchCommand must be set");
+                    AssertEqual(Path.GetFullPath(tmpIcon) + ",0", ReadWindowAppUserModelString(postStore, 3), "RelaunchIconResource must be set");
+                    AssertEqual("Claude (WslPin)", ReadWindowAppUserModelString(postStore, 4), "RelaunchDisplayNameResource must be set");
+
+                    // Clear properties prior to DestroyWindow per Microsoft SHGetPropertyStoreForWindow guidance.
+                    uint[] pids = new uint[] { 2, 3, 4, 5, 9 };
+                    for (int i = 0; i < pids.Length; i++)
+                    {
+                        TestPropertyKey k = new TestPropertyKey { fmtid = fmtid, pid = pids[i] };
+                        TestPropVariant empty = new TestPropVariant { vt = 0 };
+                        postStore.SetValue(ref k, ref empty);
+                    }
+                    postStore.Commit();
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(postStore);
+                }
+            }
+            finally
+            {
+                DestroyWindow(hwnd);
+                if (File.Exists(tmpIcon))
+                {
+                    File.Delete(tmpIcon);
+                }
+            }
         }
 
         private static void TestTaskbarIdentityWslgHelpers()

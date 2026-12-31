@@ -171,6 +171,7 @@ namespace ClaudeFix.Launcher
                             }
                         });
                         identityThread.IsBackground = true;
+                        identityThread.SetApartmentState(ApartmentState.STA);
                         identityThread.Start();
 
                         try
