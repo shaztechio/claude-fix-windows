@@ -61,6 +61,7 @@ namespace ClaudeFix.Tests
             Run("ClaudePathResolver follows ManualOverride > Alias > MsixDirect > Legacy priority", TestClaudePathResolverPriority);
             Run("ProfileDetector probes lockfile, selects auto-route, computes picker default, and redacts URI query", TestProfileDetector);
             Run("TaskbarIdentity builds valid AppUserModelID, RelaunchCommand, DisplayName, and IconResource", TestTaskbarIdentityHelpers);
+            Run("TaskbarIdentity WSLg helpers validate distro names, RAIL titles, and profile AUMIDs", TestTaskbarIdentityWslgHelpers);
             Run("CliHelper resolves sibling/app entry scripts, strips extended prefixes, and escapes PowerShell args", TestCliHelper);
             Run("WSL2 sandbox config round-trips via JsonStore and validates distro/user names", TestWslSandboxConfigRoundTrip);
             Run("BuildWslSandboxArguments builds direct --exec argv safely and rejects unsafe inputs", TestWslSandboxLaunchArguments);
@@ -599,6 +600,46 @@ namespace ClaudeFix.Tests
             AssertEqual(true, psi.RedirectStandardOutput, "Bridge enables RedirectStandardOutput");
         }
 
+        private static void TestTaskbarIdentityWslgHelpers()
+        {
+            AssertEqual("claude-fix-sandbox", TaskbarIdentity.ResolveSandboxDistroName(null), "Null config default distro");
+            AssertEqual("claude-fix-sandbox", TaskbarIdentity.ResolveSandboxDistroName(new ClaudeFixConfig()), "Null sandbox default distro");
+            AssertEqual(
+                "claude-fix-work",
+                TaskbarIdentity.ResolveSandboxDistroName(new ClaudeFixConfig
+                {
+                    Sandbox = new SandboxConfig { WslDistroName = "  claude-fix-work  " }
+                }),
+                "Trimmed custom distro");
+
+            AssertTrue(TaskbarIdentity.IsProfileOwnedAppUserModelId("ClaudeFix.Profile.work"), "Exact profile AUMID");
+            AssertTrue(TaskbarIdentity.IsProfileOwnedAppUserModelId("claudefix.profile.wsl-1"), "Case-insensitive profile AUMID");
+            AssertTrue(!TaskbarIdentity.IsProfileOwnedAppUserModelId("Microsoft.RemoteApp.AbCd123="), "WSLg RemoteApp AUMID is not profile-owned");
+            AssertTrue(!TaskbarIdentity.IsProfileOwnedAppUserModelId("Claude_pzs8sxrjxfjjc!Claude"), "Official MSIX AUMID is not profile-owned");
+            AssertTrue(!TaskbarIdentity.IsProfileOwnedAppUserModelId(null), "Null AUMID");
+            AssertTrue(!TaskbarIdentity.IsProfileOwnedAppUserModelId(""), "Empty AUMID");
+
+            AssertTrue(TaskbarIdentity.IsWslgClaudeWindowTitle("Claude (claude-fix-sandbox)", "claude-fix-sandbox"), "Exact WSLg Claude title");
+            AssertTrue(TaskbarIdentity.IsWslgClaudeWindowTitle("Project Chat - Claude (claude-fix-sandbox)", "claude-fix-sandbox"), "Chat title containing Claude");
+            AssertTrue(TaskbarIdentity.IsWslgClaudeWindowTitle("CLAUDE (CLAUDE-FIX-SANDBOX)", "claude-fix-sandbox"), "Case-insensitive match");
+            AssertTrue(!TaskbarIdentity.IsWslgClaudeWindowTitle("Claude (Ubuntu-24.04)", "claude-fix-sandbox"), "Different WSL distro must be rejected");
+            AssertTrue(!TaskbarIdentity.IsWslgClaudeWindowTitle("Zutty (claude-fix-sandbox)", "claude-fix-sandbox"), "Non-Claude app in same distro must be rejected");
+            AssertTrue(!TaskbarIdentity.IsWslgClaudeWindowTitle("claude-fix Sandbox Sign-In (claude-fix-sandbox)", "claude-fix-sandbox"), "Fallback Zenity prompt must be rejected");
+            AssertTrue(!TaskbarIdentity.IsWslgClaudeWindowTitle("Claude", "claude-fix-sandbox"), "Native window without distro suffix must be rejected");
+            AssertTrue(!TaskbarIdentity.IsWslgClaudeWindowTitle("", "claude-fix-sandbox"), "Empty title");
+
+            HashSet<IntPtr> snap = TaskbarIdentity.SnapshotWslgRailWindows();
+            AssertTrue(snap != null, "SnapshotWslgRailWindows should always return non-null set");
+
+            List<IntPtr> none = TaskbarIdentity.FindWslgWindowsForProfile(new ProfileConfig
+            {
+                Name = "NoSuchWslProfile",
+                Slug = "no-such-wsl-profile-xyz",
+                SandboxMode = "wsl2"
+            });
+            AssertEqual(0, none.Count, "Unmatched WSL profile should return empty list");
+        }
+
         private static void TestPickerHelper()
         {
             string m1 = PickerHelper.BuildSingleInstanceMutexName(@"C:\Users\Alice\.claude-fix\");
@@ -630,9 +671,9 @@ namespace ClaudeFix.Tests
             AssertEqual("Focus Profile", PickerHelper.ResolvePrimaryActionLabel(twoOneRunning[0], true), "Running native launch label");
             AssertEqual("Launch Profile", PickerHelper.ResolvePrimaryActionLabel(twoOneRunning[1], true), "Stopped launch label");
             AssertEqual(
-                "Launch Profile",
+                "Focus Profile",
                 PickerHelper.ResolvePrimaryActionLabel(new ProfileRunningStatus { Profile = pWsl, IsRunning = true }, true),
-                "Running WSL2 launch label");
+                "Running WSL2 focus label");
 
             string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-picker-test-" + Guid.NewGuid().ToString("N"));
             string launchersDir = Path.Combine(tmpRoot, "launchers");

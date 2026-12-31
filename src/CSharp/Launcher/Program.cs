@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -123,6 +124,18 @@ namespace ClaudeFix.Launcher
 
                 Stopwatch postLaunchWatch = Stopwatch.StartNew();
                 bool useWslUrlBridge = profile.IsWslSandbox && string.IsNullOrEmpty(claudeUri);
+
+                // If this WSL2 profile already has a stamped WSLg window, focus it directly
+                // instead of spawning a redundant wsl.exe / URL-bridge launcher process.
+                if (useWslUrlBridge && TaskbarIdentity.FocusRunningProfile(profile, exeLocation))
+                {
+                    return 0;
+                }
+
+                HashSet<IntPtr> preLaunchRailWindows = profile.IsWslSandbox
+                    ? TaskbarIdentity.SnapshotWslgRailWindows()
+                    : null;
+
                 Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, profile, claudeUri, useWslUrlBridge);
                 if (proc == null)
                 {
@@ -136,14 +149,51 @@ namespace ClaudeFix.Launcher
 
                 if (useWslUrlBridge)
                 {
-                    // Stay attached quietly to wsl.exe stdout while Claude Desktop is open,
-                    // opening strictly validated https:// URLs in the Windows default browser
-                    // while keeping WSL2 interop=false completely locked.
-                    RunWslHttpsUrlBridgeLoop(proc);
+                    // Stamp and maintain per-profile AppUserModelID + RelaunchIconResource + WM_SETICON
+                    // on the WSLg RAIL_WINDOW while keeping the one-way https:// URL bridge attached.
+                    using (ManualResetEvent stopIdentityWatch = new ManualResetEvent(false))
+                    {
+                        Thread identityThread = new Thread(delegate()
+                        {
+                            try
+                            {
+                                TaskbarIdentity.MaintainWslgWindowIdentity(
+                                    proc,
+                                    preLaunchRailWindows,
+                                    configPath,
+                                    config,
+                                    profile,
+                                    exeLocation,
+                                    stopIdentityWatch);
+                            }
+                            catch
+                            {
+                            }
+                        });
+                        identityThread.IsBackground = true;
+                        identityThread.Start();
+
+                        try
+                        {
+                            // Stay attached quietly to wsl.exe stdout while Claude Desktop is open,
+                            // opening strictly validated https:// URLs in the Windows default browser
+                            // while keeping WSL2 interop=false completely locked.
+                            RunWslHttpsUrlBridgeLoop(proc);
+                        }
+                        finally
+                        {
+                            stopIdentityWatch.Set();
+                            try { identityThread.Join(1000); } catch { }
+                        }
+                    }
                     return 0;
                 }
 
-                if (!profile.IsWslSandbox)
+                if (profile.IsWslSandbox)
+                {
+                    TaskbarIdentity.WaitAndApplyToWslgWindow(proc, preLaunchRailWindows, config, profile, exeLocation, 20000, null);
+                }
+                else
                 {
                     // Assign per-profile AppUserModelID + RelaunchIconResource so Windows Taskbar
                     // renders a separate taskbar button with this profile's custom icon.

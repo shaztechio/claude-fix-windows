@@ -56,4 +56,52 @@ namespace ClaudeFixCompilerTest {
 
         { Invoke-CscCompile -SourceFiles @($badSrc) -OutputPath $outExe -Target exe } | Should -Throw
     }
+
+    It 'Replaces an in-use executable cleanly by retiring the locked image to .old' {
+        $workDir = Join-Path $TestDrive ('csc-inuse-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+        $src1 = Join-Path $workDir 'Waiter1.cs'
+        $src2 = Join-Path $workDir 'Waiter2.cs'
+        $outExe = Join-Path $workDir 'runner.exe'
+        @'
+using System.Threading;
+namespace ClaudeFixInUseTest {
+    public static class Program {
+        public static int Main() { Thread.Sleep(15000); return 0; }
+    }
+}
+'@ | Set-Content -LiteralPath $src1 -Encoding UTF8
+        @'
+using System;
+namespace ClaudeFixInUseTest {
+    public static class Program {
+        public static int Main() { Console.WriteLine("V2"); return 0; }
+    }
+}
+'@ | Set-Content -LiteralPath $src2 -Encoding UTF8
+
+        $r1 = Invoke-CscCompile -SourceFiles @($src1) -OutputPath $outExe -Target exe
+        $r1.Success | Should -BeTrue
+
+        $proc = Start-Process -FilePath $outExe -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Milliseconds 300
+            $r2 = Invoke-CscCompile -SourceFiles @($src2) -OutputPath $outExe -Target exe
+            $r2.Success | Should -BeTrue
+            (& $outExe) | Should -Be 'V2'
+        }
+        finally {
+            try {
+                if (-not $proc.HasExited) {
+                    $proc.Kill()
+                    $proc.WaitForExit(3000) | Out-Null
+                }
+            }
+            catch {
+                Write-Verbose ("Cleanup ignore: {0}" -f $_.Exception.Message)
+            }
+            $proc.Dispose()
+        }
+    }
 }

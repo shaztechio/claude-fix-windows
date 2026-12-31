@@ -302,8 +302,17 @@ namespace ClaudeFix.Tray
                 for (int i = 0; i < config.Profiles.Count; i++)
                 {
                     ProfileConfig profile = config.Profiles[i];
-                    if (profile == null || string.IsNullOrWhiteSpace(profile.Slug) || profile.IsWslSandbox)
+                    if (profile == null || string.IsNullOrWhiteSpace(profile.Slug))
                     {
+                        continue;
+                    }
+
+                    if (profile.IsWslSandbox)
+                    {
+                        if (forceRefresh)
+                        {
+                            TaskbarIdentity.ApplyAllToRunningProfile(profile, profile.LauncherExePath);
+                        }
                         continue;
                     }
 
@@ -439,7 +448,7 @@ namespace ClaudeFix.Tray
                         profItem.DropDownItems.Add(openSub);
 
                         ToolStripMenuItem refreshSub = new ToolStripMenuItem("Refresh Icon && Tooltip");
-                        refreshSub.Enabled = isRunning && !prof.IsWslSandbox;
+                        refreshSub.Enabled = isRunning;
                         refreshSub.Click += delegate
                         {
                             TaskbarIdentity.ApplyAllToRunningProfile(capturedProf, capturedProf.LauncherExePath);
@@ -522,7 +531,7 @@ namespace ClaudeFix.Tray
                     {
                     }
 
-                    if (!profile.IsWslSandbox && wasRunning && TaskbarIdentity.FocusRunningProfile(profile, profile.LauncherExePath))
+                    if (wasRunning && TaskbarIdentity.FocusRunningProfile(profile, profile.LauncherExePath))
                     {
                         return;
                     }
@@ -539,7 +548,12 @@ namespace ClaudeFix.Tray
                     ClaudeFixConfig cfg = JsonStore.LoadConfig(_configPath);
                     if (profile.IsWslSandbox)
                     {
-                        ProcessLauncher.LaunchProfile(cfg, null, profile, null);
+                        HashSet<IntPtr> preLaunchRailWindows = TaskbarIdentity.SnapshotWslgRailWindows();
+                        Process wslProc = ProcessLauncher.LaunchProfile(cfg, null, profile, null);
+                        if (wslProc != null)
+                        {
+                            TaskbarIdentity.WaitAndApplyToWslgWindow(wslProc, preLaunchRailWindows, cfg, profile, profile.LauncherExePath, 20000, null);
+                        }
                         return;
                     }
                     string claudeExe = ClaudePathResolver.ResolveExecutable(cfg);

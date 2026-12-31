@@ -167,7 +167,7 @@ namespace ClaudeFix.Picker
                 ? profile.LauncherExePath
                 : Path.Combine(Path.Combine(installRoot, "launchers"), "claude-" + profile.Slug + ".exe");
 
-            if (!profile.IsWslSandbox && wasRunning && TaskbarIdentity.FocusRunningProfile(profile, managedLauncher))
+            if (wasRunning && TaskbarIdentity.FocusRunningProfile(profile, managedLauncher))
             {
                 return 0;
             }
@@ -202,6 +202,10 @@ namespace ClaudeFix.Picker
                 }
             }
 
+            HashSet<IntPtr> preLaunchRailWindows = profile.IsWslSandbox
+                ? TaskbarIdentity.SnapshotWslgRailWindows()
+                : null;
+
             Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, profile, null);
             if (proc == null)
             {
@@ -213,7 +217,11 @@ namespace ClaudeFix.Picker
                 return 5;
             }
 
-            if (!profile.IsWslSandbox)
+            if (profile.IsWslSandbox)
+            {
+                TaskbarIdentity.WaitAndApplyToWslgWindow(proc, preLaunchRailWindows, config, profile, managedLauncher, 20000, null);
+            }
+            else
             {
                 TaskbarIdentity.WaitAndApplyToProcess(proc, profile, managedLauncher, 15000);
             }
