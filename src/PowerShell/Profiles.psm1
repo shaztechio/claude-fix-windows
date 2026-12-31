@@ -675,6 +675,13 @@ function Remove-ClaudeFixManagedProfile {
             Remove-Item -LiteralPath $si.FullName -Force -ErrorAction SilentlyContinue
             $removedFiles.Add($si.FullName) | Out-Null
         }
+
+        $staleExeRegex = '^claude-{0}\.exe\.[0-9a-f]{{8}}\.old$' -f [regex]::Escape([string]$target.slug)
+        $staleExes = @(Get-ChildItem -LiteralPath $paths.LaunchersDir -Filter ('claude-{0}.exe.*.old' -f $target.slug) -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -imatch $staleExeRegex })
+        foreach ($se in $staleExes) {
+            Remove-Item -LiteralPath $se.FullName -Force -ErrorAction SilentlyContinue
+            $removedFiles.Add($se.FullName) | Out-Null
+        }
     }
 
     $purged = $false

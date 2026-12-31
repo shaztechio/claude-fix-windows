@@ -28,8 +28,11 @@ namespace ClaudeFix.Shared
 
         private const uint IMAGE_ICON = 1;
         private const uint LR_LOADFROMFILE = 0x0010;
+        private const uint WM_GETICON = 0x007F;
         private const uint WM_SETICON = 0x0080;
         private const uint SMTO_ABORTIFHUNG = 0x0002;
+        private const string WslgRailWindowClass = "RAIL_WINDOW";
+        private const string WslgIdentityMutexName = @"Local\ClaudeFix.WslgIdentityLock";
 
         private const int SW_SHOW = 5;
         private const int SW_SHOWMINNOACTIVE = 7;
@@ -145,6 +148,9 @@ namespace ClaudeFix.Shared
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -474,9 +480,528 @@ namespace ClaudeFix.Shared
             return modifiedAny;
         }
 
+        public static string ResolveSandboxDistroName(ClaudeFixConfig config)
+        {
+            if (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslDistroName))
+            {
+                return config.Sandbox.WslDistroName.Trim();
+            }
+            return "claude-fix-sandbox";
+        }
+
+        public static bool IsProfileOwnedAppUserModelId(string aumid)
+        {
+            if (string.IsNullOrWhiteSpace(aumid))
+            {
+                return false;
+            }
+            return aumid.Trim().StartsWith("ClaudeFix.Profile.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Checks whether a WSLg RAIL_WINDOW title belongs to Claude Desktop inside the given
+        /// WSL2 sandbox distro (e.g. "Claude (claude-fix-sandbox)"), while excluding unrelated
+        /// sandbox helper windows such as the fallback Zenity sign-in prompt.
+        /// </summary>
+        public static bool IsWslgClaudeWindowTitle(string title, string distroName)
+        {
+            if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(distroName))
+            {
+                return false;
+            }
+
+            string trimmed = title.Trim();
+            string suffix = " (" + distroName.Trim() + ")";
+            if (!trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string baseTitle = trimmed.Substring(0, trimmed.Length - suffix.Length).Trim();
+            if (string.IsNullOrEmpty(baseTitle))
+            {
+                return false;
+            }
+
+            if (baseTitle.StartsWith("claude-fix Sandbox", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return baseTitle.IndexOf("Claude", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsVerifiedWslgProcess(int pid)
+        {
+            if (pid <= 0)
+            {
+                return false;
+            }
+            try
+            {
+                using (Process proc = Process.GetProcessById(pid))
+                {
+                    string name = proc.ProcessName ?? string.Empty;
+                    return string.Equals(name, "msrdc", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string GetWindowAppUserModelId(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return string.Empty;
+            }
+
+            IPropertyStore store = null;
+            try
+            {
+                Guid iid = IID_IPropertyStore;
+                int hr = SHGetPropertyStoreForWindow(hwnd, ref iid, out store);
+                if (hr != 0 || store == null)
+                {
+                    return string.Empty;
+                }
+
+                PROPERTYKEY key = new PROPERTYKEY
+                {
+                    fmtid = FMTID_AppUserModel,
+                    pid = PID_AppUserModelId
+                };
+                PROPVARIANT pv;
+                hr = store.GetValue(ref key, out pv);
+                if (hr == 0 && pv.vt == VT_LPWSTR && pv.ptr != IntPtr.Zero)
+                {
+                    try
+                    {
+                        return Marshal.PtrToStringUni(pv.ptr) ?? string.Empty;
+                    }
+                    finally
+                    {
+                        PropVariantClear(ref pv);
+                    }
+                }
+                return string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+            finally
+            {
+                if (store != null)
+                {
+                    try { Marshal.ReleaseComObject(store); } catch { }
+                }
+            }
+        }
+
+        private static IntPtr GetWindowBigIconHandle(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return IntPtr.Zero;
+            }
+            try
+            {
+                IntPtr iconHandle;
+                IntPtr ok = SendMessageTimeout(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 1500, out iconHandle);
+                return ok != IntPtr.Zero ? iconHandle : IntPtr.Zero;
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        private static bool IsVisibleTopLevelWslgRailWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd) || GetWindow(hWnd, GW_OWNER) != IntPtr.Zero)
+            {
+                return false;
+            }
+
+            StringBuilder clsBuf = new StringBuilder(64);
+            if (GetClassNameW(hWnd, clsBuf, clsBuf.Capacity) <= 0 ||
+                !string.Equals(clsBuf.ToString(), WslgRailWindowClass, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            uint winPid;
+            GetWindowThreadProcessId(hWnd, out winPid);
+            return winPid > 0 && IsVerifiedWslgProcess((int)winPid);
+        }
+
+        /// <summary>
+        /// Snapshots all currently visible top-level WSLg RAIL_WINDOW handles owned by msrdc.exe
+        /// immediately before launching a WSL2 profile so the newly created window can be detected.
+        /// </summary>
+        public static HashSet<IntPtr> SnapshotWslgRailWindows()
+        {
+            HashSet<IntPtr> result = new HashSet<IntPtr>();
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (IsVisibleTopLevelWslgRailWindow(hWnd))
+                {
+                    result.Add(hWnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+            return result;
+        }
+
+        /// <summary>
+        /// Locates visible top-level WSLg RAIL_WINDOW handles already stamped with this profile's
+        /// AppUserModelID (pure local Win32 enumeration; never invokes wsl.exe).
+        /// </summary>
+        public static List<IntPtr> FindWslgWindowsForProfile(ProfileConfig profile)
+        {
+            List<IntPtr> found = new List<IntPtr>();
+            if (profile == null || !JsonStore.IsValidSlug(profile.Slug))
+            {
+                return found;
+            }
+
+            string expectedAumid = BuildAppUserModelId(profile.Slug);
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (!IsVisibleTopLevelWslgRailWindow(hWnd))
+                {
+                    return true;
+                }
+                string aumid = GetWindowAppUserModelId(hWnd);
+                if (string.Equals(aumid, expectedAumid, StringComparison.OrdinalIgnoreCase))
+                {
+                    found.Add(hWnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            return found;
+        }
+
+        private static IntPtr FindNewUnassignedWslgClaudeWindow(HashSet<IntPtr> preLaunchSnapshot, string distroName)
+        {
+            IntPtr match = IntPtr.Zero;
+            StringBuilder titleBuf = new StringBuilder(512);
+
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (preLaunchSnapshot != null && preLaunchSnapshot.Contains(hWnd))
+                {
+                    return true;
+                }
+                if (!IsVisibleTopLevelWslgRailWindow(hWnd))
+                {
+                    return true;
+                }
+
+                titleBuf.Length = 0;
+                if (GetWindowTextW(hWnd, titleBuf, titleBuf.Capacity) <= 0)
+                {
+                    return true;
+                }
+                if (!IsWslgClaudeWindowTitle(titleBuf.ToString(), distroName))
+                {
+                    return true;
+                }
+
+                string existingAumid = GetWindowAppUserModelId(hWnd);
+                if (IsProfileOwnedAppUserModelId(existingAumid))
+                {
+                    return true;
+                }
+
+                match = hWnd;
+                return false;
+            }, IntPtr.Zero);
+
+            return match;
+        }
+
+        private static bool ClaimAndApplyToWslgWindow(IntPtr hwnd, ProfileConfig profile, string launcherExePath)
+        {
+            if (hwnd == IntPtr.Zero || profile == null || !JsonStore.IsValidSlug(profile.Slug))
+            {
+                return false;
+            }
+
+            string expectedAumid = BuildAppUserModelId(profile.Slug);
+            Mutex claimMutex = null;
+            bool acquired = false;
+            try
+            {
+                claimMutex = new Mutex(false, WslgIdentityMutexName);
+                try
+                {
+                    acquired = claimMutex.WaitOne(2000);
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquired = true;
+                }
+
+                string currentAumid = GetWindowAppUserModelId(hwnd);
+                if (IsProfileOwnedAppUserModelId(currentAumid) &&
+                    !string.Equals(currentAumid, expectedAumid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                return ApplyToWindow(hwnd, profile, launcherExePath);
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (acquired && claimMutex != null)
+                {
+                    try { claimMutex.ReleaseMutex(); } catch { }
+                }
+                if (claimMutex != null)
+                {
+                    try { claimMutex.Close(); } catch { }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Waits for a WSL2-sandboxed Claude Desktop WSLg RAIL_WINDOW to appear and applies
+        /// per-profile AppUserModelID, RelaunchIconResource, RelaunchCommand, and WM_SETICON.
+        /// </summary>
+        public static IntPtr WaitAndApplyToWslgWindow(
+            Process spawnedWslProcess,
+            HashSet<IntPtr> preLaunchSnapshot,
+            ClaudeFixConfig config,
+            ProfileConfig profile,
+            string launcherExePath,
+            int timeoutMs,
+            ManualResetEvent stopSignal)
+        {
+            if (profile == null || !profile.IsWslSandbox || !JsonStore.IsValidSlug(profile.Slug))
+            {
+                return IntPtr.Zero;
+            }
+
+            string distroName = ResolveSandboxDistroName(config);
+            string effectiveLauncher = !string.IsNullOrWhiteSpace(launcherExePath) ? launcherExePath : profile.LauncherExePath;
+            Stopwatch sw = Stopwatch.StartNew();
+            long exitedAtMs = -1;
+
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (stopSignal != null && stopSignal.WaitOne(0))
+                {
+                    return IntPtr.Zero;
+                }
+
+                // 1. If this profile already has a stamped WSLg window (e.g., second-instance handoff), refresh it.
+                List<IntPtr> owned = FindWslgWindowsForProfile(profile);
+                if (owned.Count > 0)
+                {
+                    for (int i = 0; i < owned.Count; i++)
+                    {
+                        ApplyToWindow(owned[i], profile, effectiveLauncher);
+                    }
+                    return owned[0];
+                }
+
+                // 2. Look for a newly appeared unassigned WSLg Claude window for this sandbox distro.
+                IntPtr candidate = FindNewUnassignedWslgClaudeWindow(preLaunchSnapshot, distroName);
+                if (candidate != IntPtr.Zero && ClaimAndApplyToWslgWindow(candidate, profile, effectiveLauncher))
+                {
+                    return candidate;
+                }
+
+                // Allow a brief grace window if wsl.exe exited quickly (e.g., --exec handed off to an existing instance).
+                if (spawnedWslProcess != null)
+                {
+                    bool hasExited = false;
+                    try { hasExited = spawnedWslProcess.HasExited; } catch { hasExited = true; }
+                    if (hasExited)
+                    {
+                        if (exitedAtMs < 0)
+                        {
+                            exitedAtMs = sw.ElapsedMilliseconds;
+                        }
+                        else if ((sw.ElapsedMilliseconds - exitedAtMs) >= 3000)
+                        {
+                            break;
+                        }
+                    }
+                }
+
+                if (stopSignal != null)
+                {
+                    if (stopSignal.WaitOne(250))
+                    {
+                        return IntPtr.Zero;
+                    }
+                }
+                else
+                {
+                    Thread.Sleep(250);
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        /// <summary>
+        /// Keeps a WSL2 profile's WSLg RAIL_WINDOW taskbar identity and icon applied for the
+        /// lifetime of the launcher's URL-bridge process, re-applying if WSLg/msrdc resets the
+        /// window icon or if the user updates the profile's icon in config.json.
+        /// </summary>
+        public static void MaintainWslgWindowIdentity(
+            Process spawnedWslProcess,
+            HashSet<IntPtr> preLaunchSnapshot,
+            string configPath,
+            ClaudeFixConfig initialConfig,
+            ProfileConfig initialProfile,
+            string launcherExePath,
+            ManualResetEvent stopSignal)
+        {
+            if (initialProfile == null || !initialProfile.IsWslSandbox || !JsonStore.IsValidSlug(initialProfile.Slug))
+            {
+                return;
+            }
+
+            ClaudeFixConfig currentConfig = initialConfig;
+            ProfileConfig currentProfile = initialProfile;
+            string effectiveLauncher = !string.IsNullOrWhiteSpace(launcherExePath) ? launcherExePath : currentProfile.LauncherExePath;
+            string expectedAumid = BuildAppUserModelId(currentProfile.Slug);
+            long lastConfigTicks = GetFileLastWriteTicksSafe(configPath);
+
+            IntPtr trackedHwnd = WaitAndApplyToWslgWindow(
+                spawnedWslProcess,
+                preLaunchSnapshot,
+                currentConfig,
+                currentProfile,
+                effectiveLauncher,
+                30000,
+                stopSignal);
+
+            if (trackedHwnd != IntPtr.Zero)
+            {
+                // Re-apply once briefly after initial RAIL window map settles.
+                if (stopSignal != null ? !stopSignal.WaitOne(1500) : true)
+                {
+                    if (stopSignal == null)
+                    {
+                        Thread.Sleep(1500);
+                    }
+                    if (IsWindow(trackedHwnd))
+                    {
+                        ApplyToWindow(trackedHwnd, currentProfile, effectiveLauncher);
+                    }
+                }
+            }
+
+            while (stopSignal == null || !stopSignal.WaitOne(3000))
+            {
+                if (spawnedWslProcess != null)
+                {
+                    bool exited = false;
+                    try { exited = spawnedWslProcess.HasExited; } catch { exited = true; }
+                    if (exited)
+                    {
+                        break;
+                    }
+                }
+
+                bool configChanged = false;
+                long nowConfigTicks = GetFileLastWriteTicksSafe(configPath);
+                if (nowConfigTicks != 0 && nowConfigTicks != lastConfigTicks)
+                {
+                    lastConfigTicks = nowConfigTicks;
+                    try
+                    {
+                        ClaudeFixConfig reloaded = JsonStore.LoadConfig(configPath);
+                        ProfileConfig updatedProfile = JsonStore.FindProfile(reloaded, currentProfile.Slug);
+                        if (updatedProfile != null)
+                        {
+                            currentConfig = reloaded;
+                            currentProfile = updatedProfile;
+                            if (!string.IsNullOrWhiteSpace(updatedProfile.LauncherExePath))
+                            {
+                                effectiveLauncher = updatedProfile.LauncherExePath;
+                            }
+                            configChanged = true;
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (trackedHwnd != IntPtr.Zero && IsWindow(trackedHwnd))
+                {
+                    string currAumid = GetWindowAppUserModelId(trackedHwnd);
+                    IntPtr currBigIcon = GetWindowBigIconHandle(trackedHwnd);
+                    bool needsReapply = configChanged ||
+                        !string.Equals(currAumid, expectedAumid, StringComparison.OrdinalIgnoreCase) ||
+                        (currBigIcon == IntPtr.Zero && !string.IsNullOrWhiteSpace(currentProfile.IconPath) && File.Exists(currentProfile.IconPath));
+
+                    if (needsReapply)
+                    {
+                        ApplyToWindow(trackedHwnd, currentProfile, effectiveLauncher);
+                    }
+                }
+                else
+                {
+                    trackedHwnd = IntPtr.Zero;
+                    List<IntPtr> owned = FindWslgWindowsForProfile(currentProfile);
+                    if (owned.Count > 0)
+                    {
+                        trackedHwnd = owned[0];
+                        ApplyToWindow(trackedHwnd, currentProfile, effectiveLauncher);
+                    }
+                    else
+                    {
+                        string distroName = ResolveSandboxDistroName(currentConfig);
+                        IntPtr candidate = FindNewUnassignedWslgClaudeWindow(preLaunchSnapshot, distroName);
+                        if (candidate != IntPtr.Zero && ClaimAndApplyToWslgWindow(candidate, currentProfile, effectiveLauncher))
+                        {
+                            trackedHwnd = candidate;
+                        }
+                    }
+                }
+
+                if (stopSignal == null)
+                {
+                    Thread.Sleep(3000);
+                }
+            }
+        }
+
+        private static long GetFileLastWriteTicksSafe(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return 0;
+            }
+            try
+            {
+                return File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
         /// <summary>
         /// Applies taskbar identity (AppUserModelID, Relaunch, WM_SETICON) and system tray
-        /// icon + hover tooltip to an already-running profile matched by its --user-data-dir.
+        /// icon + hover tooltip to an already-running profile matched by its --user-data-dir
+        /// (or stamped WSLg RAIL_WINDOW for WSL2 profiles).
         /// </summary>
         public static bool ApplyAllToRunningProfile(ProfileConfig profile, string launcherExePath)
         {
@@ -485,13 +1010,28 @@ namespace ClaudeFix.Shared
                 return false;
             }
 
+            string effectiveLauncher = !string.IsNullOrWhiteSpace(launcherExePath) ? launcherExePath : profile.LauncherExePath;
+
+            if (profile.IsWslSandbox)
+            {
+                List<IntPtr> wslgWindows = FindWslgWindowsForProfile(profile);
+                bool appliedWslg = false;
+                for (int i = 0; i < wslgWindows.Count; i++)
+                {
+                    if (ApplyToWindow(wslgWindows[i], profile, effectiveLauncher))
+                    {
+                        appliedWslg = true;
+                    }
+                }
+                return appliedWslg;
+            }
+
             int pid = FindBrowserPidForUserDataDir(profile.UserDataDir);
             if (pid <= 0)
             {
                 return false;
             }
 
-            string effectiveLauncher = !string.IsNullOrWhiteSpace(launcherExePath) ? launcherExePath : profile.LauncherExePath;
             bool any = false;
 
             List<IntPtr> windows = FindVisibleTopLevelWindowsForPid(pid);
@@ -560,6 +1100,30 @@ namespace ClaudeFix.Shared
                 return false;
             }
 
+            string effectiveLauncher = !string.IsNullOrWhiteSpace(launcherExePath) ? launcherExePath : profile.LauncherExePath;
+
+            if (profile.IsWslSandbox)
+            {
+                List<IntPtr> wslgWindows = FindWslgWindowsForProfile(profile);
+                if (wslgWindows.Count == 0)
+                {
+                    return false;
+                }
+
+                IntPtr wslTarget = wslgWindows[0];
+                ApplyToWindow(wslTarget, profile, effectiveLauncher);
+                if (!IsWindowVisible(wslTarget) || IsIconic(wslTarget))
+                {
+                    ShowWindow(wslTarget, SW_RESTORE);
+                }
+                else
+                {
+                    ShowWindow(wslTarget, SW_SHOW);
+                }
+                SetForegroundWindow(wslTarget);
+                return true;
+            }
+
             int pid = FindBrowserPidForUserDataDir(profile.UserDataDir);
             if (pid <= 0)
             {
@@ -582,7 +1146,6 @@ namespace ClaudeFix.Shared
                 return false;
             }
 
-            string effectiveLauncher = !string.IsNullOrWhiteSpace(launcherExePath) ? launcherExePath : profile.LauncherExePath;
             ApplyToWindow(target, profile, effectiveLauncher);
 
             if (!IsWindowVisible(target) || IsIconic(target))

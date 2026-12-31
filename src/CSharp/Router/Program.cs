@@ -159,6 +159,10 @@ namespace ClaudeFix.Router
                 {
                 }
 
+                HashSet<IntPtr> preLaunchRailWindows = selectedProfile.IsWslSandbox
+                    ? TaskbarIdentity.SnapshotWslgRailWindows()
+                    : null;
+
                 Process proc = ProcessLauncher.LaunchProfile(config, claudeExe, selectedProfile, claudeUri);
                 if (proc == null)
                 {
@@ -170,12 +174,18 @@ namespace ClaudeFix.Router
                     return 5;
                 }
 
-                if (!selectedProfile.IsWslSandbox)
+                string launcherExe = !string.IsNullOrWhiteSpace(selectedProfile.LauncherExePath)
+                    ? selectedProfile.LauncherExePath
+                    : Path.Combine(Path.Combine(installRoot, "launchers"), "claude-" + selectedProfile.Slug + ".exe");
+
+                if (selectedProfile.IsWslSandbox)
+                {
+                    // If the routed WSL2 profile was cold-started (or already open), apply its per-profile taskbar identity.
+                    TaskbarIdentity.WaitAndApplyToWslgWindow(proc, preLaunchRailWindows, config, selectedProfile, launcherExe, 20000, null);
+                }
+                else
                 {
                     // If the routed profile was cold-started, apply its per-profile taskbar identity.
-                    string launcherExe = !string.IsNullOrWhiteSpace(selectedProfile.LauncherExePath)
-                        ? selectedProfile.LauncherExePath
-                        : Path.Combine(Path.Combine(installRoot, "launchers"), "claude-" + selectedProfile.Slug + ".exe");
                     TaskbarIdentity.WaitAndApplyToProcess(proc, selectedProfile, launcherExe, 15000);
                 }
 

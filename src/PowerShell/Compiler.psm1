@@ -98,15 +98,25 @@ function Invoke-CscCompile {
 
     $fullOutputPath = [System.IO.Path]::GetFullPath($OutputPath)
     $outParent = Split-Path -Path $fullOutputPath -Parent
+    $outLeaf = Split-Path -Path $fullOutputPath -Leaf
     if (-not [string]::IsNullOrWhiteSpace($outParent) -and -not (Test-Path -LiteralPath $outParent)) {
         New-Item -ItemType Directory -Path $outParent -Force | Out-Null
     }
+
+    # Best-effort cleanup of any unlocked .old binaries left over from replacing an in-use launcher.
+    if (-not [string]::IsNullOrWhiteSpace($outParent) -and (Test-Path -LiteralPath $outParent -PathType Container)) {
+        foreach ($staleOld in @(Get-ChildItem -LiteralPath $outParent -Filter ($outLeaf + '.*.old') -File -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $staleOld.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $stagingOutputPath = $fullOutputPath + '.' + ([guid]::NewGuid().ToString('N').Substring(0, 8)) + '.tmp'
 
     $cscArgs = New-Object 'System.Collections.Generic.List[string]'
     $cscArgs.Add('/nologo') | Out-Null
     $cscArgs.Add('/utf8output') | Out-Null
     $cscArgs.Add('/target:' + $Target) | Out-Null
-    $cscArgs.Add('/out:' + $fullOutputPath) | Out-Null
+    $cscArgs.Add('/out:' + $stagingOutputPath) | Out-Null
 
     if ($Optimize) {
         $cscArgs.Add('/optimize+') | Out-Null
@@ -129,8 +139,37 @@ function Invoke-CscCompile {
         $cscArgs.Add($src) | Out-Null
     }
 
-    $rawOutput = @(& $resolvedCsc @cscArgs 2>&1 | ForEach-Object { $_.ToString() })
-    $exitCode = $LASTEXITCODE
+    $rawOutput = @()
+    $exitCode = 1
+    try {
+        $rawOutput = @(& $resolvedCsc @cscArgs 2>&1 | ForEach-Object { $_.ToString() })
+        $exitCode = $LASTEXITCODE
+
+        if ($exitCode -eq 0 -and (Test-Path -LiteralPath $stagingOutputPath -PathType Leaf)) {
+            if (Test-Path -LiteralPath $fullOutputPath -PathType Leaf) {
+                try {
+                    [System.IO.File]::Delete($fullOutputPath)
+                    [System.IO.File]::Move($stagingOutputPath, $fullOutputPath)
+                }
+                catch {
+                    # On Windows, a running WinExe (such as a WSL2 URL-bridge launcher) cannot be
+                    # overwritten in place, but NTFS allows renaming it aside before placing the new binary.
+                    $retiredPath = $fullOutputPath + '.' + ([guid]::NewGuid().ToString('N').Substring(0, 8)) + '.old'
+                    [System.IO.File]::Move($fullOutputPath, $retiredPath)
+                    [System.IO.File]::Move($stagingOutputPath, $fullOutputPath)
+                }
+            }
+            else {
+                [System.IO.File]::Move($stagingOutputPath, $fullOutputPath)
+            }
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $stagingOutputPath -PathType Leaf) {
+            Remove-Item -LiteralPath $stagingOutputPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     $outputText = ($rawOutput -join [System.Environment]::NewLine).Trim()
 
     $result = [pscustomobject]@{

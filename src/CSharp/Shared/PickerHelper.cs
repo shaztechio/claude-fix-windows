@@ -71,7 +71,7 @@ namespace ClaudeFix.Shared
             {
                 return "Open Profile";
             }
-            if (status != null && status.IsRunning && status.Profile != null && !status.Profile.IsWslSandbox)
+            if (status != null && status.IsRunning && status.Profile != null)
             {
                 return "Focus Profile";
             }
