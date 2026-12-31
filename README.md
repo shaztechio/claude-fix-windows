@@ -266,6 +266,7 @@ claude-fix clean --purge-data --purge-sandbox
 - **[docs/MACOS-DIFFERENCES.md](docs/MACOS-DIFFERENCES.md)** — Feature-by-feature comparison with macOS `sarhej/claude-fix`.
 - **[docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md)** — Umber Finch (`umber-finch.bin`) technical breakdown, sandboxing comparison, Mermaid architecture diagrams, and WSL2 sandbox guide.
 - **[docs/WSL2-SANDBOX-COMIC.md](docs/WSL2-SANDBOX-COMIC.md)** — 4-page Sunday Funnies ELI5 comic strip (*The Glass Room*) explaining WSL2 sandboxing.
+- **[docs/WSLG_CLOSE_BUTTON.md](docs/WSLG_CLOSE_BUTTON.md)** — Design proposal for a safe Win32 overlay close (`×`) button on WSLg profile windows.
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — Architecture, macOS vs. Windows comparison, Windows-specific challenges, testing, diagnostic spike, release smoke-test checklist, and roadmap.
 - **[PLAN.md](PLAN.md)** — Phased implementation plan and CLI design contract.
 - **[SECURITY.md](SECURITY.md)** — Security model, threat review, and vulnerability reporting.
