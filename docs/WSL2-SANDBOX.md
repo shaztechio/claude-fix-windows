@@ -162,7 +162,8 @@ Enabling `interop=true` would let Linux invoke Windows binaries (`cmd.exe`, `pow
   - If locked or inactive, generates a random `chmod 600` passphrase once at `~/.claude-profiles/.keyring-pass` and unlocks `gnome-keyring-daemon --replace --unlock --components=secrets --daemonize` silently (leaving already-unlocked sessions untouched when launching a second profile).
 - **Per-profile Wayland & XDG isolation:**
   - Assigns each profile isolated `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_DATA_HOME` directories under `~/.claude-profiles/<slug>/xdg/` (preventing `~/.config/Claude` collisions).
-  - Launches with `--ozone-platform=wayland --enable-features=UseOzonePlatform` for reliable side-by-side WSLg rendering.
+  - Launches with `--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations` for reliable side-by-side WSLg rendering.
+  - Overrides Ubuntu/GNOME's Close-only titlebar (`appmenu:close`) with Windows-style right-aligned **Minimize, Maximize, and Close** buttons by seeding per-profile GTK 3/4 `settings.ini` (`gtk-decoration-layout=:minimize,maximize,close`) and compiling a system-wide GSettings override (`/usr/share/glib-2.0/schemas/99-claude-fix.gschema.override`) during `sandbox init` / `sandbox update`.
 
 ---
 
