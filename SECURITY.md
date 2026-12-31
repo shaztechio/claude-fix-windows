@@ -274,3 +274,79 @@ All forward-looking security controls tracked for [PLAN.md](PLAN.md) Phases 1–
 - **Exact icon cleanup matching**
   - Replaced `claude-<slug>*.ico` wildcard deletion in [`src/PowerShell/Profiles.psm1`](src/PowerShell/Profiles.psm1) with strict regex `^claude-<slug>(?:-[0-9a-f]{8})?\.ico$`.
   - Ensures sibling profiles sharing a prefix (e.g., `work` vs. `work-2`) never delete each other's icons.
+
+---
+
+## Automated Security Review — Gemini (2026-12-31)
+
+- **Review Date:** 2026-12-31
+- **Reviewed Baseline:** `main` @ `38a90ba`
+- **Full Report:** [`security-reviews/20261231-1303-gemini.md`](security-reviews/20261231-1303-gemini.md)
+- **Hardening Resolution:** PR [#60](https://github.com/shaztechio/claude-fix-windows/pull/60) (`d592b80`) and workflow follow-up PR
+
+### High Severity (Resolved)
+
+#### SEC-20 — Root symlink following in WSL2 sandbox mount, dismount, and re-attach
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Initialize-ClaudeFixWslSandbox`, `Mount-ClaudeFixWslFolder`, `Dismount-ClaudeFixWslFolder`)
+- **Remediation:**
+  - Added explicit symlink (`[[ -L ... ]]`) and canonical path (`realpath --`) checks across `/home`, `/home/<user>`, `/home/<user>/workspace`, and mount targets before root `chown`/`mount`/`umount`/`rmdir` operations; switched to dynamic `id -u`/`id -g` lookup and non-dereferencing `chown -h` / `chown -RPh`.
+
+#### SEC-21 — Unqualified `wsl.exe` and `PATH` fallback passed to elevated `Start-Process -Verb RunAs`
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Get-WslSandboxExecutablePath`, `Test-TrustedWslExecutablePath`, `Install-ClaudeFixWslPrerequisite`), [`scripts/spike-wsl2.ps1`](scripts/spike-wsl2.ps1)
+- **Remediation:**
+  - Restricted `wsl.exe` resolution strictly to `%WINDIR%\System32\wsl.exe` and `%ProgramFiles%\WSL\wsl.exe` (removing `Get-Command` `PATH` fallback and bare `'wsl.exe'` elevation fallback) and verified existence on disk before `Start-Process -Verb RunAs`.
+
+### Medium Severity (Resolved)
+
+#### SEC-22 — Host-folder sandbox mount junction-ancestor traversal and config/profile tree exposure
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Test-SafeSandboxMountHostPath`, `Test-HostPathHasReparsePointAncestor`, `Mount-ClaudeFixWslFolder`)
+- **Remediation:**
+  - Walked all ancestor directories for NTFS `ReparsePoint` attributes and blocked mounting `$InstallRoot`, `$ProfilesRoot`, `%USERPROFILE%\.claude-fix`, `%APPDATA%\Claude`, `%APPDATA%\Claude-Profiles`, or any subdirectory beneath them.
+
+#### SEC-23 — PowerShell 5.1 TLS 1.2+ enforcement, `curl` HTTPS pinning, and manifest filename validation
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1), [`scripts/spike-wsl2.ps1`](scripts/spike-wsl2.ps1)
+- **Remediation:**
+  - Enforced TLS 1.2+ (`Tls13` where available) on `ServicePointManager.SecurityProtocol` prior to HTTPS image fetches, pinned `curl --proto '=https' --tlsv1.2` for APT key retrieval, and validated manifest filenames against `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+
+#### SEC-24 — Unanchored `pkill -f` regex allowing cross-profile termination
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/CSharp/Shared/PickerHelper.cs`](src/CSharp/Shared/PickerHelper.cs) (`QuitWslProfileBestEffort`), [`src/CSharp/Tray/Program.cs`](src/CSharp/Tray/Program.cs)
+- **Remediation:**
+  - Escaped `\.claude-profiles`, anchored trailing slug boundary with `([[:space:]]|$)`, added `--` before the pattern (`pkill -f --`), and consolidated `Tray/Program.cs` to call `PickerHelper.QuitWslProfileBestEffort`.
+
+#### SEC-25 — WSL2-to-host `https://` URL bridge loopback, link-local IP, userinfo, and backslash filtering
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/CSharp/Shared/ProcessLauncher.cs`](src/CSharp/Shared/ProcessLauncher.cs) (`IsValidExternalHttpsUrl`, `IsLocalOrLinkLocalAddress`)
+- **Remediation:**
+  - Rejected backslashes, embedded `Uri.UserInfo`, `localhost`/`*.localhost`/`*.local`, and loopback, unspecified, link-local, or site-local IPv4/IPv6 (including IPv4-mapped IPv6) literals.
+
+### Low Severity (Resolved)
+
+#### SEC-26 — PowerShell 5.1 NTFS junction traversal guard during upgrade reinstall
+- **Status:** `[x]` Resolved
+- **Locations:** [`install.ps1`](install.ps1) (`Copy-SourceTreeToInstallApp`)
+- **Remediation:**
+  - Detached root and nested `ReparsePoint` directories via `[System.IO.Directory]::Delete($path, $false)` before `Remove-Item -Recurse -Force` on `app\src\*`.
+
+#### SEC-27 — Prohibit XML DTD processing when parsing `AppxManifest.xml`
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/ClaudeDiscovery.psm1`](src/PowerShell/ClaudeDiscovery.psm1), [`scripts/spike-isolation.ps1`](scripts/spike-isolation.ps1) (`Get-MsixManifestInfo`)
+- **Remediation:**
+  - Replaced `[xml]` cast with `XmlReaderSettings` (`DtdProcessing = Prohibit`, `XmlResolver = $null`) and `XmlDocument` (`XmlResolver = $null`).
+
+#### SEC-28 — Validate `InstallerUrl` against CRLF/control-character YAML injection
+- **Status:** `[x]` Resolved
+- **Locations:** [`scripts/New-WingetManifest.ps1`](scripts/New-WingetManifest.ps1) (`New-ClaudeFixWingetManifest`)
+- **Remediation:**
+  - Rejected whitespace, quotes, backticks, and control characters, and validated `InstallerUrl` as an absolute `https://` `System.Uri` with a non-empty host.
+
+#### SEC-29 — Disable `actions/checkout` credential persistence and restrict default workflow permissions
+- **Status:** `[x]` Resolved
+- **Locations:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/security-review.yml`](.github/workflows/security-review.yml), [`.github/workflows/security-review-advanced.yml`](.github/workflows/security-review-advanced.yml)
+- **Remediation:**
+  - Set `persist-credentials: false` on all `actions/checkout` steps in `ci.yml` and `release.yml` so `GITHUB_TOKEN` is not persisted in `.git/config` during subsequent build/lint/test steps.
+  - Added explicit top-level `permissions: {}` to `security-review.yml` and `security-review-advanced.yml` so permissions are granted solely at the job level.
