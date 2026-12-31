@@ -246,6 +246,18 @@ All forward-looking security controls tracked for [PLAN.md](PLAN.md) Phases 1–
   - Verified target process name/module (`Claude` / `claude-desktop`, excluding `claude-code` CLI binaries) in `FindBrowserPidForUserDataDir` and immediately before `Process.Kill()` in `QuitRunningProfile`.
   - Cached and cleaned up `HICON` handles in `TaskbarIdentity.cs` (plus bold menu font caching and atomic temp cleanup in `Tray/Program.cs`) to eliminate handle leaks.
 
+#### SEC-18 — `config.json` sandbox identity (`wslDistroName` / `wslUser`) reached `wsl.exe` and guest paths unvalidated
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`ConvertTo-NormalizedSandboxObject`), [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Invoke-WslSandboxIsolationProbe`, `Mount-ClaudeFixWslFolder`, `Dismount-ClaudeFixWslFolder`)
+- **Risk:**
+  - The PowerShell side normalized `sandbox.wslDistroName` / `sandbox.wslUser` without applying the `^claude-fix-[a-z0-9][a-z0-9_-]{0,50}$` and `^[a-z_][a-z0-9_-]{0,31}$` patterns that the C# side (`JsonStore.IsValidSandboxDistroName` / `IsValidLinuxUserName`) always enforces.
+  - A tampered or hand-edited `config.json` could therefore make `claude-fix` target an unrelated WSL distro (`wsl.exe -d <any distro> -u <any user>`), including `drvfs`-mounting a Windows host folder into it as `root`, and could steer `/home/<wslUser>/workspace/...` guest paths outside the managed mount root.
+  - `Dismount-ClaudeFixWslFolder` additionally ran `umount` / `rmdir` as `root` on the `guestPath` recorded in `config.json` verbatim.
+- **Remediation:**
+  - Validate (and fall back to `claude-fix-sandbox` / `claude` with a warning) in `ConvertTo-NormalizedSandboxObject`, so every config read is sanitized at a single choke point.
+  - Re-assert distro/user validation at the WSL execution boundaries (`Invoke-WslSandboxIsolationProbe`, `Mount-ClaudeFixWslFolder`, `Dismount-ClaudeFixWslFolder`).
+  - Confine unmount/rmdir strictly to `^/home/<user>/workspace/<name>$`.
+
 #### Additional Integrity Fixes
 - **Reserved profile slugs**
   - Reserved `fix`, `router`, `tray`, and `desktop` in [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`Test-ValidProfileSlug`).

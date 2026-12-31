@@ -1263,6 +1263,12 @@ function Invoke-WslSandboxIsolationProbe {
 
         [string]$LinuxUser = $script:DefaultSandboxLinuxUser
     )
+    if (-not (Test-ValidSandboxDistroName -Name $DistroName)) {
+        throw ("Refusing to run isolation probes inside non-claude-fix distro '{0}'." -f $DistroName)
+    }
+    if (-not (Test-ValidSandboxLinuxUser -UserName $LinuxUser)) {
+        throw ("Invalid sandbox Linux username: '{0}'" -f $LinuxUser)
+    }
     $probeScript = @(
         'set -u',
         'echo "WHOAMI=$(whoami)"',
@@ -1796,6 +1802,12 @@ function Mount-ClaudeFixWslFolder {
     if (-not $status.DistroExists) {
         throw ("WSL2 sandbox distro '{0}' is not initialized. Run 'claude-fix sandbox init' first." -f $status.DistroName)
     }
+    if (-not (Test-ValidSandboxDistroName -Name $status.DistroName)) {
+        throw ("Refusing to mount a host folder into non-claude-fix distro '{0}'." -f $status.DistroName)
+    }
+    if (-not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
+        throw ("Invalid sandbox Linux username: '{0}'" -f $status.LinuxUser)
+    }
 
     $safeName = ConvertTo-WslSandboxMountName -NameOrPath $(if ([string]::IsNullOrWhiteSpace($MountName)) { $fullHost } else { $MountName })
     $guestPath = '/home/' + $status.LinuxUser + '/workspace/' + $safeName
@@ -1880,11 +1892,23 @@ function Dismount-ClaudeFixWslFolder {
     }
 
     if ([string]::IsNullOrWhiteSpace($targetGuest)) {
+        if (-not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
+            throw ("Invalid sandbox Linux username: '{0}'" -f $status.LinuxUser)
+        }
         $safeName = ConvertTo-WslSandboxMountName -NameOrPath $needle
         $targetGuest = '/home/' + $status.LinuxUser + '/workspace/' + $safeName
     }
 
+    # Only ever unmount/rmdir inside the managed /home/<user>/workspace/<name> mount root,
+    # even if config.json records a tampered guestPath (SEC-18).
+    if ($targetGuest -cnotmatch '^/home/[a-z_][a-z0-9_-]{0,31}/workspace/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$') {
+        throw ("Refusing to unmount unmanaged sandbox guest path '{0}'." -f $targetGuest)
+    }
+
     if ($status.DistroExists) {
+        if (-not (Test-ValidSandboxDistroName -Name $status.DistroName)) {
+            throw ("Refusing to run unmount inside non-claude-fix distro '{0}'." -f $status.DistroName)
+        }
         $umountScript = 'set -euo pipefail; gp="$1"; if mountpoint -q "$gp"; then umount "$gp"; fi; if [[ -d "$gp" ]]; then rmdir "$gp" 2>/dev/null || true; fi'
         $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-ec', $umountScript, '_', $targetGuest) -TimeoutMs 30000
         if (-not $res.Success) {

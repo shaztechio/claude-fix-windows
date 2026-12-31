@@ -763,6 +763,17 @@ function ConvertTo-NormalizedSandboxObject {
     else {
         'claude'
     }
+    # Never trust a hand-edited or tampered config.json to name the WSL2 distro / Linux user that
+    # claude-fix passes to "wsl.exe -d <distro> -u <user>" or embeds in guest paths (SEC-18).
+    if ($distro -cnotmatch '^claude-fix-[a-z0-9][a-z0-9_-]{0,50}$') {
+        Write-Warning ("Ignoring invalid or non-claude-fix sandbox distro name '{0}' in configuration; using 'claude-fix-sandbox'." -f $distro)
+        $distro = 'claude-fix-sandbox'
+    }
+    if ($wslUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$') {
+        Write-Warning ("Ignoring invalid sandbox Linux username '{0}' in configuration; using 'claude'." -f $wslUser)
+        $wslUser = 'claude'
+    }
+
     $baseDistro = if ($SandboxObject.PSObject.Properties['baseDistro'] -and -not [string]::IsNullOrWhiteSpace([string]$SandboxObject.baseDistro)) {
         ([string]$SandboxObject.baseDistro).Trim()
     }
