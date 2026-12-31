@@ -962,7 +962,9 @@ function Start-ClaudeFixProfile {
 
         [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
 
-        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp')
     )
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     $config = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
@@ -984,6 +986,28 @@ function Start-ClaudeFixProfile {
             Profile         = $profileObj
             LauncherExePath = $launcherExe
             Started         = $false
+        }
+    }
+
+    $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
+    $launcherProgram = Join-Path $CSharpSourceRoot 'Launcher\Program.cs'
+    if ((Test-Path -LiteralPath $sharedDir -PathType Container) -and (Test-Path -LiteralPath $launcherProgram -PathType Leaf)) {
+        $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+        $launcherSources = @($sharedSources) + @($launcherProgram)
+        if (-not (Test-CompiledBinaryUpToDate -BinaryPath $launcherExe -SourceFiles $launcherSources)) {
+            $icoPath = if ($profileObj.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$profileObj.iconPath) -and (Test-Path -LiteralPath ([string]$profileObj.iconPath) -PathType Leaf)) {
+                [string]$profileObj.iconPath
+            }
+            else {
+                ''
+            }
+            $null = Invoke-CscCompile `
+                -SourceFiles $launcherSources `
+                -OutputPath $launcherExe `
+                -Target 'winexe' `
+                -References @('System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Windows.Forms.dll') `
+                -Win32Icon $icoPath `
+                -Optimize
         }
     }
 
@@ -1015,7 +1039,7 @@ function New-ClaudeFixPickerBinary {
     $pickerSources = @(Get-ChildItem -LiteralPath $pickerDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
     $sourceFiles = @($sharedSources) + @($sharedUiSources) + @($pickerSources)
 
-    if (-not $Force -and (Test-Path -LiteralPath $paths.PickerExePath -PathType Leaf)) {
+    if (-not $Force -and (Test-CompiledBinaryUpToDate -BinaryPath $paths.PickerExePath -SourceFiles $sourceFiles)) {
         return [pscustomobject]@{
             PickerExePath  = $paths.PickerExePath
             PickerIconPath = $paths.PickerIconPath

@@ -189,7 +189,44 @@ function Invoke-CscCompile {
     return $result
 }
 
+function Test-CompiledBinaryUpToDate {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$BinaryPath,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$SourceFiles
+    )
+    if ([string]::IsNullOrWhiteSpace($BinaryPath) -or -not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
+        return $false
+    }
+    if ($null -eq $SourceFiles -or $SourceFiles.Count -eq 0) {
+        return $false
+    }
+
+    $binItem = Get-Item -LiteralPath $BinaryPath -ErrorAction SilentlyContinue
+    if ($null -eq $binItem) {
+        return $false
+    }
+    $binTime = $binItem.LastWriteTimeUtc
+
+    foreach ($src in $SourceFiles) {
+        if ([string]::IsNullOrWhiteSpace($src) -or -not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            return $false
+        }
+        $srcItem = Get-Item -LiteralPath $src -ErrorAction SilentlyContinue
+        if ($null -eq $srcItem -or $srcItem.LastWriteTimeUtc -gt $binTime) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
 Export-ModuleMember -Function @(
     'Find-CscExecutable',
-    'Invoke-CscCompile'
+    'Invoke-CscCompile',
+    'Test-CompiledBinaryUpToDate'
 )

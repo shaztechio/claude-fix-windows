@@ -414,7 +414,8 @@ namespace ClaudeFix.Tray
                         }
 
                         int browserPid = prof.IsWslSandbox ? 0 : TaskbarIdentity.FindBrowserPidForUserDataDir(prof.UserDataDir);
-                        bool isRunning = status.IsRunning || browserPid > 0;
+                        bool hasWslWindow = prof.IsWslSandbox && (TaskbarIdentity.FindWslgWindowsForProfile(prof).Count > 0);
+                        bool isRunning = status.IsRunning || browserPid > 0 || hasWslWindow;
                         string displayName = string.IsNullOrWhiteSpace(prof.Name) ? prof.Slug : prof.Name.Trim();
                         string sandboxTag = prof.IsWslSandbox ? " [WSL2]" : string.Empty;
                         string label = isRunning
