@@ -716,6 +716,14 @@ function Invoke-ClaudeFixCli {
                 Write-Host ("Updated icon & rebuilt launcher for '{0}' (slug: {1})" -f $res.Profile.name, $res.Profile.slug) -ForegroundColor Green
                 Write-Host ("  Icon:      {0} ({1})" -f $res.Profile.iconPath, $res.Profile.color)
                 Write-Host ("  Launcher:  {0}" -f $res.Profile.launcherExePath)
+                if (
+                    $null -ne $res.Artifacts -and
+                    $null -ne $res.Artifacts.Shortcuts -and
+                    $res.Artifacts.Shortcuts.PSObject.Properties['UpdatedPinnedPaths'] -and
+                    @($res.Artifacts.Shortcuts.UpdatedPinnedPaths).Count -gt 0
+                ) {
+                    Write-Host ("  Taskbar:   Refreshed {0} pinned shortcut(s)" -f @($res.Artifacts.Shortcuts.UpdatedPinnedPaths).Count)
+                }
                 return 0
             }
             catch {

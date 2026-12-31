@@ -98,4 +98,66 @@ Describe 'Shortcuts management' {
         Test-Path -LiteralPath $created.DesktopShortcut | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $script:StartMenu 'Claude Fix') | Should -BeFalse
     }
+
+    It 'Updates matching pinned TaskBar and ImplicitAppShortcuts icons without touching unrelated pinned shortcuts' {
+        $userPinned = Join-Path $script:WorkRoot 'User Pinned'
+        $taskBarDir = Join-Path $userPinned 'TaskBar'
+        $implicitDir = Join-Path $userPinned 'ImplicitAppShortcuts\abc123'
+        New-Item -ItemType Directory -Path $taskBarDir, $implicitDir -Force | Out-Null
+
+        $otherExe = Join-Path $script:WorkRoot 'other.exe'
+        $otherIco = Join-Path $script:WorkRoot 'other.ico'
+        Set-Content -LiteralPath $otherExe -Value ''
+        Set-Content -LiteralPath $otherIco -Value ''
+
+        $pinnedTaskbar = Join-Path $taskBarDir 'Claude (Work).lnk'
+        $pinnedImplicit = Join-Path $implicitDir 'Claude (Work).lnk'
+        $pinnedOther = Join-Path $taskBarDir 'Other.lnk'
+
+        $null = New-ClaudeFixShortcut -ShortcutPath $pinnedTaskbar -TargetPath $script:LauncherExe -IconPath $script:IconFile -AppUserModelId 'ClaudeFix.Profile.work'
+        $null = New-ClaudeFixShortcut -ShortcutPath $pinnedImplicit -TargetPath $script:LauncherExe -IconPath $script:IconFile -AppUserModelId 'ClaudeFix.Profile.work'
+        $null = New-ClaudeFixShortcut -ShortcutPath $pinnedOther -TargetPath $otherExe -IconPath $otherIco -AppUserModelId 'Other.App'
+
+        # Simulate content-hashed icon rotation (new .ico created, old .ico removed)
+        $newIcon = Join-Path $script:WorkRoot 'launchers\claude-work-deadbeef.ico'
+        Set-Content -LiteralPath $newIcon -Value ''
+        Remove-Item -LiteralPath $script:IconFile -Force
+
+        $prof = [pscustomobject]@{
+            name            = 'Work'
+            slug            = 'work'
+            launcherExePath = $script:LauncherExe
+            iconPath        = $newIcon
+        }
+
+        $res = New-ProfileShortcutSet `
+            -ProfileObject $prof `
+            -StartMenuProgramsDir $script:StartMenu `
+            -DesktopDir $script:Desktop `
+            -UserPinnedDir $userPinned
+
+        @($res.UpdatedPinnedPaths).Count | Should -Be 2
+
+        $shell = New-Object -ComObject WScript.Shell
+        try {
+            $scTb = $shell.CreateShortcut($pinnedTaskbar)
+            $scTb.IconLocation | Should -Be ($newIcon + ',0')
+            $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($scTb)
+
+            $scImp = $shell.CreateShortcut($pinnedImplicit)
+            $scImp.IconLocation | Should -Be ($newIcon + ',0')
+            $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($scImp)
+
+            $scOther = $shell.CreateShortcut($pinnedOther)
+            $scOther.IconLocation | Should -Be ($otherIco + ',0')
+            $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($scOther)
+        }
+        finally {
+            $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+        }
+
+        Get-ShortcutAppUserModelId -ShortcutPath $pinnedTaskbar | Should -Be 'ClaudeFix.Profile.work'
+        Get-ShortcutAppUserModelId -ShortcutPath $pinnedImplicit | Should -Be 'ClaudeFix.Profile.work'
+        Get-ShortcutAppUserModelId -ShortcutPath $pinnedOther | Should -Be 'Other.App'
+    }
 }
