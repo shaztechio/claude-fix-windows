@@ -81,6 +81,9 @@ namespace ClaudeFixShortcuts
         [DllImport("shell32.dll")]
         private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, [MarshalAs(UnmanagedType.LPWStr)] string dwItem1, IntPtr dwItem2);
+
         public static bool SetShortcutAppUserModelId(string shortcutPath, string appUserModelId)
         {
             object shellLink = null;
@@ -170,6 +173,27 @@ namespace ClaudeFixShortcuts
             // SHCNE_ASSOCCHANGED (0x08000000) | SHCNF_IDLIST (0x0000)
             SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
         }
+
+        public static void NotifyShortcutItemChange(string shortcutPath)
+        {
+            if (string.IsNullOrWhiteSpace(shortcutPath))
+            {
+                return;
+            }
+            const int SHCNE_UPDATEDIR = 0x00001000;
+            const int SHCNE_UPDATEITEM = 0x00002000;
+            const int SHCNE_ASSOCCHANGED = 0x08000000;
+            const uint SHCNF_PATHW = 0x0005;
+            const uint SHCNF_FLUSH = 0x1000;
+
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, shortcutPath, IntPtr.Zero);
+            string parentDir = System.IO.Path.GetDirectoryName(shortcutPath);
+            if (!string.IsNullOrWhiteSpace(parentDir))
+            {
+                SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, parentDir, IntPtr.Zero);
+            }
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSH, IntPtr.Zero, IntPtr.Zero);
+        }
     }
 }
 '@
@@ -213,6 +237,149 @@ function Send-ShellIconRefresh {
     catch {
         Write-Verbose ("Shell icon refresh notification failed: {0}" -f $_.Exception.Message)
     }
+}
+
+function Send-ShortcutItemRefresh {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ShortcutPath
+    )
+    try {
+        Initialize-ShortcutShellHelper
+        if ($null -ne [ClaudeFixShortcuts.ShellLinkHelper].GetMethod('NotifyShortcutItemChange')) {
+            [ClaudeFixShortcuts.ShellLinkHelper]::NotifyShortcutItemChange($ShortcutPath)
+        }
+        else {
+            [ClaudeFixShortcuts.ShellLinkHelper]::NotifyShellIconChange()
+        }
+    }
+    catch {
+        Write-Verbose ("Shortcut item refresh notification failed for '{0}': {1}" -f $ShortcutPath, $_.Exception.Message)
+    }
+}
+
+function Update-PinnedProfileShortcut {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$TargetExePath,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$IconPath,
+
+        [string]$AppUserModelId = '',
+
+        [string]$UserPinnedDir = (Join-Path ([System.Environment]::GetFolderPath('ApplicationData')) 'Microsoft\Internet Explorer\Quick Launch\User Pinned'),
+
+        [switch]$SkipShellRefresh
+    )
+    if (
+        [string]::IsNullOrWhiteSpace($TargetExePath) -or
+        [string]::IsNullOrWhiteSpace($IconPath) -or
+        [string]::IsNullOrWhiteSpace($UserPinnedDir) -or
+        -not (Test-Path -LiteralPath $IconPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $UserPinnedDir -PathType Container)
+    ) {
+        return @()
+    }
+
+    $normTarget = ([System.IO.Path]::GetFullPath($TargetExePath)).Replace('/', '\').TrimEnd('\')
+    $expectedIconLocation = ([System.IO.Path]::GetFullPath($IconPath)) + ',0'
+
+    $candidateFiles = New-Object 'System.Collections.Generic.List[System.IO.FileInfo]'
+    foreach ($subName in @('TaskBar', 'ImplicitAppShortcuts')) {
+        $subDir = Join-Path $UserPinnedDir $subName
+        if (-not (Test-Path -LiteralPath $subDir -PathType Container)) {
+            continue
+        }
+        foreach ($file in @(Get-ChildItem -LiteralPath $subDir -Recurse -Filter '*.lnk' -File -Force -ErrorAction SilentlyContinue)) {
+            if (($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+                $candidateFiles.Add($file) | Out-Null
+            }
+        }
+    }
+
+    if ($candidateFiles.Count -eq 0) {
+        return @()
+    }
+
+    $updated = New-Object 'System.Collections.Generic.List[string]'
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        foreach ($lnkFile in $candidateFiles) {
+            $sc = $null
+            $didSave = $false
+            try {
+                $sc = $shell.CreateShortcut($lnkFile.FullName)
+                $rawTarget = [string]$sc.TargetPath
+                if ([string]::IsNullOrWhiteSpace($rawTarget)) {
+                    continue
+                }
+                $candTarget = ''
+                try {
+                    $candTarget = ([System.IO.Path]::GetFullPath($rawTarget)).Replace('/', '\').TrimEnd('\')
+                }
+                catch {
+                    Write-Verbose ("Skipping pinned shortcut with invalid target '{0}': {1}" -f $lnkFile.FullName, $_.Exception.Message)
+                    continue
+                }
+                if (-not [string]::Equals($candTarget, $normTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+                if (-not $PSCmdlet.ShouldProcess($lnkFile.FullName, ('Update pinned taskbar shortcut icon to {0}' -f $expectedIconLocation))) {
+                    continue
+                }
+
+                $sc.IconLocation = $expectedIconLocation
+                $sc.Save()
+                $didSave = $true
+            }
+            catch {
+                Write-Verbose ("Could not inspect or update pinned shortcut '{0}': {1}" -f $lnkFile.FullName, $_.Exception.Message)
+            }
+            finally {
+                if ($null -ne $sc) {
+                    $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($sc)
+                }
+            }
+
+            if ($didSave) {
+                if (-not [string]::IsNullOrWhiteSpace($AppUserModelId)) {
+                    try {
+                        $null = Set-ShortcutAppUserModelId -ShortcutPath $lnkFile.FullName -AppUserModelId $AppUserModelId -Confirm:$false
+                    }
+                    catch {
+                        Write-Verbose ("Could not preserve AppUserModelID on pinned shortcut '{0}': {1}" -f $lnkFile.FullName, $_.Exception.Message)
+                    }
+                }
+                $updated.Add($lnkFile.FullName) | Out-Null
+            }
+        }
+    }
+    finally {
+        if ($null -ne $shell) {
+            $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+        }
+    }
+
+    if ($updated.Count -gt 0 -and -not $SkipShellRefresh) {
+        foreach ($uPath in $updated) {
+            Send-ShortcutItemRefresh -ShortcutPath $uPath
+        }
+        $ie4uinit = Join-Path $env:WINDIR 'System32\ie4uinit.exe'
+        if (Test-Path -LiteralPath $ie4uinit -PathType Leaf) {
+            try {
+                & $ie4uinit -show
+            }
+            catch {
+                Write-Verbose ("ie4uinit.exe icon cache refresh failed: {0}" -f $_.Exception.Message)
+            }
+        }
+    }
+
+    return @($updated.ToArray())
 }
 
 function Get-SafeShortcutDisplayName {
@@ -343,6 +510,8 @@ function New-ProfileShortcutSet {
 
         [string]$DesktopDir = ([System.Environment]::GetFolderPath('Desktop')),
 
+        [string]$UserPinnedDir = (Join-Path ([System.Environment]::GetFolderPath('ApplicationData')) 'Microsoft\Internet Explorer\Quick Launch\User Pinned'),
+
         [switch]$NoDesktop
     )
     $paths = Get-ClaudeFixShortcutPath `
@@ -392,10 +561,20 @@ function New-ProfileShortcutSet {
         }
     }
 
+    $pinnedUpdated = @()
+    if (-not [string]::IsNullOrWhiteSpace($iconPath) -and (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+        $pinnedUpdated = @(Update-PinnedProfileShortcut `
+                -TargetExePath $targetExe `
+                -IconPath $iconPath `
+                -AppUserModelId $aumid `
+                -UserPinnedDir $UserPinnedDir)
+    }
+
     return [pscustomobject]@{
-        StartMenuShortcut = $paths.StartMenuShortcut
-        DesktopShortcut   = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
-        CreatedPaths      = @($created.ToArray())
+        StartMenuShortcut  = $paths.StartMenuShortcut
+        DesktopShortcut    = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
+        CreatedPaths       = @($created.ToArray())
+        UpdatedPinnedPaths = @($pinnedUpdated)
     }
 }
 
@@ -504,10 +683,20 @@ function New-PickerShortcutSet {
         }
     }
 
+    $pinnedUpdated = @()
+    if (-not [string]::IsNullOrWhiteSpace($iconPath) -and (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+        $pinnedUpdated = @(Update-PinnedProfileShortcut `
+                -TargetExePath $targetExe `
+                -IconPath $iconPath `
+                -AppUserModelId $aumid `
+                -UserPinnedDir $UserPinnedDir)
+    }
+
     return [pscustomobject]@{
-        StartMenuShortcut = $paths.StartMenuShortcut
-        DesktopShortcut   = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
-        CreatedPaths      = @($created.ToArray())
+        StartMenuShortcut  = $paths.StartMenuShortcut
+        DesktopShortcut    = if (-not $NoDesktop) { $paths.DesktopShortcut } else { $null }
+        CreatedPaths       = @($created.ToArray())
+        UpdatedPinnedPaths = @($pinnedUpdated)
     }
 }
 
@@ -557,5 +746,6 @@ Export-ModuleMember -Function @(
     'Remove-PickerShortcutSet',
     'Set-ShortcutAppUserModelId',
     'Get-ShortcutAppUserModelId',
-    'Send-ShellIconRefresh'
+    'Send-ShellIconRefresh',
+    'Update-PinnedProfileShortcut'
 )
