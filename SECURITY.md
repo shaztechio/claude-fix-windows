@@ -258,6 +258,15 @@ All forward-looking security controls tracked for [PLAN.md](PLAN.md) Phases 1–
   - Re-assert distro/user validation at the WSL execution boundaries (`Invoke-WslSandboxIsolationProbe`, `Mount-ClaudeFixWslFolder`, `Dismount-ClaudeFixWslFolder`).
   - Confine unmount/rmdir strictly to `^/home/<user>/workspace/<name>$`.
 
+#### SEC-19 — Unpinned PowerShell Gallery modules in CI and release build job
+- **Status:** `[x]` Resolved
+- **Locations:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml)
+- **Risk:**
+  - `PSScriptAnalyzer` and `Pester` were installed from PowerShell Gallery without `-RequiredVersion`, and in `release.yml` they ran inside the same `build-and-test` job that subsequently compiled the shipped `.exe` binaries and computed `SHA256SUMS.txt`.
+- **Remediation:**
+  - Pin `PSScriptAnalyzer` (`1.25.0`) and `Pester` (`5.9.0`) with `-RequiredVersion` and `Import-Module -RequiredVersion` (retaining publisher verification) across `ci.yml` and `release.yml`.
+  - Split `release.yml` into separate `lint-and-test` and `build-package` jobs so no third-party PowerShell Gallery modules execute inside the job that compiles and hashes release artifacts.
+
 #### Additional Integrity Fixes
 - **Reserved profile slugs**
   - Reserved `fix`, `router`, `tray`, and `desktop` in [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`Test-ValidProfileSlug`).
