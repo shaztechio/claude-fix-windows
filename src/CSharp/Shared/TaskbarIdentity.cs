@@ -20,6 +20,9 @@ namespace ClaudeFix.Shared
         private const uint PID_RelaunchIconResource = 3;
         private const uint PID_RelaunchDisplayNameResource = 4;
         private const uint PID_AppUserModelId = 5;
+        private const uint PID_PreventPinning = 9;
+        private const ushort VT_EMPTY = 0;
+        private const ushort VT_BOOL = 11;
         private const ushort VT_LPWSTR = 31;
 
         private const uint GW_OWNER = 4;
@@ -68,6 +71,9 @@ namespace ClaudeFix.Shared
         {
             [FieldOffset(0)]
             public ushort vt;
+
+            [FieldOffset(8)]
+            public short boolVal;
 
             [FieldOffset(8)]
             public IntPtr ptr;
@@ -123,6 +129,33 @@ namespace ClaudeFix.Shared
             int Commit();
         }
 
+        [ComImport]
+        [Guid("56FDF344-FD6D-11d0-958A-006097C9A090")]
+        private class TaskbarListCoClass
+        {
+        }
+
+        [ComImport]
+        [Guid("56FDF342-FD6D-11d0-958A-006097C9A090")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ITaskbarList
+        {
+            [PreserveSig]
+            int HrInit();
+
+            [PreserveSig]
+            int AddTab(IntPtr hwnd);
+
+            [PreserveSig]
+            int DeleteTab(IntPtr hwnd);
+
+            [PreserveSig]
+            int ActivateTab(IntPtr hwnd);
+
+            [PreserveSig]
+            int SetActiveAlt(IntPtr hwnd);
+        }
+
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("shell32.dll")]
@@ -163,6 +196,9 @@ namespace ClaudeFix.Shared
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
@@ -362,6 +398,8 @@ namespace ClaudeFix.Shared
             }
 
             IPropertyStore store = null;
+            bool hadPreventPinning = false;
+            bool committed = false;
             try
             {
                 Guid iid = IID_IPropertyStore;
@@ -376,7 +414,17 @@ namespace ClaudeFix.Shared
                 string relaunchIcon = BuildRelaunchIconResource(profile, launcherExePath);
                 string relaunchName = BuildRelaunchDisplayName(profile);
 
-                int hrId = SetStringProperty(store, PID_AppUserModelId, aumid);
+                // WSLg/msrdc.exe sets PKEY_AppUserModel_PreventPinning = VARIANT_TRUE on RAIL_WINDOW
+                // instances without a matching Linux .desktop entry, hiding "Pin to taskbar" and
+                // causing Explorer to ignore Relaunch* properties. Clear AUMID + PreventPinning first,
+                // then write Relaunch* properties BEFORE AppUserModel.ID (per Microsoft Shell rules).
+                hadPreventPinning = IsPreventPinningEnabled(store);
+                if (hadPreventPinning)
+                {
+                    ClearProperty(store, PID_AppUserModelId);
+                    ClearProperty(store, PID_PreventPinning);
+                }
+
                 if (!string.IsNullOrEmpty(relaunchCmd))
                 {
                     SetStringProperty(store, PID_RelaunchCommand, relaunchCmd);
@@ -387,16 +435,9 @@ namespace ClaudeFix.Shared
                 }
                 SetStringProperty(store, PID_RelaunchDisplayNameResource, relaunchName);
 
+                int hrId = SetStringProperty(store, PID_AppUserModelId, aumid);
                 int hrCommit = store.Commit();
-
-                // Also apply WM_SETICON directly so unpinned taskbar buttons, titlebar, and Alt+Tab
-                // immediately render the profile's custom .ico file.
-                if (!string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
-                {
-                    ApplyWindowIcons(hwnd, Path.GetFullPath(profile.IconPath));
-                }
-
-                return hrId == 0 && hrCommit == 0;
+                committed = (hrId == 0 && hrCommit == 0);
             }
             catch
             {
@@ -409,6 +450,29 @@ namespace ClaudeFix.Shared
                     try { Marshal.ReleaseComObject(store); } catch { }
                 }
             }
+
+            try
+            {
+                // Explorer caches a window's unpinnable state when the taskbar button is first created
+                // with PreventPinning = TRUE. Recreating the tab once after clearing PreventPinning
+                // makes "Pin to taskbar" appear immediately without affecting already-pinnable windows.
+                if (committed && hadPreventPinning && IsWindowVisible(hwnd))
+                {
+                    RefreshTaskbarTab(hwnd);
+                }
+
+                // Also apply WM_SETICON directly so unpinned taskbar buttons, titlebar, and Alt+Tab
+                // immediately render the profile's custom .ico file.
+                if (!string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
+                {
+                    ApplyWindowIcons(hwnd, Path.GetFullPath(profile.IconPath));
+                }
+            }
+            catch
+            {
+            }
+
+            return committed;
         }
 
         /// <summary>
@@ -597,6 +661,109 @@ namespace ClaudeFix.Shared
                 if (store != null)
                 {
                     try { Marshal.ReleaseComObject(store); } catch { }
+                }
+            }
+        }
+
+        public static bool IsWindowPreventPinningSet(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            IPropertyStore store = null;
+            try
+            {
+                Guid iid = IID_IPropertyStore;
+                int hr = SHGetPropertyStoreForWindow(hwnd, ref iid, out store);
+                if (hr != 0 || store == null)
+                {
+                    return false;
+                }
+                return IsPreventPinningEnabled(store);
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (store != null)
+                {
+                    try { Marshal.ReleaseComObject(store); } catch { }
+                }
+            }
+        }
+
+        private static bool IsPreventPinningEnabled(IPropertyStore store)
+        {
+            if (store == null)
+            {
+                return false;
+            }
+
+            PROPERTYKEY key = new PROPERTYKEY
+            {
+                fmtid = FMTID_AppUserModel,
+                pid = PID_PreventPinning
+            };
+            PROPVARIANT pv;
+            int hr = store.GetValue(ref key, out pv);
+            if (hr != 0)
+            {
+                return false;
+            }
+            try
+            {
+                return pv.vt == VT_BOOL && pv.boolVal != 0;
+            }
+            finally
+            {
+                PropVariantClear(ref pv);
+            }
+        }
+
+        private static bool RefreshTaskbarTab(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+            {
+                return false;
+            }
+
+            object taskbarObj = null;
+            try
+            {
+                taskbarObj = new TaskbarListCoClass();
+                ITaskbarList taskbar = (ITaskbarList)taskbarObj;
+                if (taskbar.HrInit() != 0)
+                {
+                    return false;
+                }
+
+                bool wasForeground = (GetForegroundWindow() == hwnd);
+                taskbar.DeleteTab(hwnd);
+                Thread.Sleep(200);
+                if (!IsWindow(hwnd))
+                {
+                    return false;
+                }
+                int hrAdd = taskbar.AddTab(hwnd);
+                if (hrAdd == 0 && wasForeground)
+                {
+                    taskbar.ActivateTab(hwnd);
+                }
+                return hrAdd == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (taskbarObj != null)
+                {
+                    try { Marshal.ReleaseComObject(taskbarObj); } catch { }
                 }
             }
         }
@@ -945,8 +1112,10 @@ namespace ClaudeFix.Shared
                 if (trackedHwnd != IntPtr.Zero && IsWindow(trackedHwnd))
                 {
                     string currAumid = GetWindowAppUserModelId(trackedHwnd);
+                    bool preventPinningSet = IsWindowPreventPinningSet(trackedHwnd);
                     IntPtr currBigIcon = GetWindowBigIconHandle(trackedHwnd);
                     bool needsReapply = configChanged ||
+                        preventPinningSet ||
                         !string.Equals(currAumid, expectedAumid, StringComparison.OrdinalIgnoreCase) ||
                         (currBigIcon == IntPtr.Zero && !string.IsNullOrWhiteSpace(currentProfile.IconPath) && File.Exists(currentProfile.IconPath));
 
@@ -1504,6 +1673,20 @@ namespace ClaudeFix.Shared
             catch
             {
             }
+        }
+
+        private static int ClearProperty(IPropertyStore store, uint pid)
+        {
+            PROPERTYKEY key = new PROPERTYKEY
+            {
+                fmtid = FMTID_AppUserModel,
+                pid = pid
+            };
+            PROPVARIANT pv = new PROPVARIANT
+            {
+                vt = VT_EMPTY
+            };
+            return store.SetValue(ref key, ref pv);
         }
 
         private static int SetStringProperty(IPropertyStore store, uint pid, string value)
