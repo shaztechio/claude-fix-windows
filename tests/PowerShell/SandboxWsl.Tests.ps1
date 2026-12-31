@@ -48,9 +48,18 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         $launcher | Should -Match 'gnome-keyring-daemon'
         $launcher | Should -Match '--password-store=gnome-libsecret'
         $launcher | Should -Match '--ozone-platform=wayland'
+        $launcher | Should -Match 'WaylandWindowDecorations'
+        $launcher | Should -Match 'gtk-3\.0'
+        $launcher | Should -Match 'gtk-4\.0'
+        $launcher | Should -Match 'gtk-decoration-layout=:minimize,maximize,close'
         $launcher | Should -Match '--url-bridge'
         $launcher | Should -Match 'CLAUDE_FIX_URL_FIFO='
         ($launcher.IndexOf("`r") -lt 0) | Should -BeTrue
+
+        $gschema = Get-WslSandboxGschemaOverrideContent
+        $gschema | Should -Match '\[org\.gnome\.desktop\.wm\.preferences\]'
+        $gschema | Should -Match "button-layout=':minimize,maximize,close'"
+        ($gschema.IndexOf("`r") -lt 0) | Should -BeTrue
 
         $status = Get-WslSandboxStatusScriptContent
         $status | Should -Match 'SingletonLock'
@@ -619,5 +628,35 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $parsed.ConfiguredDistro | Should -Be 'claude-fix-sandbox'
         @($parsed.Distros).Count | Should -Be 1
         $parsed.Distros[0].Name | Should -Be 'claude-fix-sandbox'
+    }
+
+    It 'refreshes wrappers and compiles GSettings button-layout override during Update-ClaudeFixWslSandbox' {
+        $script:CapturedUpdateStdin = ''
+        Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
+            [pscustomobject]@{
+                DistroName   = 'claude-fix-sandbox'
+                DistroExists = $true
+            }
+        }
+        Mock -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -MockWith { }
+        Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
+            param($Arguments, $StandardInput, $TimeoutMs)
+            $null = $Arguments; $null = $TimeoutMs
+            $script:CapturedUpdateStdin = $StandardInput
+            return [pscustomobject]@{
+                Success  = $true
+                ExitCode = 0
+                StdOut   = "1.2.3`n"
+                StdErr   = ''
+            }
+        }
+
+        $res = Update-ClaudeFixWslSandbox -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $res.DistroName | Should -Be 'claude-fix-sandbox'
+        $res.ClaudeVersion | Should -Be '1.2.3'
+        Assert-MockCalled -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -Times 3 -Exactly
+        $script:CapturedUpdateStdin | Should -Match 'gsettings-desktop-schemas'
+        $script:CapturedUpdateStdin | Should -Match '99-claude-fix\.gschema\.override'
+        $script:CapturedUpdateStdin | Should -Match 'glib-compile-schemas'
     }
 }

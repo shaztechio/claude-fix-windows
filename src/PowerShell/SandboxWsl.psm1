@@ -84,6 +84,30 @@ function Get-WslSandboxConfContent {
     return ($lines -join "`n")
 }
 
+function Get-WslSandboxGschemaOverrideContent {
+    $lines = @(
+        '[org.gnome.desktop.wm.preferences]',
+        'button-layout='':minimize,maximize,close''',
+        ''
+    )
+    return ($lines -join "`n")
+}
+
+function Get-WslSandboxGschemaCompileSnippet {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $b64 = [System.Convert]::ToBase64String($utf8NoBom.GetBytes((Get-WslSandboxGschemaOverrideContent)))
+    $lines = @(
+        'if [[ -d /usr/share/glib-2.0/schemas ]]; then',
+        ('  printf "%s" "{0}" | base64 -d > /usr/share/glib-2.0/schemas/99-claude-fix.gschema.override' -f $b64),
+        '  chmod 0644 /usr/share/glib-2.0/schemas/99-claude-fix.gschema.override',
+        '  if command -v glib-compile-schemas >/dev/null 2>&1; then',
+        '    glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true',
+        '  fi',
+        'fi'
+    )
+    return ($lines -join "`n")
+}
+
 function Get-WslSandboxLauncherScriptContent {
     $lines = @(
         '#!/usr/bin/env bash',
@@ -136,6 +160,19 @@ function Get-WslSandboxLauncherScriptContent {
         'export XDG_CONFIG_HOME="$xdg_root/config"',
         'export XDG_CACHE_HOME="$xdg_root/cache"',
         'export XDG_DATA_HOME="$xdg_root/data"',
+        'for gtk_dir in "$xdg_root/config/gtk-3.0" "$xdg_root/config/gtk-4.0"; do',
+        '  mkdir -p "$gtk_dir"',
+        '  gtk_ini="$gtk_dir/settings.ini"',
+        '  if [[ ! -f "$gtk_ini" ]]; then',
+        '    printf "[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n" > "$gtk_ini"',
+        '  elif ! grep -q "^[[:space:]]*gtk-decoration-layout[[:space:]]*=" "$gtk_ini" 2>/dev/null; then',
+        '    if grep -q "^\[Settings\]" "$gtk_ini" 2>/dev/null; then',
+        '      printf "\ngtk-decoration-layout=:minimize,maximize,close\n" >> "$gtk_ini"',
+        '    else',
+        '      printf "\n[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n" >> "$gtk_ini"',
+        '    fi',
+        '  fi',
+        'done',
         'uri=""',
         'if [[ $# -gt 0 ]]; then',
         '  if [[ $# -eq 2 && "$1" == "--" ]]; then',
@@ -155,7 +192,7 @@ function Get-WslSandboxLauncherScriptContent {
         'fi',
         'extra_flags=(--password-store=gnome-libsecret)',
         'if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then',
-        '  extra_flags+=(--ozone-platform=wayland --enable-features=UseOzonePlatform)',
+        '  extra_flags+=(--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations)',
         'fi',
         'if [[ "$url_bridge" -eq 1 && -z "$uri" ]]; then',
         '  fifo_dir="/run/user/$uid"',
@@ -1558,7 +1595,7 @@ function Initialize-ClaudeFixWslSandbox {
     Write-Host 'Locking down /etc/wsl.conf (automount=false, interop=false, appendWindowsPath=false, user=claude)...'
     Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/etc/wsl.conf' -Content (Get-WslSandboxConfContent -LinuxUser $script:DefaultSandboxLinuxUser) -ModeOctal '0644'
 
-    $setupUserCmd = 'id -u claude >/dev/null 2>&1 || useradd -m -s /bin/bash claude; mkdir -p /home/claude/.claude-profiles /home/claude/workspace; chown -R claude:claude /home/claude/.claude-profiles /home/claude/workspace; chmod 700 /home/claude/.claude-profiles'
+    $setupUserCmd = 'id -u claude >/dev/null 2>&1 || useradd -m -s /bin/bash claude; mkdir -p /home/claude/.claude-profiles /home/claude/workspace; chown -R claude:claude /home/claude/.claude-profiles /home/claude/workspace; chmod 700 /home/claude/.claude-profiles' + "`n" + (Get-WslSandboxGschemaCompileSnippet)
     $userRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-ec', $setupUserCmd) -TimeoutMs 60000
     if (-not $userRes.Success) {
         throw ("Failed creating non-root sandbox user: {0}" -f $userRes.StdErr)
@@ -1584,12 +1621,13 @@ function Initialize-ClaudeFixWslSandbox {
             'set -euo pipefail',
             'export DEBIAN_FRONTEND=noninteractive',
             'apt-get update -qq',
-            'apt-get install -y -qq ca-certificates curl gnupg libsecret-1-0 libsecret-tools gnome-keyring dbus-x11 wl-clipboard xclip zenity',
+            'apt-get install -y -qq ca-certificates curl gnupg libsecret-1-0 libsecret-tools gnome-keyring gsettings-desktop-schemas dbus-x11 wl-clipboard xclip zenity',
             'install -d -m 0755 /usr/share/keyrings',
             'curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc',
             'echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list',
             'apt-get update -qq',
-            'apt-get install -y claude-desktop'
+            'apt-get install -y claude-desktop',
+            (Get-WslSandboxGschemaCompileSnippet)
         ) -join "`n"
         $aptRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput $aptScript -TimeoutMs 600000
         if (-not $aptRes.Success) {
@@ -1650,8 +1688,9 @@ function Update-ClaudeFixWslSandbox {
         'set -euo pipefail',
         'export DEBIAN_FRONTEND=noninteractive',
         'apt-get update -qq',
-        'apt-get install -y -qq libsecret-tools gnome-keyring',
+        'apt-get install -y -qq libsecret-tools gnome-keyring gsettings-desktop-schemas',
         'apt-get install -y --only-upgrade claude-desktop || apt-get install -y claude-desktop',
+        (Get-WslSandboxGschemaCompileSnippet),
         'dpkg-query -W -f=''${Version}\n'' claude-desktop'
     ) -join "`n"
     $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput $updateScript -TimeoutMs 300000
@@ -1883,6 +1922,7 @@ Export-ModuleMember -Function @(
     'Get-WslSandboxReadiness',
     'Install-ClaudeFixWslPrerequisite',
     'Get-WslSandboxConfContent',
+    'Get-WslSandboxGschemaOverrideContent',
     'Get-WslSandboxLauncherScriptContent',
     'Get-WslSandboxStatusScriptContent',
     'Get-WslSandboxXdgOpenScriptContent',
