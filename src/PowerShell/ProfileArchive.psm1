@@ -1590,9 +1590,9 @@ function Import-ClaudeFixProfile {
                 -CSharpSourceRoot $CSharpSourceRoot `
                 -StartMenuProgramsDir $StartMenuProgramsDir `
                 -DesktopDir $DesktopDir `
-                -CustomIconPath $iconSourceToUse `
+                -CustomIconPath $effectiveIconPath `
+                -IconLabel $IconLabel `
                 -ExpectedLaunchersDir $paths.LaunchersDir `
-                -KeepExistingIcon:$keepIcon `
                 -NoDesktop:$NoDesktop
 
             Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
