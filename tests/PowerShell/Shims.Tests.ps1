@@ -216,7 +216,7 @@ Describe 'WinGet CLI wrapper (claude-fix.exe), User PATH initialization, and Win
         $LASTEXITCODE | Should -Be 2
     }
 
-    It 'Generates valid 3-file WinGet 1.10.0 manifests via scripts/New-WingetManifest.ps1' {
+    It 'Generates valid 3-file WinGet 1.28.0 manifests via scripts/New-WingetManifest.ps1' {
         $manifestScript = Join-Path $script:RepoRoot 'scripts\New-WingetManifest.ps1'
         . $manifestScript
 
@@ -232,7 +232,13 @@ Describe 'WinGet CLI wrapper (claude-fix.exe), User PATH initialization, and Win
         $res.PackageVersion | Should -Be '1.0.1'
         @($res.Files).Count | Should -Be 3
 
+        $versionYaml = Get-Content -LiteralPath (Join-Path $res.ManifestDir 'shaztechio.ClaudeFix.yaml') -Raw
+        $versionYaml | Should -Match 'winget-manifest\.version\.1\.28\.0\.schema\.json'
+        $versionYaml | Should -Match 'ManifestVersion: 1\.28\.0'
+
         $installerYaml = Get-Content -LiteralPath (Join-Path $res.ManifestDir 'shaztechio.ClaudeFix.installer.yaml') -Raw
+        $installerYaml | Should -Match 'winget-manifest\.installer\.1\.28\.0\.schema\.json'
+        $installerYaml | Should -Match 'ManifestVersion: 1\.28\.0'
         $installerYaml | Should -Match 'InstallerType: zip'
         $installerYaml | Should -Match 'NestedInstallerType: portable'
         $installerYaml | Should -Match 'RelativeFilePath: claude-fix\.exe'
@@ -240,6 +246,10 @@ Describe 'WinGet CLI wrapper (claude-fix.exe), User PATH initialization, and Win
         $installerYaml | Should -Match 'ArchiveBinariesDependOnPath: true'
         $installerYaml | Should -Match 'Architecture: neutral'
         $installerYaml | Should -Match ('InstallerSha256: ' + ('A' * 64))
+
+        $localeYaml = Get-Content -LiteralPath (Join-Path $res.ManifestDir 'shaztechio.ClaudeFix.locale.en-US.yaml') -Raw
+        $localeYaml | Should -Match 'winget-manifest\.defaultLocale\.1\.28\.0\.schema\.json'
+        $localeYaml | Should -Match 'ManifestVersion: 1\.28\.0'
 
         { New-ClaudeFixWingetManifest -Version 'bad-ver' -InstallerSha256 $fakeSha -OutputDir $outDir } | Should -Throw '*Invalid semantic version*'
         { New-ClaudeFixWingetManifest -Version '1.0.1' -InstallerSha256 'short' -OutputDir $outDir } | Should -Throw '*Invalid SHA256*'

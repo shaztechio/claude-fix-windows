@@ -311,7 +311,7 @@ Invoke-Pester -Path ./tests/PowerShell
 ### Publishing to WinGet (`microsoft/winget-pkgs`)
 
 - Each tagged GitHub Release (`v*`) compiles `claude-fix.exe` (`src/CSharp/Cli/Program.cs`) and bundles it at the root of `claude-fix-windows-<tag>.zip`.
-- [`scripts/New-WingetManifest.ps1`](scripts/New-WingetManifest.ps1) generates WinGet 1.10.0 portable ZIP manifests (`winget-manifests` CI artifact) with `NestedInstallerType: portable`, `RelativeFilePath: claude-fix.exe`, `ArchiveBinariesDependOnPath: true`, and the release SHA256.
+- [`scripts/New-WingetManifest.ps1`](scripts/New-WingetManifest.ps1) generates WinGet 1.28.0 portable ZIP manifests (`winget-manifests` CI artifact) with `NestedInstallerType: portable`, `RelativeFilePath: claude-fix.exe`, `ArchiveBinariesDependOnPath: true`, and the release SHA256.
 
 Generate manifests locally for a release:
 

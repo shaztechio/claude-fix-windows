@@ -7,7 +7,7 @@
 
 .DESCRIPTION
     Creates version, installer (zip + portable claude-fix.exe), and defaultLocale
-    WinGet 1.10.0 manifests under <OutputDir>\manifests\<first-letter>\<publisher>\<package>\<version>\.
+    WinGet 1.28.0 manifests under <OutputDir>\manifests\<first-letter>\<publisher>\<package>\<version>\.
 
 .EXAMPLE
     .\scripts\New-WingetManifest.ps1 -Version 1.0.1 -InstallerSha256 <64-hex-sha256>
@@ -96,18 +96,18 @@ function New-ClaudeFixWingetManifest {
     $localeFile = Join-Path $manifestDir ($cleanId + '.locale.en-US.yaml')
 
     $versionYaml = @(
-        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json',
+        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json',
         '',
         ('PackageIdentifier: {0}' -f $cleanId),
         ('PackageVersion: {0}' -f $cleanVersion),
         'DefaultLocale: en-US',
         'ManifestType: version',
-        'ManifestVersion: 1.10.0',
+        'ManifestVersion: 1.28.0',
         ''
     ) -join "`n"
 
     $installerYaml = @(
-        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json',
+        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json',
         '',
         ('PackageIdentifier: {0}' -f $cleanId),
         ('PackageVersion: {0}' -f $cleanVersion),
@@ -126,12 +126,12 @@ function New-ClaudeFixWingetManifest {
         ('    InstallerUrl: {0}' -f $resolvedUrl),
         ('    InstallerSha256: {0}' -f $cleanSha),
         'ManifestType: installer',
-        'ManifestVersion: 1.10.0',
+        'ManifestVersion: 1.28.0',
         ''
     ) -join "`n"
 
     $localeYaml = @(
-        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json',
+        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json',
         '',
         ('PackageIdentifier: {0}' -f $cleanId),
         ('PackageVersion: {0}' -f $cleanVersion),
@@ -158,11 +158,11 @@ function New-ClaudeFixWingetManifest {
         '  - productivity',
         ('ReleaseNotesUrl: https://github.com/shaztechio/claude-fix-windows/releases/tag/{0}' -f $tag),
         'ManifestType: defaultLocale',
-        'ManifestVersion: 1.10.0',
+        'ManifestVersion: 1.28.0',
         ''
     ) -join "`n"
 
-    if (-not $PSCmdlet.ShouldProcess($manifestDir, ('Generate WinGet 1.10.0 manifests for {0} {1}' -f $cleanId, $cleanVersion))) {
+    if (-not $PSCmdlet.ShouldProcess($manifestDir, ('Generate WinGet 1.28.0 manifests for {0} {1}' -f $cleanId, $cleanVersion))) {
         return [pscustomobject]@{
             Created           = $false
             PackageIdentifier = $cleanId
