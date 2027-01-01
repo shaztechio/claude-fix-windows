@@ -553,6 +553,11 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         }
         Mock -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -MockWith { }
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
+            param($Arguments, $StandardInput, $TimeoutMs)
+            $null = $StandardInput; $null = $TimeoutMs
+            foreach ($argItem in @($Arguments)) {
+                $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
+            }
             [pscustomobject]@{ Success = $true; ExitCode = 0; StdOut = ''; StdErr = '' }
         }
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxIsolationProbe -MockWith {
@@ -643,7 +648,10 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         Mock -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -MockWith { }
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
             param($Arguments, $StandardInput, $TimeoutMs)
-            $null = $Arguments; $null = $TimeoutMs
+            $null = $TimeoutMs
+            foreach ($argItem in @($Arguments)) {
+                $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
+            }
             $script:CapturedUpdateStdin = $StandardInput
             return [pscustomobject]@{
                 Success  = $true
@@ -776,6 +784,7 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $safeHostDir = Join-Path $script:WorkRoot 'mount-src-safe'
         New-Item -ItemType Directory -Path $safeHostDir -Force | Out-Null
         $script:CapturedMountArgs = @()
+        $script:CapturedMountStdin = ''
 
         Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
             [pscustomobject]@{
@@ -786,17 +795,29 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         }
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
             param($Arguments, $StandardInput, $TimeoutMs)
-            $null = $StandardInput; $null = $TimeoutMs
+            $null = $TimeoutMs
+            foreach ($argItem in @($Arguments)) {
+                $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
+            }
             $script:CapturedMountArgs = @($Arguments)
+            $script:CapturedMountStdin = [string]$StandardInput
             return [pscustomobject]@{ Success = $true; ExitCode = 0; StdOut = ''; StdErr = '' }
         }
 
         $entry = Mount-ClaudeFixWslFolder -HostPath $safeHostDir -MountName 'safe-proj' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
         $entry.guestPath | Should -Be '/home/claude/workspace/safe-proj'
-        $capturedArgs = ($script:CapturedMountArgs -join "`n")
-        $capturedArgs | Should -Match 'Refusing symlinked'
-        $capturedArgs | Should -Match 'realpath --'
-        $capturedArgs | Should -Match 'chown -h'
-        $capturedArgs | Should -Match 'id -u'
+        ($script:CapturedMountArgs -join ' ') | Should -Be ("-d claude-fix-sandbox -u root -- bash -s -- {0} claude safe-proj 0" -f (Format-NormalizedPath -Path $safeHostDir))
+        $script:CapturedMountStdin | Should -Match 'Refusing symlinked'
+        $script:CapturedMountStdin | Should -Match 'realpath --'
+        $script:CapturedMountStdin | Should -Match 'chown -h'
+        $script:CapturedMountStdin | Should -Match 'id -u'
+        $script:CapturedMountStdin | Should -Match 'mount -t drvfs'
+
+        $unmountRes = Dismount-ClaudeFixWslFolder -MountNameOrPath 'safe-proj' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $unmountRes.GuestPath | Should -Be '/home/claude/workspace/safe-proj'
+        ($script:CapturedMountArgs -join ' ') | Should -Be '-d claude-fix-sandbox -u root -- bash -s -- /home/claude/workspace/safe-proj'
+        $script:CapturedMountStdin | Should -Match 'Refusing symlink in sandbox unmount path'
+        $script:CapturedMountStdin | Should -Match 'realpath --'
+        $script:CapturedMountStdin | Should -Match 'umount "\$gp"'
     }
 }
