@@ -44,110 +44,974 @@ Import-Module (Join-Path $script:ModuleRoot 'Tray.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'Setup.psm1') -Force
 Import-Module (Join-Path $script:ModuleRoot 'SandboxWsl.psm1') -Force
 
+function Get-ClaudeFixHelpCatalog {
+    $categories = @(
+        [pscustomobject]@{
+            Title    = 'Setup & Profiles'
+            Commands = @(
+                [pscustomobject]@{
+                    Name         = 'setup'
+                    Aliases      = @()
+                    Headline     = 'setup'
+                    Summary      = 'Guided interactive setup (import/create profiles + enable claude:// router)'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix setup [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--sandbox [wsl2|none]'; Flags = @('--sandbox'); Description = 'Initialize WSL2 sandbox and create sandboxed profiles (defaults to wsl2 when passed; native when omitted)' }
+                        [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Skip creating Desktop .lnk shortcut(s)' }
+                    )
+                    Examples     = @(
+                        'claude-fix setup'
+                        'claude-fix setup --sandbox'
+                        'claude-fix setup --sandbox --no-desktop'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'create'
+                    Aliases      = @()
+                    Headline     = 'create <Name...>'
+                    Summary      = 'Create isolated profile launcher(s), custom .ico badge, and shortcuts'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix create <Name...> [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--sandbox [wsl2|none]'; Flags = @('--sandbox'); Description = 'Run profile inside WSL2 sandbox (defaults to wsl2 when passed; omit or pass none for native)' }
+                        [pscustomobject]@{ Syntax = '--color <#RRGGBB>'; Flags = @('--color'); Description = 'Custom badge hex color (single profile only)' }
+                        [pscustomobject]@{ Syntax = '--icon <Path>'; Flags = @('--icon'); Description = 'Custom .ico/.png/.jpg/.bmp image file (single profile only)' }
+                        [pscustomobject]@{ Syntax = '--label <Char>'; Flags = @('--label'); Description = 'Custom badge character for generated .ico (single profile only)' }
+                        [pscustomobject]@{ Syntax = '--claude-config-dir <Path>'; Flags = @('--claude-config-dir'); Description = 'Pair a CLAUDE_CONFIG_DIR path and create claude-<slug> shims (single profile only)' }
+                        [pscustomobject]@{ Syntax = '--user-data-dir <Path>'; Flags = @('--user-data-dir'); Description = 'Custom --user-data-dir path (single profile only; native profiles)' }
+                        [pscustomobject]@{ Syntax = '--isolate-localappdata'; Flags = @('--isolate-localappdata'); Description = 'Opt-in per-profile LOCALAPPDATA isolation (for older MSIX builds)' }
+                        [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Skip creating Desktop .lnk shortcut(s)' }
+                    )
+                    Examples     = @(
+                        'claude-fix create Work Personal'
+                        'claude-fix create SandboxWork --sandbox'
+                        'claude-fix create Work --color "#4A90D9" --claude-config-dir "$HOME\.claude-work"'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'import-default'
+                    Aliases      = @()
+                    Headline     = 'import-default <Name>'
+                    Summary      = 'Copy existing default Claude Desktop profile into an isolated profile'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix import-default <Name> [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--color <#RRGGBB>'; Flags = @('--color'); Description = 'Custom badge hex color' }
+                        [pscustomobject]@{ Syntax = '--icon <Path>'; Flags = @('--icon'); Description = 'Custom .ico/.png/.jpg/.bmp image file' }
+                        [pscustomobject]@{ Syntax = '--label <Char>'; Flags = @('--label'); Description = 'Custom badge character for generated .ico' }
+                        [pscustomobject]@{ Syntax = '--source-dir <Path>'; Flags = @('--source-dir'); Description = 'Explicit default profile directory to copy from' }
+                        [pscustomobject]@{ Syntax = '--isolate-localappdata'; Flags = @('--isolate-localappdata'); Description = 'Opt-in per-profile LOCALAPPDATA isolation' }
+                        [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Skip creating Desktop .lnk shortcut' }
+                    )
+                    Examples     = @(
+                        'claude-fix import-default Personal'
+                        'claude-fix import-default Work --color "#50A868" --no-desktop'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'launch'
+                    Aliases      = @('open')
+                    Headline     = 'launch [Name]'
+                    Summary      = 'Open the Profile Picker dialog, or launch a profile directly (alias: open)'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix launch [Profile] [options]'
+                        'claude-fix open [Profile] [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--rebuild'; Flags = @('--rebuild'); Description = 'Recompile claude-picker.exe before opening (when no profile name is given)' }
+                    )
+                    Examples     = @(
+                        'claude-fix launch'
+                        'claude-fix launch Work'
+                        'claude-fix open personal'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'rename'
+                    Aliases      = @()
+                    Headline     = 'rename <Name> <NewName>'
+                    Summary      = 'Rename a profile, update shortcuts/launcher/shims, and move default data dir'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix rename <Profile> <NewName> [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--keep-data-dir'; Flags = @('--keep-data-dir'); Description = 'Keep the existing userDataDir path instead of moving it to the new slug' }
+                        [pscustomobject]@{ Syntax = '--keep-icon'; Flags = @('--keep-icon'); Description = 'Keep the current .ico file instead of regenerating a default letter badge' }
+                        [pscustomobject]@{ Syntax = '--color <#RRGGBB>'; Flags = @('--color'); Description = 'Regenerate colored badge .ico with a new hex color' }
+                        [pscustomobject]@{ Syntax = '--icon <Path>'; Flags = @('--icon'); Description = 'Replace icon from a custom .ico/.png/.jpg/.bmp/.gif/.exe file' }
+                        [pscustomobject]@{ Syntax = '--label <Char>'; Flags = @('--label'); Description = 'Regenerate colored badge .ico with a custom letter/character' }
+                        [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Remove/skip the Desktop .lnk shortcut' }
+                        [pscustomobject]@{ Syntax = '--cli-path <Path>'; Flags = @('--cli-path'); Description = 'Explicit path to Claude Code CLI executable for regenerating shims' }
+                    )
+                    Examples     = @(
+                        'claude-fix rename Work "Acme Corp"'
+                        'claude-fix rename Work Consulting --keep-icon --keep-data-dir'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'remove'
+                    Aliases      = @()
+                    Headline     = 'remove <Name>'
+                    Summary      = 'Remove a profile launcher, icon, shortcuts, shims, and config entry'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix remove <Profile> [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--purge-data'; Flags = @('--purge-data'); Description = 'Also delete the profile userDataDir / localAppDataDir (or WSL2 profile data)' }
+                    )
+                    Examples     = @(
+                        'claude-fix remove OldClient'
+                        'claude-fix remove OldClient --purge-data'
+                    )
+                }
+            )
+        },
+        [pscustomobject]@{
+            Title    = 'Icons & System Tray'
+            Commands = @(
+                [pscustomobject]@{
+                    Name         = 'icon'
+                    Aliases      = @()
+                    Headline     = 'icon <Name> [ImagePath]'
+                    Summary      = 'Change a profile icon or colored badge and rebuild its launcher'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix icon <Profile> [ImagePath] [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--icon <Path>'; Flags = @('--icon'); Description = 'Custom .ico/.png/.jpg/.bmp/.gif/.exe file (alternative to positional ImagePath)' }
+                        [pscustomobject]@{ Syntax = '--default'; Flags = @('--default'); Description = 'Use the official Claude Desktop app icon' }
+                        [pscustomobject]@{ Syntax = '--color <#RRGGBB>'; Flags = @('--color'); Description = 'Regenerate colored badge .ico with a new hex color' }
+                        [pscustomobject]@{ Syntax = '--label <Char>'; Flags = @('--label'); Description = 'Regenerate colored badge .ico with a custom letter/character' }
+                        [pscustomobject]@{ Syntax = '--rebuild'; Flags = @('--rebuild'); Description = 'Recompile launcher WinExe and refresh shortcuts keeping current icon' }
+                        [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Skip creating/updating Desktop .lnk shortcut' }
+                    )
+                    Examples     = @(
+                        'claude-fix icon Work --color "#2EA8A8" --label W'
+                        'claude-fix icon Work C:\Icons\work.png'
+                        'claude-fix icon Personal --default'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'tray'
+                    Aliases      = @()
+                    Headline     = 'tray [action]'
+                    Summary      = 'Manage unified claude-fix system tray switcher (start|stop|status|autostart)'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix tray [start|stop|status] [options]'
+                        'claude-fix tray autostart <on|off> [--json]'
+                    )
+                    Subcommands  = @(
+                        [pscustomobject]@{
+                            Name        = 'start'
+                            Headline    = 'start'
+                            Summary     = 'Start claude-tray.exe background tray switcher'
+                            Usage       = @('claude-fix tray start [--rebuild] [--keep-in-taskbar|--no-keep-in-taskbar] [--json]')
+                            OptionFlags = @('--rebuild', '--keep-in-taskbar', '--no-keep-in-taskbar')
+                            Examples    = @(
+                                'claude-fix tray start'
+                                'claude-fix tray start --no-keep-in-taskbar'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'stop'
+                            Headline    = 'stop'
+                            Summary     = 'Stop running claude-tray.exe process'
+                            Usage       = @('claude-fix tray stop [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix tray stop'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'status'
+                            Headline    = 'status'
+                            Summary     = 'Show tray running state, PID(s), binary path, and autostart status (default)'
+                            Usage       = @('claude-fix tray status [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix tray status'
+                                'claude-fix tray status --json'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'autostart'
+                            Headline    = 'autostart <on|off>'
+                            Summary     = 'Enable or disable tray autostart on Windows sign-in'
+                            Usage       = @('claude-fix tray autostart <on|off> [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix tray autostart on'
+                                'claude-fix tray autostart off'
+                            )
+                        }
+                    )
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--rebuild'; Flags = @('--rebuild'); Description = 'Recompile claude-tray.exe before starting (with start)' }
+                        [pscustomobject]@{ Syntax = '--keep-in-taskbar'; Flags = @('--keep-in-taskbar'); Description = 'Keep closed (hidden-to-tray) profiles minimized in taskbar (with start, default)' }
+                        [pscustomobject]@{ Syntax = '--no-keep-in-taskbar'; Flags = @('--no-keep-in-taskbar'); Description = 'Allow closed profiles to hide completely into system tray (with start)' }
+                    )
+                    Examples     = @(
+                        'claude-fix tray start'
+                        'claude-fix tray start --no-keep-in-taskbar'
+                        'claude-fix tray autostart on'
+                        'claude-fix tray status --json'
+                    )
+                }
+            )
+        },
+        [pscustomobject]@{
+            Title    = 'Backups'
+            Commands = @(
+                [pscustomobject]@{
+                    Name         = 'export'
+                    Aliases      = @()
+                    Headline     = 'export <Prof|--default> [Zip]'
+                    Summary      = 'Export a managed profile or default Claude Desktop profile to a .zip archive'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix export <Profile> [OutputZipPath] [options]'
+                        'claude-fix export --default [OutputZipPath] [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--default'; Flags = @('--default'); Description = 'Export the default Claude Desktop profile instead of a managed profile' }
+                        [pscustomobject]@{ Syntax = '--include-cache'; Flags = @('--include-cache'); Description = 'Include regenerable Chromium caches (excluded by default)' }
+                        [pscustomobject]@{ Syntax = '--include-claude-config'; Flags = @('--include-claude-config'); Description = 'Also bundle the profile paired CLAUDE_CONFIG_DIR (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--source-dir <Path>'; Flags = @('--source-dir'); Description = 'Explicit default profile directory to export from (with --default)' }
+                        [pscustomobject]@{ Syntax = '--force'; Flags = @('--force'); Description = 'Overwrite an existing output .zip file' }
+                    )
+                    Examples     = @(
+                        'claude-fix export Work .\work-backup.zip'
+                        'claude-fix export Work --include-claude-config'
+                        'claude-fix export --default .\default-backup.zip'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'import'
+                    Aliases      = @()
+                    Headline     = 'import <Zip> [Name|--default]'
+                    Summary      = 'Import a .zip archive as a managed profile or restore to the default profile'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix import <ZipPath> [Name] [options]'
+                        'claude-fix import <ZipPath> --default [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--default'; Flags = @('--default'); Description = 'Restore the archive into the default Claude Desktop profile directory' }
+                        [pscustomobject]@{ Syntax = '--replace'; Flags = @('--replace'); Description = 'Overwrite an existing stopped managed profile or non-empty default profile' }
+                        [pscustomobject]@{ Syntax = '--backup[=<Path>]'; Flags = @('--backup'); Description = 'Before replacing, export current contents to a timestamped or explicit backup .zip (requires --replace)' }
+                        [pscustomobject]@{ Syntax = '--backup-path <Path>'; Flags = @('--backup-path'); Description = 'Export pre-replace backup .zip to a specific file or directory (implies --backup)' }
+                        [pscustomobject]@{ Syntax = '--include-cache'; Flags = @('--include-cache'); Description = 'When used with --backup, include Chromium caches in the pre-replace backup' }
+                        [pscustomobject]@{ Syntax = '--force'; Flags = @('--force'); Description = 'When used with --backup / --backup-path, overwrite an existing backup .zip file' }
+                        [pscustomobject]@{ Syntax = '--target-dir <Path>'; Flags = @('--target-dir'); Description = 'Explicit default profile directory to restore into (with --default)' }
+                        [pscustomobject]@{ Syntax = '--color <#RRGGBB>'; Flags = @('--color'); Description = 'Custom badge hex color (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--icon <Path>'; Flags = @('--icon'); Description = 'Custom .ico/.png/.jpg/.bmp image file (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--label <Char>'; Flags = @('--label'); Description = 'Custom badge character for generated .ico (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--claude-config-dir <Path>'; Flags = @('--claude-config-dir'); Description = 'Pair (and restore bundled) CLAUDE_CONFIG_DIR (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--user-data-dir <Path>'; Flags = @('--user-data-dir'); Description = 'Custom --user-data-dir path (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--isolate-localappdata'; Flags = @('--isolate-localappdata'); Description = 'Opt-in per-profile LOCALAPPDATA isolation (managed profiles only)' }
+                        [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Skip creating Desktop .lnk shortcut (managed profiles only)' }
+                    )
+                    Examples     = @(
+                        'claude-fix import .\work-backup.zip Work'
+                        'claude-fix import .\work-backup.zip Work --replace --backup'
+                        'claude-fix import .\default-backup.zip --default --replace --backup'
+                    )
+                }
+            )
+        },
+        [pscustomobject]@{
+            Title    = 'Claude Code CLI & OAuth Routing'
+            Commands = @(
+                [pscustomobject]@{
+                    Name         = 'config-dir'
+                    Aliases      = @()
+                    Headline     = 'config-dir <Prof> <Path|default>'
+                    Summary      = 'Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix config-dir <Profile> <Path|default> [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--cli-path <Path>'; Flags = @('--cli-path'); Description = 'Explicit path to Claude Code CLI executable' }
+                    )
+                    Examples     = @(
+                        'claude-fix config-dir Work "$HOME\.claude-work"'
+                        'claude-fix config-dir Work default'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'oauth-router'
+                    Aliases      = @()
+                    Headline     = 'oauth-router [action]'
+                    Summary      = 'Manage claude:// OAuth & connector link router (on|off|status)'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix oauth-router [on|off|status] [options]'
+                    )
+                    Subcommands  = @(
+                        [pscustomobject]@{
+                            Name        = 'on'
+                            Headline    = 'on'
+                            Summary     = 'Compile and register claude-router.exe as the claude:// protocol handler'
+                            Usage       = @('claude-fix oauth-router on [--open-default-apps] [--json]')
+                            OptionFlags = @('--open-default-apps')
+                            Examples    = @(
+                                'claude-fix oauth-router on'
+                                'claude-fix oauth-router on --open-default-apps'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'off'
+                            Headline    = 'off'
+                            Summary     = 'Unregister ClaudeFix.Router and restore backed-up registry entries'
+                            Usage       = @('claude-fix oauth-router off [--force-restore] [--open-default-apps] [--json]')
+                            OptionFlags = @('--open-default-apps', '--force-restore')
+                            Examples    = @(
+                                'claude-fix oauth-router off'
+                                'claude-fix oauth-router off --force-restore'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'status'
+                            Headline    = 'status'
+                            Summary     = 'Show active claude:// protocol handler and UserChoice status (default)'
+                            Usage       = @('claude-fix oauth-router status [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix oauth-router status'
+                                'claude-fix oauth-router status --json'
+                            )
+                        }
+                    )
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--open-default-apps'; Flags = @('--open-default-apps'); Description = 'Open Windows Default Apps settings when UserChoice needs updating (with on/off)' }
+                        [pscustomobject]@{ Syntax = '--force-restore'; Flags = @('--force-restore'); Description = 'Restore backed-up Classes\claude even if overwritten by another app (with off)' }
+                    )
+                    Examples     = @(
+                        'claude-fix oauth-router on --open-default-apps'
+                        'claude-fix oauth-router status'
+                        'claude-fix oauth-router off'
+                    )
+                }
+            )
+        },
+        [pscustomobject]@{
+            Title    = 'WSL2 Sandbox, Diagnostics & Uninstall'
+            Commands = @(
+                [pscustomobject]@{
+                    Name         = 'sandbox'
+                    Aliases      = @()
+                    Headline     = 'sandbox <action>'
+                    Summary      = 'Manage isolated WSL2 + WSLg sandbox for Linux Claude Desktop profiles'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix sandbox <subcommand> [options]'
+                    )
+                    Subcommands  = @(
+                        [pscustomobject]@{
+                            Name        = 'init'
+                            Headline    = 'init'
+                            Summary     = 'Provision or re-attach the locked-down WSL2 sandbox distro and Linux Claude Desktop'
+                            Usage       = @('claude-fix sandbox init [--distro-name <Name>] [--base-distro <Name>] [--rootfs <Path>] [--skip-claude-install] [--json]')
+                            OptionFlags = @('--distro-name', '--base-distro', '--rootfs', '--skip-claude-install')
+                            Examples    = @(
+                                'claude-fix sandbox init'
+                                'claude-fix sandbox init --distro-name claude-fix-work --base-distro Ubuntu-24.04'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'list'
+                            Headline    = 'list'
+                            Summary     = 'List claude-fix-* WSL2 distros, sandboxed profiles, and shared host mounts'
+                            Usage       = @('claude-fix sandbox list [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix sandbox list'
+                                'claude-fix sandbox list --json'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'status'
+                            Headline    = 'status'
+                            Summary     = 'Show WSL2 readiness, distro state, .wslconfig networking mode, and mounts'
+                            Usage       = @('claude-fix sandbox status [--probe] [--json]')
+                            OptionFlags = @('--probe')
+                            Examples    = @(
+                                'claude-fix sandbox status'
+                                'claude-fix sandbox status --probe'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'install-wsl'
+                            Headline    = 'install-wsl'
+                            Summary     = 'Install or update WSL2 prerequisites via wsl --install --no-distribution'
+                            Usage       = @('claude-fix sandbox install-wsl [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix sandbox install-wsl'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'update'
+                            Headline    = 'update'
+                            Summary     = 'Update Linux claude-desktop, wrapper scripts, and WSL2 profile launchers'
+                            Usage       = @('claude-fix sandbox update [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix sandbox update'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'mount'
+                            Headline    = 'mount <HostFolderPath>'
+                            Summary     = 'Bind-mount a host folder into /home/claude/workspace/<Name> inside the sandbox'
+                            Usage       = @('claude-fix sandbox mount <HostFolderPath> [--mount-name <Name>] [--read-only] [--json]')
+                            OptionFlags = @('--mount-name', '--read-only')
+                            Examples    = @(
+                                'claude-fix sandbox mount C:\Projects\Demo'
+                                'claude-fix sandbox mount C:\Projects\Demo --mount-name demo --read-only'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'unmount'
+                            Headline    = 'unmount <Name|HostPath|GuestPath>'
+                            Summary     = 'Unmount a shared host folder by mount name, host path, or guest path'
+                            Usage       = @('claude-fix sandbox unmount <MountName|HostPath|GuestPath> [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix sandbox unmount demo'
+                                'claude-fix sandbox unmount C:\Projects\Demo'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'reset-notice'
+                            Headline    = 'reset-notice'
+                            Summary     = 'Re-enable the dismissed WSLg close-button launch notice'
+                            Usage       = @('claude-fix sandbox reset-notice [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix sandbox reset-notice'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'remove'
+                            Headline    = 'remove'
+                            Summary     = 'Unregister the claude-fix-* WSL2 distro and clean up sandbox artifacts'
+                            Usage       = @('claude-fix sandbox remove [--keep-cache] [--json]')
+                            OptionFlags = @('--keep-cache')
+                            Examples    = @(
+                                'claude-fix sandbox remove'
+                                'claude-fix sandbox remove --keep-cache'
+                            )
+                        }
+                    )
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--distro-name <Name>'; Flags = @('--distro-name'); Description = 'Custom claude-fix-* WSL2 distro name (with init; default: claude-fix-sandbox)' }
+                        [pscustomobject]@{ Syntax = '--base-distro <Name>'; Flags = @('--base-distro'); Description = 'Base WSL distribution to install (with init; default: Ubuntu-24.04)' }
+                        [pscustomobject]@{ Syntax = '--rootfs <Path>'; Flags = @('--rootfs'); Description = 'Local .wsl or .tar.gz image path for offline setup (with init)' }
+                        [pscustomobject]@{ Syntax = '--skip-claude-install'; Flags = @('--skip-claude-install'); Description = 'Provision locked-down WSL2 distro without installing claude-desktop (with init)' }
+                        [pscustomobject]@{ Syntax = '--probe'; Flags = @('--probe'); Description = 'Run live isolation probes inside the WSL2 distro (with status)' }
+                        [pscustomobject]@{ Syntax = '--mount-name <Name>'; Flags = @('--mount-name'); Description = 'Custom folder name under /home/claude/workspace/<Name> (with mount)' }
+                        [pscustomobject]@{ Syntax = '--read-only'; Flags = @('--read-only'); Description = 'Mount the shared host folder read-only (with mount)' }
+                        [pscustomobject]@{ Syntax = '--keep-cache'; Flags = @('--keep-cache'); Description = 'Keep cached .wsl image file when removing sandbox (with remove)' }
+                    )
+                    Examples     = @(
+                        'claude-fix sandbox init'
+                        'claude-fix sandbox status --probe'
+                        'claude-fix sandbox mount C:\Projects\Demo --mount-name demo --read-only'
+                        'claude-fix sandbox unmount demo'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'list'
+                    Aliases      = @()
+                    Headline     = 'list'
+                    Summary      = 'List configured profiles, paths, running state, and paired CLAUDE_CONFIG_DIR'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix list [--json]'
+                    )
+                    Subcommands  = @()
+                    Options      = @()
+                    Examples     = @(
+                        'claude-fix list'
+                        'claude-fix list --json'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'status'
+                    Aliases      = @()
+                    Headline     = 'status'
+                    Summary      = 'Show resolved Claude Desktop, claude:// handler status, and profile summary'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix status [--json]'
+                    )
+                    Subcommands  = @()
+                    Options      = @()
+                    Examples     = @(
+                        'claude-fix status'
+                        'claude-fix status --json'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'doctor'
+                    Aliases      = @()
+                    Headline     = 'doctor'
+                    Summary      = 'Diagnose Claude Desktop, host audit, WSL2, claude:// protocol, PATH, and config'
+                    SupportsJson = $true
+                    Usage        = @(
+                        'claude-fix doctor [--json]'
+                    )
+                    Subcommands  = @()
+                    Options      = @()
+                    Examples     = @(
+                        'claude-fix doctor'
+                        'claude-fix doctor --json'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'clean'
+                    Aliases      = @()
+                    Headline     = 'clean'
+                    Summary      = 'Remove claude-fix artifacts, shortcuts, PATH entry, and restore registry'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix clean [options]'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '--purge-data'; Flags = @('--purge-data'); Description = 'Also delete isolated profile data directories' }
+                        [pscustomobject]@{ Syntax = '--purge-sandbox'; Flags = @('--purge-sandbox'); Description = 'Also unregister the claude-fix-* WSL2 sandbox distro and delete sandbox files' }
+                        [pscustomobject]@{ Syntax = '--force-restore'; Flags = @('--force-restore'); Description = 'Restore backed-up Classes\claude even if overwritten by another app' }
+                        [pscustomobject]@{ Syntax = '--open-default-apps'; Flags = @('--open-default-apps'); Description = 'Open Windows Default Apps settings if UserChoice points to ClaudeFix.Router' }
+                        [pscustomobject]@{ Syntax = '--remove-spike'; Flags = @('--remove-spike'); Description = 'Also delete %TEMP%\claude-fix-spike if present' }
+                    )
+                    Examples     = @(
+                        'claude-fix clean'
+                        'claude-fix clean --purge-data --purge-sandbox'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'help'
+                    Aliases      = @()
+                    Headline     = 'help [command]'
+                    Summary      = 'Show general help, command help, or --all for the full flag reference'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix help [command] [subcommand]'
+                        'claude-fix help --all'
+                    )
+                    Subcommands  = @()
+                    Options      = @(
+                        [pscustomobject]@{ Syntax = '-a, --all'; Flags = @('--all'); Description = 'Show all commands with their subcommands and options in one view' }
+                    )
+                    Examples     = @(
+                        'claude-fix help'
+                        'claude-fix help create'
+                        'claude-fix help sandbox mount'
+                        'claude-fix help --all'
+                    )
+                },
+                [pscustomobject]@{
+                    Name         = 'version'
+                    Aliases      = @()
+                    Headline     = 'version'
+                    Summary      = 'Show version information'
+                    SupportsJson = $false
+                    Usage        = @(
+                        'claude-fix version'
+                        'claude-fix --version'
+                    )
+                    Subcommands  = @()
+                    Options      = @()
+                    Examples     = @(
+                        'claude-fix version'
+                        'claude-fix --version'
+                    )
+                }
+            )
+        }
+    )
+
+    $globalOptions = @(
+        [pscustomobject]@{ Syntax = '--json'; Flags = @('--json'); Description = 'Output structured JSON (doctor, list, status, rename, export, import, oauth-router, tray, sandbox)'; Hidden = $false }
+        [pscustomobject]@{ Syntax = '--install-root <Path>'; Flags = @('--install-root'); Description = 'Override installation root (default: %USERPROFILE%\.claude-fix)'; Hidden = $false }
+        [pscustomobject]@{ Syntax = '--profiles-root <Path>'; Flags = @('--profiles-root'); Description = 'Override profiles root (default: %APPDATA%\Claude-Profiles)'; Hidden = $false }
+        [pscustomobject]@{ Syntax = '-h, --help'; Flags = @('--help'); Description = 'Show help for claude-fix or a specific command'; Hidden = $false }
+        [pscustomobject]@{ Syntax = '--start-menu-dir <Path>'; Flags = @('--start-menu-dir'); Description = 'Override Start Menu Programs directory'; Hidden = $true }
+        [pscustomobject]@{ Syntax = '--desktop-dir <Path>'; Flags = @('--desktop-dir'); Description = 'Override Desktop directory'; Hidden = $true }
+    )
+
+    return [pscustomobject]@{
+        Categories    = $categories
+        GlobalOptions = $globalOptions
+    }
+}
+
+function Resolve-ClaudeFixHelpCommand {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Name = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Name)) {
+        return $null
+    }
+    $target = $Name.Trim().ToLowerInvariant()
+    $catalog = Get-ClaudeFixHelpCatalog
+    foreach ($cat in @($catalog.Categories)) {
+        foreach ($cmd in @($cat.Commands)) {
+            if ([string]::Equals([string]$cmd.Name, $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $cmd
+            }
+            foreach ($alias in @($cmd.Aliases)) {
+                if ([string]::Equals([string]$alias, $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    return $cmd
+                }
+            }
+        }
+    }
+    return $null
+}
+
+function Resolve-ClaudeFixHelpSubAction {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$CommandMeta,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$SubAction = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($SubAction)) {
+        return $null
+    }
+    $target = $SubAction.Trim().ToLowerInvariant()
+    foreach ($sub in @($CommandMeta.Subcommands)) {
+        if ([string]::Equals([string]$sub.Name, $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $sub
+        }
+    }
+    return $null
+}
+
+function Format-ClaudeFixHelpColumnLine {
+    param(
+        [string]$Indent = '  ',
+        [Parameter(Mandatory = $true)]
+        [string]$Left,
+        [Parameter(Mandatory = $true)]
+        [string]$Right,
+        [int]$Width = 30
+    )
+    if ($Left.Length -ge $Width) {
+        return ('{0}{1}  {2}' -f $Indent, $Left, $Right)
+    }
+    return ('{0}{1}  {2}' -f $Indent, $Left.PadRight($Width), $Right)
+}
+
 function Get-ClaudeFixUsageText {
-    return @"
-claude-fix-windows v$script:ClaudeFixVersion
-Isolated multi-profile switcher & OAuth router for Claude Desktop on Windows.
+    param(
+        [switch]$All
+    )
+    $catalog = Get-ClaudeFixHelpCatalog
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add(('claude-fix-windows v{0}' -f $script:ClaudeFixVersion)) | Out-Null
+    $lines.Add('Isolated multi-profile switcher & OAuth router for Claude Desktop on Windows.') | Out-Null
+    $lines.Add('') | Out-Null
+    $lines.Add('Usage:') | Out-Null
+    $lines.Add('  claude-fix <command> [options]') | Out-Null
+    $lines.Add('  claude-fix <command> --help') | Out-Null
 
-Usage:
-  claude-fix <command> [options]
+    foreach ($cat in @($catalog.Categories)) {
+        $lines.Add('') | Out-Null
+        $lines.Add(('{0}:' -f $cat.Title)) | Out-Null
+        foreach ($cmd in @($cat.Commands)) {
+            $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $cmd.Headline -Right $cmd.Summary -Width 32)) | Out-Null
+            if ($All) {
+                if (@($cmd.Subcommands).Count -gt 0) {
+                    $subNames = (@($cmd.Subcommands) | ForEach-Object { [string]$_.Name }) -join ' | '
+                    $lines.Add(('    Actions: {0}' -f $subNames)) | Out-Null
+                }
+                foreach ($opt in @($cmd.Options)) {
+                    $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '    ' -Left $opt.Syntax -Right $opt.Description -Width 26)) | Out-Null
+                }
+            }
+        }
+    }
 
-Available Commands:
-  setup                   Guided interactive setup (import/create profiles + enable OAuth router)
-    --sandbox [wsl2|none]   Initialize WSL2 sandbox and create sandboxed profiles (defaults to wsl2)
-    --no-desktop            Skip creating Desktop .lnk shortcut(s)
-  create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
-    --sandbox [wsl2|none]   Run profile inside WSL2 sandbox (defaults to wsl2; omit or pass none for native)
-    --color <#Hex>          Custom badge hex color (#RRGGBB; single profile only)
-    --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (single profile only)
-    --label <Char>          Custom badge character for generated .ico (single profile only)
-    --claude-config-dir <P> Pair a CLAUDE_CONFIG_DIR path (single profile only)
-    --user-data-dir <Path>  Custom --user-data-dir path (single profile only)
-    --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation (for older MSIX builds)
-    --no-desktop            Skip creating Desktop .lnk shortcut(s)
-  launch [Name]           Open the Profile Picker dialog, or launch a specific profile directly (alias: open)
-    --rebuild               Recompile claude-picker.exe before opening (when no profile name is given)
-  icon <Name> [ImagePath] Change a profile's icon (.ico/.png/.jpg/.bmp) or badge color/label and rebuild launcher
-    --default               Use the official Claude Desktop app icon
-    --color <#Hex>          Regenerate colored badge .ico with a new hex color (#RRGGBB)
-    --label <Char>          Regenerate colored badge .ico with a custom letter/character
-    --rebuild               Recompile launcher WinExe and refresh shortcuts keeping current icon
-    --no-desktop            Skip creating/updating Desktop .lnk shortcut
-  remove <Name>           Remove a profile launcher, icon, shortcuts, and config entry
-    --purge-data            Also delete the profile's userDataDir / localAppDataDir
-  rename <Name> <NewName> Rename a profile, update shortcuts/launcher/shims, and move default data dir
-    --keep-data-dir         Keep the existing userDataDir path instead of moving it to the new slug
-    --keep-icon             Keep the current .ico file instead of regenerating a default letter badge
-    --color <#Hex>          Regenerate colored badge .ico with a new hex color (#RRGGBB)
-    --icon <Path>           Replace icon from a custom .ico/.png/.jpg/.bmp/.gif/.exe file
-    --label <Char>          Regenerate colored badge .ico with a custom letter/character
-    --no-desktop            Remove/skip the Desktop .lnk shortcut
-    --cli-path <Path>       Explicit path to Claude Code CLI executable for regenerating shims
-  import-default <Name>   Copy existing default Claude Desktop profile into an isolated profile
-    --color <#Hex>          Custom badge hex color (#RRGGBB)
-    --icon <Path>           Custom .ico/.png/.jpg/.bmp image file
-    --label <Char>          Custom badge character for generated .ico
-    --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation
-    --no-desktop            Skip creating Desktop .lnk shortcut
-    --source-dir <Path>     Explicit default profile directory to copy from
-  export <Prof|--default> [ZipPath]
-                          Export a managed profile or default Claude Desktop profile to a .zip archive
-    --default               Export the default Claude Desktop profile instead of a managed profile
-    --include-cache         Include regenerable Chromium caches (excluded by default)
-    --include-claude-config Also bundle the profile's paired CLAUDE_CONFIG_DIR (managed profiles only)
-    --source-dir <Path>     Explicit default profile directory to export from (with --default)
-    --force                 Overwrite an existing output .zip file
-  import <ZipPath> [Name|--default]
-                          Import a .zip archive as a managed profile or restore to the default profile
-    --default               Restore the archive into the default Claude Desktop profile directory
-    --replace               Overwrite an existing stopped managed profile or non-empty default profile
-    --backup                Before replacing, export current contents to a timestamped backup .zip (or --backup=<Path>)
-    --backup-path <Path>    Export pre-replace backup .zip to a specific file or directory (implies --backup)
-    --include-cache         When used with --backup, include Chromium caches in the pre-replace backup
-    --force                 When used with --backup-path, overwrite an existing backup .zip file
-    --target-dir <Path>     Explicit default profile directory to restore into (with --default)
-    --color <#Hex>          Custom badge hex color (#RRGGBB; managed profiles only)
-    --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (managed profiles only)
-    --label <Char>          Custom badge character for generated .ico (managed profiles only)
-    --claude-config-dir <P> Pair (and restore bundled) CLAUDE_CONFIG_DIR (managed profiles only)
-    --user-data-dir <Path>  Custom --user-data-dir path (managed profiles only)
-    --isolate-localappdata  Opt-in per-profile LOCALAPPDATA isolation (managed profiles only)
-    --no-desktop            Skip creating Desktop .lnk shortcut (managed profiles only)
-  oauth-router <action>   Manage claude:// OAuth router: on | off | status
-    --open-default-apps     Open Windows Default Apps settings when UserChoice needs updating
-    --force-restore         Restore backed-up Classes\claude even if overwritten by another app
-  tray <action>           Manage unified claude-fix tray switcher: start | stop | status | autostart <on|off>
-    --rebuild               Recompile claude-tray.exe before starting
-    --keep-in-taskbar       Keep closed (hidden-to-tray) profiles minimized in taskbar (default)
-    --no-keep-in-taskbar    Allow closed profiles to hide completely into system tray
-  sandbox <action>        Manage isolated WSL2 + WSLg sandbox: init | list | status | install-wsl | update | mount | unmount | reset-notice | remove
-    --distro-name <Name>    Custom claude-fix-* WSL2 distro name (default: claude-fix-sandbox)
-    --base-distro <Name>    Base WSL distribution to install (default: Ubuntu-24.04)
-    --rootfs <Path>         Local .wsl or .tar.gz image path (offline init)
-    --skip-claude-install   Provision locked-down WSL2 distro without installing claude-desktop
-    --probe                 With status, run live isolation probes inside the WSL2 distro
-    --mount-name <Name>     Custom folder name under /home/claude/workspace/<Name> (with mount)
-    --read-only             Mount the shared host folder read-only (with mount)
-    --keep-cache            Keep cached .wsl image file when removing sandbox (with remove)
-  config-dir <Prof> <Dir> Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims (use "default" to clear)
-    --cli-path <Path>       Explicit path to Claude Code CLI executable
-  clean                   Remove all claude-fix artifacts, shortcuts, PATH entry, and restore registry
-    --purge-data            Also delete isolated profile data directories
-    --purge-sandbox         Also unregister the claude-fix-* WSL2 sandbox distro and delete sandbox files
-    --remove-spike          Also delete %TEMP%\claude-fix-spike if present
-    --force-restore         Restore backed-up Classes\claude even if overwritten by another app
-    --open-default-apps     Open Windows Default Apps settings if UserChoice points to ClaudeFix.Router
-  list                    List configured profiles, paths, running state, and paired CLAUDE_CONFIG_DIR
-  status                  Show resolved Claude Desktop, claude:// handler status, and profile summary
-  doctor                  Diagnose Claude Desktop, csc.exe, claude:// protocol, PATH, and config
-  help                    Show this help message
-  version                 Show version information
+    $lines.Add('') | Out-Null
+    $lines.Add('Global Options:') | Out-Null
+    foreach ($gOpt in @($catalog.GlobalOptions)) {
+        if ([bool]$gOpt.Hidden) { continue }
+        $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $gOpt.Syntax -Right $gOpt.Description -Width 24)) | Out-Null
+    }
 
-Global Options:
-  --json                  Output structured JSON (supported by doctor, list, status, rename, export, import, tray, sandbox)
-  --install-root <Path>   Override installation root (default: %USERPROFILE%\.claude-fix)
-  --profiles-root <Path>  Override profiles root (default: %APPDATA%\Claude-Profiles)
-"@
+    if (-not $All) {
+        $lines.Add('') | Out-Null
+        $lines.Add("Run 'claude-fix <command> --help' for command options and examples, or 'claude-fix help --all' for all options.") | Out-Null
+    }
+
+    return ($lines.ToArray() -join [System.Environment]::NewLine)
+}
+
+function Get-ClaudeFixCommandUsageText {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Command,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$SubAction = ''
+    )
+    $cmdMeta = Resolve-ClaudeFixHelpCommand -Name $Command
+    if ($null -eq $cmdMeta) {
+        return Get-ClaudeFixUsageText
+    }
+    $subMeta = Resolve-ClaudeFixHelpSubAction -CommandMeta $cmdMeta -SubAction $SubAction
+
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add('Usage:') | Out-Null
+    $usageList = if ($null -ne $subMeta) { @($subMeta.Usage) } else { @($cmdMeta.Usage) }
+    foreach ($u in $usageList) {
+        $lines.Add(('  {0}' -f $u)) | Out-Null
+    }
+
+    if ($null -eq $subMeta -and @($cmdMeta.Subcommands).Count -gt 0) {
+        $lines.Add('') | Out-Null
+        $lines.Add('Subcommands:') | Out-Null
+        foreach ($sub in @($cmdMeta.Subcommands)) {
+            $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $sub.Headline -Right $sub.Summary -Width 32)) | Out-Null
+        }
+    }
+
+    $selectedOpts = New-Object 'System.Collections.Generic.List[object]'
+    if ($null -ne $subMeta) {
+        $allowedFlags = @($subMeta.OptionFlags)
+        foreach ($opt in @($cmdMeta.Options)) {
+            $matched = $false
+            foreach ($f in @($opt.Flags)) {
+                if ($allowedFlags -contains $f) {
+                    $matched = $true
+                    break
+                }
+            }
+            if ($matched) {
+                $selectedOpts.Add($opt) | Out-Null
+            }
+        }
+    }
+    else {
+        foreach ($opt in @($cmdMeta.Options)) {
+            $selectedOpts.Add($opt) | Out-Null
+        }
+    }
+
+    if ([bool]$cmdMeta.SupportsJson) {
+        $selectedOpts.Add([pscustomobject]@{ Syntax = '--json'; Description = 'Output structured JSON result' }) | Out-Null
+    }
+
+    if ($selectedOpts.Count -gt 0) {
+        $lines.Add('') | Out-Null
+        $lines.Add('Options:') | Out-Null
+        foreach ($opt in $selectedOpts) {
+            $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $opt.Syntax -Right $opt.Description -Width 26)) | Out-Null
+        }
+    }
+
+    $helpInvocation = if ($null -ne $subMeta) {
+        ('claude-fix {0} {1} --help' -f $cmdMeta.Name, $subMeta.Name)
+    }
+    else {
+        ('claude-fix {0} --help' -f $cmdMeta.Name)
+    }
+    $lines.Add('') | Out-Null
+    $lines.Add(("Run '{0}' for examples and details." -f $helpInvocation)) | Out-Null
+
+    return ($lines.ToArray() -join [System.Environment]::NewLine)
+}
+
+function Write-ClaudeFixCommandUsage {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Command,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$SubAction = ''
+    )
+    Write-Host (Get-ClaudeFixCommandUsageText -Command $Command -SubAction $SubAction) -ForegroundColor Yellow
+}
+
+function Get-ClaudeFixCommandHelpText {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Command,
+
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$SubAction = ''
+    )
+    $cmdMeta = Resolve-ClaudeFixHelpCommand -Name $Command
+    if ($null -eq $cmdMeta) {
+        return Get-ClaudeFixUsageText
+    }
+    $subMeta = Resolve-ClaudeFixHelpSubAction -CommandMeta $cmdMeta -SubAction $SubAction
+    $catalog = Get-ClaudeFixHelpCatalog
+
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    if ($null -ne $subMeta) {
+        $lines.Add(('claude-fix {0} {1} - {2}' -f $cmdMeta.Name, $subMeta.Name, $subMeta.Summary)) | Out-Null
+    }
+    else {
+        $lines.Add(('claude-fix {0} - {1}' -f $cmdMeta.Name, $cmdMeta.Summary)) | Out-Null
+    }
+
+    $lines.Add('') | Out-Null
+    $lines.Add('Usage:') | Out-Null
+    $usageList = if ($null -ne $subMeta) { @($subMeta.Usage) } else { @($cmdMeta.Usage) }
+    foreach ($u in $usageList) {
+        $lines.Add(('  {0}' -f $u)) | Out-Null
+    }
+
+    if ($null -eq $subMeta -and @($cmdMeta.Subcommands).Count -gt 0) {
+        $lines.Add('') | Out-Null
+        $lines.Add('Subcommands:') | Out-Null
+        foreach ($sub in @($cmdMeta.Subcommands)) {
+            $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $sub.Headline -Right $sub.Summary -Width 32)) | Out-Null
+        }
+    }
+
+    $selectedOpts = New-Object 'System.Collections.Generic.List[object]'
+    if ($null -ne $subMeta) {
+        $allowedFlags = @($subMeta.OptionFlags)
+        foreach ($opt in @($cmdMeta.Options)) {
+            $matched = $false
+            foreach ($f in @($opt.Flags)) {
+                if ($allowedFlags -contains $f) {
+                    $matched = $true
+                    break
+                }
+            }
+            if ($matched) {
+                $selectedOpts.Add($opt) | Out-Null
+            }
+        }
+    }
+    else {
+        foreach ($opt in @($cmdMeta.Options)) {
+            $selectedOpts.Add($opt) | Out-Null
+        }
+    }
+
+    if ($selectedOpts.Count -gt 0) {
+        $lines.Add('') | Out-Null
+        $lines.Add('Options:') | Out-Null
+        foreach ($opt in $selectedOpts) {
+            $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $opt.Syntax -Right $opt.Description -Width 26)) | Out-Null
+        }
+    }
+
+    $lines.Add('') | Out-Null
+    $lines.Add('Global Options:') | Out-Null
+    foreach ($gOpt in @($catalog.GlobalOptions)) {
+        if ([bool]$gOpt.Hidden) { continue }
+        if ((@($gOpt.Flags) -contains '--json') -and (-not [bool]$cmdMeta.SupportsJson)) { continue }
+        $gDesc = if (@($gOpt.Flags) -contains '--json') { 'Output structured JSON result' } else { $gOpt.Description }
+        $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $gOpt.Syntax -Right $gDesc -Width 24)) | Out-Null
+    }
+
+    $examples = if ($null -ne $subMeta) { @($subMeta.Examples) } else { @($cmdMeta.Examples) }
+    if ($examples.Count -gt 0) {
+        $lines.Add('') | Out-Null
+        $lines.Add('Examples:') | Out-Null
+        foreach ($ex in $examples) {
+            $lines.Add(('  {0}' -f $ex)) | Out-Null
+        }
+    }
+
+    if ($null -eq $subMeta -and @($cmdMeta.Subcommands).Count -gt 0) {
+        $lines.Add('') | Out-Null
+        $lines.Add(("Run 'claude-fix {0} <subcommand> --help' for subcommand details." -f $cmdMeta.Name)) | Out-Null
+    }
+
+    return ($lines.ToArray() -join [System.Environment]::NewLine)
+}
+
+function Find-ClaudeFixHelpTarget {
+    param(
+        [AllowNull()]
+        [string[]]$RawArgs = @()
+    )
+    $argList = @()
+    if ($null -ne $RawArgs) {
+        $argList = @($RawArgs)
+    }
+
+    $requested = $false
+    $firstPositional = ''
+    $valueFlagPattern = '^(--backup-path|-BackupPath|--distro-name|-DistroName|--base-distro|-BaseDistro|--rootfs|-Rootfs|--mount-name|-MountName|--install-root|-InstallRoot|--profiles-root|-ProfilesRoot|--color|-Color|--icon|-Icon|--label|-Label|--claude-config-dir|-ClaudeConfigDir|--user-data-dir|-UserDataDir|--source-dir|-SourceDir|--target-dir|-TargetDir|--cli-path|-CliPath|--start-menu-dir|-StartMenuDir|--desktop-dir|-DesktopDir)$'
+    $helpFlagPattern = '^(--help|-h|-\?|/\?|-Help)$'
+
+    for ($i = 0; $i -lt $argList.Count; $i++) {
+        $arg = $argList[$i]
+        if ($arg -eq '--') {
+            break
+        }
+        if ($arg -match $helpFlagPattern) {
+            $requested = $true
+            continue
+        }
+        if ($arg -match '^(--sandbox|-Sandbox)$') {
+            if (($i + 1) -lt $argList.Count) {
+                $nextArg = $argList[$i + 1]
+                if (($nextArg -notmatch $helpFlagPattern) -and (-not $nextArg.StartsWith('-')) -and (Test-ValidSandboxMode -Mode $nextArg)) {
+                    $i++
+                }
+            }
+            continue
+        }
+        if ($arg -match $valueFlagPattern) {
+            if (($i + 1) -lt $argList.Count -and ($argList[$i + 1] -notmatch $helpFlagPattern) -and ($argList[$i + 1] -ne '--')) {
+                $i++
+            }
+            continue
+        }
+        if ($arg.StartsWith('-') -and $arg.Length -gt 1) {
+            continue
+        }
+        if ([string]::IsNullOrWhiteSpace($firstPositional)) {
+            $firstPositional = $arg
+        }
+    }
+
+    return [pscustomobject]@{
+        Requested       = $requested
+        FirstPositional = $firstPositional
+    }
 }
 
 function ConvertFrom-CliArgumentList {
@@ -160,6 +1024,8 @@ function ConvertFrom-CliArgumentList {
         $argList = @($RawArgs)
     }
     $asJson = $false
+    $showHelp = $false
+    $endOfOptions = $false
     $installRoot = Join-Path $env:USERPROFILE '.claude-fix'
     $profilesRoot = Join-Path $env:APPDATA 'Claude-Profiles'
     $color = ''
@@ -204,7 +1070,17 @@ function ConvertFrom-CliArgumentList {
 
     for ($i = 0; $i -lt $argList.Count; $i++) {
         $arg = $argList[$i]
+        if ($endOfOptions) {
+            $positional.Add($arg) | Out-Null
+            continue
+        }
         switch -Regex ($arg) {
+            '^--$' {
+                $endOfOptions = $true
+            }
+            '^(--help|-h|-\?|/\?|-Help)$' {
+                $showHelp = $true
+            }
             '^(--json|-Json)$' {
                 $asJson = $true
             }
@@ -372,7 +1248,7 @@ function ConvertFrom-CliArgumentList {
                 $i++; $desktopDir = $argList[$i]
             }
             default {
-                if ($arg.StartsWith('--')) {
+                if ($arg.StartsWith('-') -and $arg.Length -gt 1) {
                     throw ("Unknown option: '{0}'" -f $arg)
                 }
                 $positional.Add($arg) | Out-Null
@@ -382,6 +1258,7 @@ function ConvertFrom-CliArgumentList {
 
     return [pscustomobject]@{
         AsJson              = $asJson
+        ShowHelp            = $showHelp
         InstallRoot         = $installRoot
         ProfilesRoot        = $profilesRoot
         Color               = $color
@@ -545,13 +1422,86 @@ function Invoke-ClaudeFixCli {
     }
     $normalizedCmd = if ([string]::IsNullOrWhiteSpace($SubCommand)) { 'help' } else { $SubCommand.Trim().ToLowerInvariant() }
 
-    if ($normalizedCmd -in @('help', '-h', '--help', '/?')) {
-        Write-Host (Get-ClaudeFixUsageText)
+    if ($normalizedCmd -in @('help', '-h', '--help', '-?', '/?')) {
+        $showAll = $false
+        $helpTopics = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($arg in $safeSubArgs) {
+            if ($arg -match '^(--all|-a|-All)$') {
+                $showAll = $true
+                continue
+            }
+            if ($arg -match '^(--help|-h|-\?|/\?|-Help)$') {
+                continue
+            }
+            if ($arg.StartsWith('-') -and $arg.Length -gt 1) {
+                Write-ClaudeFixError -Message ("Unknown option: '{0}'" -f $arg)
+                return 2
+            }
+            $helpTopics.Add($arg) | Out-Null
+        }
+
+        if ($showAll -and $helpTopics.Count -eq 0) {
+            Write-Host (Get-ClaudeFixUsageText -All)
+            return 0
+        }
+        if ($helpTopics.Count -eq 0) {
+            Write-Host (Get-ClaudeFixUsageText)
+            return 0
+        }
+        if ($helpTopics.Count -gt 2) {
+            Write-ClaudeFixCommandUsage -Command 'help'
+            return 2
+        }
+
+        $topicCmd = $helpTopics[0].Trim().ToLowerInvariant()
+        if ($topicCmd -eq 'help' -and $helpTopics.Count -eq 1) {
+            Write-Host (Get-ClaudeFixUsageText -All:$showAll)
+            return 0
+        }
+
+        $topicMeta = Resolve-ClaudeFixHelpCommand -Name $topicCmd
+        if ($null -eq $topicMeta) {
+            Write-ClaudeFixError -Message ("Unknown command: '{0}'. Run 'claude-fix help' for usage." -f $helpTopics[0])
+            return 2
+        }
+
+        if ($helpTopics.Count -eq 2) {
+            $subMeta = Resolve-ClaudeFixHelpSubAction -CommandMeta $topicMeta -SubAction $helpTopics[1]
+            if ($null -eq $subMeta) {
+                Write-ClaudeFixError -Message ("Unknown subcommand '{0}' for '{1}'. Run 'claude-fix {1} --help' for usage." -f $helpTopics[1], $topicMeta.Name)
+                return 2
+            }
+            Write-Host (Get-ClaudeFixCommandHelpText -Command $topicMeta.Name -SubAction $subMeta.Name)
+            return 0
+        }
+
+        Write-Host (Get-ClaudeFixCommandHelpText -Command $topicMeta.Name)
         return 0
     }
     if ($normalizedCmd -in @('version', '-v', '--version')) {
+        $verHelp = Find-ClaudeFixHelpTarget -RawArgs $safeSubArgs
+        if ($verHelp.Requested) {
+            Write-Host (Get-ClaudeFixCommandHelpText -Command 'version')
+            return 0
+        }
         Write-Host ('claude-fix-windows {0}' -f $script:ClaudeFixVersion)
         return 0
+    }
+
+    $knownCmdMeta = Resolve-ClaudeFixHelpCommand -Name $normalizedCmd
+    if ($null -ne $knownCmdMeta) {
+        $helpTarget = Find-ClaudeFixHelpTarget -RawArgs $safeSubArgs
+        if ($helpTarget.Requested) {
+            $matchedSubAction = ''
+            if (-not [string]::IsNullOrWhiteSpace($helpTarget.FirstPositional) -and @($knownCmdMeta.Subcommands).Count -gt 0) {
+                $subMeta = Resolve-ClaudeFixHelpSubAction -CommandMeta $knownCmdMeta -SubAction $helpTarget.FirstPositional
+                if ($null -ne $subMeta) {
+                    $matchedSubAction = [string]$subMeta.Name
+                }
+            }
+            Write-Host (Get-ClaudeFixCommandHelpText -Command $knownCmdMeta.Name -SubAction $matchedSubAction)
+            return 0
+        }
     }
 
     $opts = $null
@@ -572,7 +1522,7 @@ function Invoke-ClaudeFixCli {
                     Write-ClaudeFixError -Message ("Invalid --sandbox value '{0}'. Expected 'none' or 'wsl2' (or omit the value for 'wsl2')." -f $opts.Positional[0])
                 }
                 else {
-                    Write-Host 'Usage: claude-fix setup [--sandbox [wsl2|none]] [--no-desktop]' -ForegroundColor Yellow
+                    Write-ClaudeFixCommandUsage -Command 'setup'
                 }
                 return 2
             }
@@ -597,7 +1547,7 @@ function Invoke-ClaudeFixCli {
 
         'create' {
             if ($opts.Positional.Count -eq 0) {
-                Write-Host 'Usage: claude-fix create <Name...> [--sandbox [wsl2|none]] [--color <#Hex>] [--claude-config-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'create'
                 return 2
             }
             if ($opts.Positional.Count -gt 1 -and (
@@ -691,7 +1641,7 @@ function Invoke-ClaudeFixCli {
 
         { $_ -in @('launch', 'open') } {
             if ($opts.Positional.Count -gt 1) {
-                Write-Host 'Usage: claude-fix launch [Profile] [--rebuild]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'launch'
                 return 2
             }
 
@@ -723,7 +1673,7 @@ function Invoke-ClaudeFixCli {
 
         'icon' {
             if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
-                Write-Host 'Usage: claude-fix icon <Profile> [<ImageOrIcoPath>] [--default] [--color <#Hex>] [--label <Char>] [--rebuild] [--no-desktop]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'icon'
                 return 2
             }
 
@@ -764,7 +1714,7 @@ function Invoke-ClaudeFixCli {
 
         'remove' {
             if ($opts.Positional.Count -ne 1) {
-                Write-Host 'Usage: claude-fix remove <Name> [--purge-data]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'remove'
                 return 2
             }
 
@@ -794,7 +1744,7 @@ function Invoke-ClaudeFixCli {
 
         'rename' {
             if ($opts.Positional.Count -ne 2) {
-                Write-Host 'Usage: claude-fix rename <Profile> <NewName> [--keep-data-dir] [--keep-icon] [--color <#Hex>] [--icon <Path>] [--label <Char>] [--no-desktop] [--cli-path <Path>]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'rename'
                 return 2
             }
 
@@ -849,7 +1799,7 @@ function Invoke-ClaudeFixCli {
 
         'import-default' {
             if ($opts.Positional.Count -ne 1) {
-                Write-Host 'Usage: claude-fix import-default <Name> [--color <#Hex>] [--isolate-localappdata] [--no-desktop] [--source-dir <Path>]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'import-default'
                 return 2
             }
 
@@ -889,7 +1839,7 @@ function Invoke-ClaudeFixCli {
             $exportOutput = ''
             if ($opts.UseDefault) {
                 if ($opts.Positional.Count -gt 1) {
-                    Write-Host 'Usage: claude-fix export --default [OutputZipPath] [--include-cache] [--source-dir <Path>] [--force]' -ForegroundColor Yellow
+                    Write-ClaudeFixCommandUsage -Command 'export'
                     return 2
                 }
                 if ($opts.Positional.Count -eq 1) {
@@ -898,7 +1848,7 @@ function Invoke-ClaudeFixCli {
             }
             else {
                 if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
-                    Write-Host 'Usage: claude-fix export <Profile|--default> [OutputZipPath] [--include-cache] [--include-claude-config] [--source-dir <Path>] [--force]' -ForegroundColor Yellow
+                    Write-ClaudeFixCommandUsage -Command 'export'
                     return 2
                 }
                 $exportName = $opts.Positional[0]
@@ -950,7 +1900,7 @@ function Invoke-ClaudeFixCli {
 
             if ($opts.UseDefault) {
                 if ($opts.Positional.Count -ne 1) {
-                    Write-Host 'Usage: claude-fix import <ZipPath> --default [--target-dir <Path>] [--replace] [--backup] [--backup-path <Path>]' -ForegroundColor Yellow
+                    Write-ClaudeFixCommandUsage -Command 'import'
                     return 2
                 }
                 if (
@@ -997,7 +1947,7 @@ function Invoke-ClaudeFixCli {
             }
             else {
                 if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
-                    Write-Host 'Usage: claude-fix import <ZipPath> [Name] [--replace] [--backup] [--backup-path <Path>] [--color <#Hex>] [--icon <Path>] [--label <Char>] [--claude-config-dir <Path>] [--user-data-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
+                    Write-ClaudeFixCommandUsage -Command 'import'
                     return 2
                 }
                 if (-not [string]::IsNullOrWhiteSpace($opts.TargetDir)) {
@@ -1217,7 +2167,7 @@ function Invoke-ClaudeFixCli {
                         return 0
                     }
                     default {
-                        Write-Host 'Usage: claude-fix oauth-router <on|off|status> [--open-default-apps] [--force-restore]' -ForegroundColor Yellow
+                        Write-ClaudeFixCommandUsage -Command 'oauth-router'
                         return 2
                     }
                 }
@@ -1291,12 +2241,12 @@ function Invoke-ClaudeFixCli {
                     }
                     'autostart' {
                         if ($opts.Positional.Count -lt 2) {
-                            Write-Host 'Usage: claude-fix tray autostart <on|off>' -ForegroundColor Yellow
+                            Write-ClaudeFixCommandUsage -Command 'tray' -SubAction 'autostart'
                             return 2
                         }
                         $mode = $opts.Positional[1].Trim().ToLowerInvariant()
                         if ($mode -notin @('on', 'off')) {
-                            Write-Host 'Usage: claude-fix tray autostart <on|off>' -ForegroundColor Yellow
+                            Write-ClaudeFixCommandUsage -Command 'tray' -SubAction 'autostart'
                             return 2
                         }
                         $res = Set-ClaudeFixTrayAutostart `
@@ -1319,7 +2269,7 @@ function Invoke-ClaudeFixCli {
                         return 0
                     }
                     default {
-                        Write-Host 'Usage: claude-fix tray <start|stop|status|autostart <on|off>> [--rebuild] [--keep-in-taskbar|--no-keep-in-taskbar]' -ForegroundColor Yellow
+                        Write-ClaudeFixCommandUsage -Command 'tray'
                         return 2
                     }
                 }
@@ -1331,7 +2281,7 @@ function Invoke-ClaudeFixCli {
         }
         'sandbox' {
             if ($opts.Positional.Count -eq 0) {
-                Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|reset-notice|remove> [options]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'sandbox'
                 return 2
             }
             $sbAction = $opts.Positional[0].Trim().ToLowerInvariant()
@@ -1497,7 +2447,7 @@ function Invoke-ClaudeFixCli {
                     }
                     'mount' {
                         if ($opts.Positional.Count -lt 2) {
-                            Write-Host 'Usage: claude-fix sandbox mount <HostFolderPath> [--mount-name <Name>] [--read-only]' -ForegroundColor Yellow
+                            Write-ClaudeFixCommandUsage -Command 'sandbox' -SubAction 'mount'
                             return 2
                         }
                         $entry = Mount-ClaudeFixWslFolder `
@@ -1516,7 +2466,7 @@ function Invoke-ClaudeFixCli {
                     }
                     'unmount' {
                         if ($opts.Positional.Count -lt 2) {
-                            Write-Host 'Usage: claude-fix sandbox unmount <MountName|HostPath|GuestPath>' -ForegroundColor Yellow
+                            Write-ClaudeFixCommandUsage -Command 'sandbox' -SubAction 'unmount'
                             return 2
                         }
                         $res = Dismount-ClaudeFixWslFolder `
@@ -1557,7 +2507,7 @@ function Invoke-ClaudeFixCli {
                         return 0
                     }
                     default {
-                        Write-Host 'Usage: claude-fix sandbox <init|list|status|install-wsl|update|mount|unmount|reset-notice|remove> [options]' -ForegroundColor Yellow
+                        Write-ClaudeFixCommandUsage -Command 'sandbox'
                         return 2
                     }
                 }
@@ -1569,7 +2519,7 @@ function Invoke-ClaudeFixCli {
         }
         'config-dir' {
             if ($opts.Positional.Count -ne 2) {
-                Write-Host 'Usage: claude-fix config-dir <Profile> <Path|default> [--cli-path <Path>]' -ForegroundColor Yellow
+                Write-ClaudeFixCommandUsage -Command 'config-dir'
                 return 2
             }
 
