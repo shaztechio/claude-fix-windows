@@ -9,7 +9,7 @@
 
 | Feature | macOS (`sarhej/claude-fix`) | Windows (`claude-fix-windows`) |
 | :--- | :--- | :--- |
-| **Installation & dependencies** | Homebrew (`brew install`) or `curl \| bash` | One-line SHA256-verified PowerShell (`irm \| iex`), double-click `setup.cmd`, or `install.ps1` + guided `claude-fix setup` (`--sandbox wsl2`)<br>**Zero external dependencies** (native PowerShell + inbox `.NET Framework 4.x`) |
+| **Installation & dependencies** | Homebrew (`brew install`) or `curl \| bash` | One-line SHA256-verified PowerShell (`irm \| iex`), double-click `setup.cmd`, or `install.ps1` + guided `claude-fix setup` (`--sandbox`)<br>**Zero external dependencies** (native PowerShell + inbox `.NET Framework 4.x`) |
 | **Profile launchers** | AppleScript `.app` bundles in `~/Applications` (optional Desktop copies) | Silent compiled C# WinExe launchers (`claude-<slug>.exe`) + Start Menu / Desktop `.lnk` shortcuts<br>Also launchable via `claude-fix launch [Name]` or the interactive **`Claude Profile Picker`** (`[WSL2]` badges, live status, right-click *Quit* / *Claude Code CLI*) |
 | **Taskbar / Dock separation** | Separate Dock icons + programmatic `--dock` pinning | Separate taskbar buttons (`AppUserModelID` + `RelaunchIconResource` + `WM_SETICON`) with manual **Pin to taskbar** per profile for **both native and WSL2/WSLg windows** *(Windows restricts programmatic pinning)* |
 | **Custom icons** | Generated `.app` icons | `claude-fix icon` supports colored letter badges (`--color`, `--label`), `.ico`/`.png`/`.jpg`/`.bmp`/`.exe`, or official Claude icon (`--default`), replacing WSLg's Linux penguin icon, updating running WSL2 windows live, and refreshing pinned taskbar shortcuts |

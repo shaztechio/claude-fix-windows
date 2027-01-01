@@ -448,6 +448,62 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $cleanOpts.PurgeData | Should -BeTrue
     }
 
+    It 'defaults bare --sandbox to wsl2, supports explicit modes, and validates setup arguments' {
+        $omitted = ConvertFrom-CliArgumentList -RawArgs @('Work')
+        $omitted.SandboxMode | Should -Be ''
+        $omitted.Positional | Should -Be @('Work')
+
+        $bareLong = ConvertFrom-CliArgumentList -RawArgs @('--sandbox')
+        $bareLong.SandboxMode | Should -Be 'wsl2'
+        @($bareLong.Positional).Count | Should -Be 0
+
+        $bareShort = ConvertFrom-CliArgumentList -RawArgs @('-Sandbox')
+        $bareShort.SandboxMode | Should -Be 'wsl2'
+        @($bareShort.Positional).Count | Should -Be 0
+
+        $beforeFlag = ConvertFrom-CliArgumentList -RawArgs @('--sandbox', '--no-desktop')
+        $beforeFlag.SandboxMode | Should -Be 'wsl2'
+        $beforeFlag.NoDesktop | Should -BeTrue
+        @($beforeFlag.Positional).Count | Should -Be 0
+
+        $beforePositional = ConvertFrom-CliArgumentList -RawArgs @('--sandbox', 'Work', 'Personal')
+        $beforePositional.SandboxMode | Should -Be 'wsl2'
+        $beforePositional.Positional | Should -Be @('Work', 'Personal')
+
+        $afterPositional = ConvertFrom-CliArgumentList -RawArgs @('Work', '--sandbox')
+        $afterPositional.SandboxMode | Should -Be 'wsl2'
+        $afterPositional.Positional | Should -Be @('Work')
+
+        $explicitWsl = ConvertFrom-CliArgumentList -RawArgs @('--sandbox', 'wsl2', 'Work')
+        $explicitWsl.SandboxMode | Should -Be 'wsl2'
+        $explicitWsl.Positional | Should -Be @('Work')
+
+        $explicitWslUpper = ConvertFrom-CliArgumentList -RawArgs @('--sandbox', 'WSL2')
+        $explicitWslUpper.SandboxMode | Should -Be 'wsl2'
+        @($explicitWslUpper.Positional).Count | Should -Be 0
+
+        $explicitNone = ConvertFrom-CliArgumentList -RawArgs @('Work', '--sandbox', 'none')
+        $explicitNone.SandboxMode | Should -Be 'none'
+        $explicitNone.Positional | Should -Be @('Work')
+
+        $equalsWsl = ConvertFrom-CliArgumentList -RawArgs @('--sandbox=wsl2', 'Work')
+        $equalsWsl.SandboxMode | Should -Be 'wsl2'
+        $equalsWsl.Positional | Should -Be @('Work')
+
+        $equalsNone = ConvertFrom-CliArgumentList -RawArgs @('--sandbox=none')
+        $equalsNone.SandboxMode | Should -Be 'none'
+
+        { ConvertFrom-CliArgumentList -RawArgs @('--sandbox=docker') } | Should -Throw '*Invalid --sandbox value*'
+        { ConvertFrom-CliArgumentList -RawArgs @('--sandbox=') } | Should -Throw '*Invalid --sandbox value*'
+        { ConvertFrom-CliArgumentList -RawArgs @('--sandbox', '') } | Should -Throw '*Invalid --sandbox value*'
+
+        $badSetupModeCode = Invoke-ClaudeFixCli -SubCommand 'setup' -SubArgs @('--sandbox', 'docker') -RegistrySoftwareRoot $script:RegSoftwareRoot
+        $badSetupModeCode | Should -Be 2
+
+        $badSetupArgCode = Invoke-ClaudeFixCli -SubCommand 'setup' -SubArgs @('unexpected') -RegistrySoftwareRoot $script:RegSoftwareRoot
+        $badSetupArgCode | Should -Be 2
+    }
+
     It 'preserves InstallRoot\sandbox during uninstall unless -PurgeSandbox is passed and validates distro name' {
         $uninstallScript = Join-Path $script:RepoRoot 'uninstall.ps1'
         . $uninstallScript

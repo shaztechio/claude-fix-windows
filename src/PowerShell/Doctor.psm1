@@ -525,7 +525,7 @@ function Invoke-ClaudeFixDoctor {
         $checks.Add((ConvertTo-DoctorCheckResult `
                     -Name 'WSL2 Sandbox' `
                     -Status 'Pass' `
-                    -Message 'Not initialized (optional; run "claude-fix setup --sandbox wsl2" or "claude-fix sandbox init" to isolate Claude Desktop in WSL2).')) | Out-Null
+                    -Message 'Not initialized (optional; run "claude-fix setup --sandbox" or "claude-fix sandbox init" to isolate Claude Desktop in WSL2).')) | Out-Null
     }
 
     $passed = @($checks | Where-Object { $_.Status -eq 'Pass' }).Count

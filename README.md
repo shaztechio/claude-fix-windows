@@ -131,11 +131,11 @@ claude-fix import "C:\Backups\work.zip" --default --replace --backup
 claude-fix sandbox install-wsl
 
 # Guided WSL2 sandbox setup or manual init
-claude-fix setup --sandbox wsl2
+claude-fix setup --sandbox
 claude-fix sandbox init
 
 # Create and manage sandboxed profiles
-claude-fix create Work --sandbox wsl2
+claude-fix create Work --sandbox
 claude-fix sandbox list
 claude-fix sandbox status --probe
 claude-fix sandbox update
@@ -209,7 +209,7 @@ claude-fix config-dir Work default
 - **Locked-down Linux VM:** Runs official Linux Claude Desktop inside an isolated **WSL2 + WSLg** VM (`automount=false`, `interop=false`, non-root user, NAT networking)—free on **Windows 10/11 Home & Pro**.
 - **Native Windows feel:** Native Windows windows, per-profile taskbar icons & pinning (replacing WSLg's generic Linux penguin icon), and seamless host-browser sign-in.
 - **Quick setup:**
-  - **WSL2 already installed:** `claude-fix setup --sandbox wsl2`
+  - **WSL2 already installed:** `claude-fix setup --sandbox`
   - **Need WSL2 installed:** `claude-fix sandbox install-wsl` (one-time Admin install + reboot)
   - **No WSL2 / no admin rights:** Standard native mode (`claude-fix setup`) works with zero admin privileges.
 

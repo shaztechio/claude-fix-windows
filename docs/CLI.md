@@ -11,8 +11,8 @@ Complete command reference for `claude-fix`.
 
 | Command | Description | Options / Flags |
 | :--- | :--- | :--- |
-| `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` router) | `--sandbox wsl2` |
-| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu / Desktop shortcuts | `--sandbox <none\|wsl2>`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop` |
+| `claude-fix setup` | Guided interactive setup (import/create profiles + enable `claude://` router) | `--sandbox [wsl2\|none]`, `--no-desktop` |
+| `claude-fix create <Name...>` | Create isolated profile(s) with custom icons and Start Menu / Desktop shortcuts | `--sandbox [wsl2\|none]`, `--color`, `--icon`, `--label`, `--claude-config-dir`, `--user-data-dir`, `--isolate-localappdata`, `--no-desktop` |
 | `claude-fix import-default <Name>` | Copy existing default Claude Desktop profile into an isolated profile (original untouched) | `--color`, `--icon`, `--label`, `--no-desktop` |
 | `claude-fix launch [Name]` | Open the interactive **Claude Profile Picker** (no args), or launch a profile directly *(alias: `open`)* | `--rebuild` |
 | `claude-fix rename <Name> <NewName>` | Rename a profile, update shortcuts/launcher/shims, and move its default data folder | `--keep-data-dir`, `--keep-icon`, `--color`, `--icon`, `--label`, `--no-desktop`, `--json` |
