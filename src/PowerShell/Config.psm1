@@ -769,8 +769,8 @@ function ConvertTo-NormalizedSandboxObject {
         Write-Warning ("Ignoring invalid or non-claude-fix sandbox distro name '{0}' in configuration; using 'claude-fix-sandbox'." -f $distro)
         $distro = 'claude-fix-sandbox'
     }
-    if ($wslUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$') {
-        Write-Warning ("Ignoring invalid sandbox Linux username '{0}' in configuration; using 'claude'." -f $wslUser)
+    if ($wslUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or [string]::Equals($wslUser, 'root', [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Warning ("Ignoring invalid or privileged sandbox Linux username '{0}' in configuration; using 'claude'." -f $wslUser)
         $wslUser = 'claude'
     }
 

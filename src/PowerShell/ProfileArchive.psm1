@@ -966,8 +966,18 @@ function Export-ClaudeFixProfile {
                 $sourceLocalAppDataDir = $candLocal
             }
         }
-        if (-not [string]::IsNullOrWhiteSpace([string]$profileObj.iconPath) -and (Test-Path -LiteralPath ([string]$profileObj.iconPath) -PathType Leaf)) {
-            $sourceIconPath = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath([string]$profileObj.iconPath))
+        if (-not [string]::IsNullOrWhiteSpace([string]$profileObj.iconPath)) {
+            $candIcon = [string]$profileObj.iconPath
+            if (
+                (Test-Path -LiteralPath $candIcon -PathType Leaf) -and
+                (Test-PathWithinDirectory -Path $candIcon -BaseDirectory $paths.LaunchersDir) -and
+                [string]::Equals(([System.IO.Path]::GetExtension($candIcon)), '.ico', [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
+                $icoItem = Get-Item -LiteralPath $candIcon -Force -ErrorAction SilentlyContinue
+                if ($null -ne $icoItem -and (($icoItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                    $sourceIconPath = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($candIcon))
+                }
+            }
         }
         if ($IncludeClaudeConfig) {
             if ([string]::IsNullOrWhiteSpace([string]$profileObj.claudeConfigDir)) {
@@ -1530,6 +1540,7 @@ function Import-ClaudeFixProfile {
                 -DesktopDir $DesktopDir `
                 -CustomIconPath $effectiveIconPath `
                 -IconLabel $IconLabel `
+                -ExpectedLaunchersDir $paths.LaunchersDir `
                 -KeepExistingIcon:$keepExistingIcon `
                 -NoDesktop:$NoDesktop
 
@@ -1581,6 +1592,7 @@ function Import-ClaudeFixProfile {
                 -DesktopDir $DesktopDir `
                 -CustomIconPath $effectiveIconPath `
                 -IconLabel $IconLabel `
+                -ExpectedLaunchersDir $paths.LaunchersDir `
                 -NoDesktop:$NoDesktop
 
             Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath

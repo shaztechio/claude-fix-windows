@@ -129,6 +129,9 @@ Describe 'install-web.ps1 input validation and safe archive extraction (SEC-10)'
     It 'Validates repository slug and semantic version tag formats' {
         Test-ValidReleaseRepository -Repo 'shaztechio/claude-fix-windows' | Should -BeTrue
         Test-ValidReleaseRepository -Repo '../evil/repo' | Should -BeFalse
+        Test-ValidReleaseRepository -Repo '../..' | Should -BeFalse
+        Test-ValidReleaseRepository -Repo 'owner/..' | Should -BeFalse
+        Test-ValidReleaseRepository -Repo './repo' | Should -BeFalse
         Test-ValidReleaseRepository -Repo 'owner/repo?foo=bar' | Should -BeFalse
         Test-ValidReleaseRepository -Repo 'owner/repo/extra' | Should -BeFalse
 

@@ -366,10 +366,23 @@ function Invoke-BuildProfileArtifact {
 
         [string]$IconLabel = '',
 
+        [string]$ExpectedLaunchersDir = '',
+
         [switch]$KeepExistingIcon,
 
         [switch]$NoDesktop
     )
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedLaunchersDir)) {
+        $candLauncher = [string]$ProfileObject.launcherExePath
+        if (-not (Test-SafeManagedLauncherArtifact -ArtifactPath $candLauncher -LaunchersDir $ExpectedLaunchersDir -AllowedExtensions @('.exe'))) {
+            throw ("Refusing to build launcher outside managed launchers directory '{0}': '{1}'." -f $ExpectedLaunchersDir, $candLauncher)
+        }
+        $candIcon = if ($ProfileObject.PSObject.Properties['iconPath']) { [string]$ProfileObject.iconPath } else { '' }
+        if (-not [string]::IsNullOrWhiteSpace($candIcon) -and -not (Test-SafeManagedLauncherArtifact -ArtifactPath $candIcon -LaunchersDir $ExpectedLaunchersDir -AllowedExtensions @('.ico'))) {
+            throw ("Refusing to write profile icon outside managed launchers directory '{0}': '{1}'." -f $ExpectedLaunchersDir, $candIcon)
+        }
+    }
+
     $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
     $launcherProgram = Join-Path $CSharpSourceRoot 'Launcher\Program.cs'
     $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
@@ -942,6 +955,7 @@ function Set-ClaudeFixProfileIcon {
         -DesktopDir $DesktopDir `
         -CustomIconPath $SourceIconPath `
         -IconLabel $Label `
+        -ExpectedLaunchersDir $paths.LaunchersDir `
         -KeepExistingIcon:$keepExisting `
         -NoDesktop:$NoDesktop
 
@@ -995,7 +1009,12 @@ function Start-ClaudeFixProfile {
         $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
         $launcherSources = @($sharedSources) + @($launcherProgram)
         if (-not (Test-CompiledBinaryUpToDate -BinaryPath $launcherExe -SourceFiles $launcherSources)) {
-            $icoPath = if ($profileObj.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$profileObj.iconPath) -and (Test-Path -LiteralPath ([string]$profileObj.iconPath) -PathType Leaf)) {
+            $icoPath = if (
+                $profileObj.PSObject.Properties['iconPath'] -and
+                -not [string]::IsNullOrWhiteSpace([string]$profileObj.iconPath) -and
+                (Test-Path -LiteralPath ([string]$profileObj.iconPath) -PathType Leaf) -and
+                (Test-SafeManagedLauncherArtifact -ArtifactPath ([string]$profileObj.iconPath) -LaunchersDir $paths.LaunchersDir -AllowedExtensions @('.ico'))
+            ) {
                 [string]$profileObj.iconPath
             }
             else {
@@ -1362,7 +1381,11 @@ function Rename-ClaudeFixManagedProfile {
     $effectiveCustomIconPath = ''
     $effectiveIconLabel = $IconLabel
     $iconPreserved = $false
-    $oldIconExists = (-not [string]::IsNullOrWhiteSpace($oldIconPath)) -and (Test-Path -LiteralPath $oldIconPath -PathType Leaf)
+    $oldIconExists = (
+        -not [string]::IsNullOrWhiteSpace($oldIconPath) -and
+        (Test-Path -LiteralPath $oldIconPath -PathType Leaf) -and
+        (Test-SafeManagedLauncherArtifact -ArtifactPath $oldIconPath -LaunchersDir $paths.LaunchersDir -AllowedExtensions @('.ico'))
+    )
 
     if ($hasIconPath) {
         $effectiveCustomIconPath = $IconPath
@@ -1455,6 +1478,7 @@ function Rename-ClaudeFixManagedProfile {
             -DesktopDir $DesktopDir `
             -CustomIconPath $effectiveCustomIconPath `
             -IconLabel $effectiveIconLabel `
+            -ExpectedLaunchersDir $paths.LaunchersDir `
             -NoDesktop:(-not $createDesktopShortcut)
 
         Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath

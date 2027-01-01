@@ -103,7 +103,15 @@ function Test-ValidReleaseRepository {
     if ([string]::IsNullOrWhiteSpace($Repo)) {
         return $false
     }
-    return ($Repo -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+    if ($Repo -notmatch '^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$') {
+        return $false
+    }
+    $owner = $Matches[1]
+    $name = $Matches[2]
+    if ($owner -match '^\.+$' -or $name -match '^\.+$') {
+        return $false
+    }
+    return $true
 }
 
 function Test-ValidReleaseTag {

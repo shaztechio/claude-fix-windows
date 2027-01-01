@@ -350,3 +350,66 @@ All forward-looking security controls tracked for [PLAN.md](PLAN.md) Phases 1–
 - **Remediation:**
   - Set `persist-credentials: false` on all `actions/checkout` steps in `ci.yml` and `release.yml` so `GITHUB_TOKEN` is not persisted in `.git/config` during subsequent build/lint/test steps.
   - Added explicit top-level `permissions: {}` to `security-review.yml` and `security-review-advanced.yml` so permissions are granted solely at the job level.
+
+---
+
+## Automated Security Review — Gemini (2027-01-01)
+
+- **Review Date:** 2027-01-01
+- **Reviewed Baseline:** `main` @ `1e8fc2a`
+- **Full Report:** [`security-reviews/20270101-0728-gemini.md`](security-reviews/20270101-0728-gemini.md)
+- **Hardening Resolution:** PR [#66](https://github.com/shaztechio/claude-fix-windows/pull/66)
+
+### High Severity (Resolved)
+
+#### SEC-30 — Privileged `root` username accepted in WSL2 sandbox configuration and mount validators (`SEC-R1`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Config.psm1`](src/PowerShell/Config.psm1) (`ConvertTo-NormalizedSandboxObject`), [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Test-ValidSandboxLinuxUser`, `Dismount-ClaudeFixWslFolder`), [`src/CSharp/Shared/ConfigModels.cs`](src/CSharp/Shared/ConfigModels.cs) (`JsonStore.IsValidLinuxUserName`), [`scripts/spike-wsl2.ps1`](scripts/spike-wsl2.ps1) (`Format-WslLaunchArgumentList`, `Get-HardenedWslConfContent`)
+- **Remediation:**
+  - Rejected `root` (case-insensitively) across all sandbox Linux username validators (normalizing back to `claude` in `Config.psm1`) and restricted `Dismount-ClaudeFixWslFolder` to the validated non-root configured user's `/home/<user>/workspace/<name>` path.
+
+#### SEC-31 — WSL2 host-browser `https://` URL bridge permits RFC 1918, CGNAT, ULA, and multicast IP literals (`SEC-R2`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/CSharp/Shared/ProcessLauncher.cs`](src/CSharp/Shared/ProcessLauncher.cs) (`IsValidExternalHttpsUrl`, `IsNonPublicAddress`, `IsNonPublicIpv4Bytes`)
+- **Remediation:**
+  - Replaced `IsLocalOrLinkLocalAddress` with `IsNonPublicAddress` / `IsNonPublicIpv4Bytes` to reject RFC 1918 private ranges (`10/8`, `172.16/12` including the WSL2 host vEthernet adapter, `192.168/16`), CGNAT (`100.64/10`), multicast/reserved IPv4, IPv6 ULA (`fc00::/7`) and multicast (`ff00::/8`), IPv4-mapped/compatible IPv6 equivalents, and `localhost.localdomain`/`ip6-localhost`/`ip6-loopback`.
+
+### Medium Severity (Resolved)
+
+#### SEC-32 — Unvalidated `launcherExePath` and `iconPath` from `config.json` across write, export, and C# load paths (`SEC-R3`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/Profiles.psm1`](src/PowerShell/Profiles.psm1), [`src/PowerShell/ProfileArchive.psm1`](src/PowerShell/ProfileArchive.psm1), [`install.ps1`](install.ps1), [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1), [`src/CSharp/Shared/TaskbarIdentity.cs`](src/CSharp/Shared/TaskbarIdentity.cs), [`src/CSharp/SharedUi/PickerForm.cs`](src/CSharp/SharedUi/PickerForm.cs), [`src/CSharp/Tray/Program.cs`](src/CSharp/Tray/Program.cs), [`src/CSharp/Launcher/Program.cs`](src/CSharp/Launcher/Program.cs)
+- **Remediation:**
+  - Added `-ExpectedLaunchersDir` confinement in `Invoke-BuildProfileArtifact` via `Test-SafeManagedLauncherArtifact` for `Set-ClaudeFixProfileIcon`, `Rename-ClaudeFixManagedProfile`, and `Import-ClaudeFixProfile`; confined `iconPath` in `Start-ClaudeFixProfile`, `Export-ClaudeFixProfile`, `install.ps1`, and `Update-ClaudeFixWslSandbox`; and added `TaskbarIdentity.IsSafeLocalIconPath` (rejecting UNC/device paths, non-`.ico` extensions, and reparse points) across all C# icon loaders.
+
+#### SEC-33 — Incomplete host mount blocklist in `Test-SafeSandboxMountHostPath` (`SEC-R4`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Test-SafeSandboxMountHostPath`)
+- **Remediation:**
+  - Blocked mounting any parent directory containing a forbidden tree (`$normTree.StartsWith($normPrefix)`) and added host credential and native Claude LocalAppData directories (`%USERPROFILE%\.claude`, `.ssh`, `.aws`, `.gnupg`, `%LOCALAPPDATA%\Claude`, `%LOCALAPPDATA%\Claude-Data`, `%LOCALAPPDATA%\AnthropicClaude`) to `$forbiddenTrees`.
+
+#### SEC-34 — Guest TOCTOU symlink race during root `mount`/`umount` in `/home/<user>/workspace` (`SEC-R5`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Initialize-ClaudeFixWslSandbox`, `Mount-ClaudeFixWslFolder`, `Dismount-ClaudeFixWslFolder`)
+- **Remediation:**
+  - Set `/home/<user>/workspace` ownership to `root:root` (`0755`) and self-bind-mounted `$ws_dir` (`mount --bind "$ws_dir" "$ws_dir"`) before re-verifying symlink/canonical paths and running `mount -t drvfs` or `umount`/`rmdir`.
+
+### Low Severity (Resolved)
+
+#### SEC-35 — Path traversal segments accepted by `Test-ValidReleaseRepository` (`SEC-R6`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`install-web.ps1`](install-web.ps1) (`Test-ValidReleaseRepository`)
+- **Remediation:**
+  - Captured owner and repository segments separately and rejected dot-only segments (`^\.+$`) such as `.` and `..`.
+
+#### SEC-36 — `..` traversal/symlink targets in `Write-WslSandboxFile` and CR/LF injection in guest `xdg-open` (`SEC-R7`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/PowerShell/SandboxWsl.psm1`](src/PowerShell/SandboxWsl.psm1) (`Write-WslSandboxFile`, `Get-WslSandboxXdgOpenScriptContent`)
+- **Remediation:**
+  - Rejected `..` segments, `//`, and symlink targets (`[[ -L "$1" ]]`) in `Write-WslSandboxFile`, and rejected `[[:cntrl:][:space:]]` in bridged URLs inside guest `xdg-open`.
+
+#### SEC-37 — Pipe deadlock and unbounded stdout read in `ProfileDetector.RunWslCaptureQuick` (`SEC-R8`)
+- **Status:** `[x]` Resolved
+- **Locations:** [`src/CSharp/Shared/ProfileDetector.cs`](src/CSharp/Shared/ProfileDetector.cs) (`RunWslCaptureQuick`)
+- **Remediation:**
+  - Switched to asynchronous `BeginOutputReadLine()` / `BeginErrorReadLine()` with a 64 KB stdout capture cap and stderr draining before `WaitForExit(timeoutMs)`, killing timed-out probes cleanly.

@@ -160,13 +160,17 @@ namespace ClaudeFix.Shared
             if (string.IsNullOrWhiteSpace(normalizedHost) ||
                 string.Equals(normalizedHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
                 normalizedHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalizedHost, "localhost.localdomain", StringComparison.OrdinalIgnoreCase) ||
+                normalizedHost.EndsWith(".localhost.localdomain", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalizedHost, "ip6-localhost", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalizedHost, "ip6-loopback", StringComparison.OrdinalIgnoreCase) ||
                 normalizedHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
             IPAddress ip;
-            if (IPAddress.TryParse(normalizedHost, out ip) && IsLocalOrLinkLocalAddress(ip))
+            if (IPAddress.TryParse(normalizedHost, out ip) && IsNonPublicAddress(ip))
             {
                 return false;
             }
@@ -174,7 +178,42 @@ namespace ClaudeFix.Shared
             return true;
         }
 
-        private static bool IsLocalOrLinkLocalAddress(IPAddress ip)
+        private static bool IsNonPublicIpv4Bytes(byte b0, byte b1)
+        {
+            // 0.0.0.0/8 (unspecified), 10.0.0.0/8 (RFC 1918), 127.0.0.0/8 (loopback)
+            if (b0 == 0 || b0 == 10 || b0 == 127)
+            {
+                return true;
+            }
+            // 100.64.0.0/10 (CGNAT / RFC 6598)
+            if (b0 == 100 && (b1 & 0xC0) == 64)
+            {
+                return true;
+            }
+            // 169.254.0.0/16 (link-local / cloud metadata)
+            if (b0 == 169 && b1 == 254)
+            {
+                return true;
+            }
+            // 172.16.0.0/12 (RFC 1918, including WSL2 NAT host vEthernet adapter)
+            if (b0 == 172 && b1 >= 16 && b1 <= 31)
+            {
+                return true;
+            }
+            // 192.168.0.0/16 (RFC 1918)
+            if (b0 == 192 && b1 == 168)
+            {
+                return true;
+            }
+            // 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved / broadcast)
+            if (b0 >= 224)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsNonPublicAddress(IPAddress ip)
         {
             if (ip == null)
             {
@@ -190,41 +229,42 @@ namespace ClaudeFix.Shared
                 byte[] b = ip.GetAddressBytes();
                 if (b.Length == 4)
                 {
-                    if (b[0] == 127 || b[0] == 0)
-                    {
-                        return true;
-                    }
-                    if (b[0] == 169 && b[1] == 254)
-                    {
-                        return true;
-                    }
+                    return IsNonPublicIpv4Bytes(b[0], b[1]);
                 }
-                return false;
+                return true;
             }
 
             if (ip.AddressFamily == AddressFamily.InterNetworkV6)
             {
-                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal)
+                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast)
                 {
                     return true;
                 }
                 byte[] b = ip.GetAddressBytes();
                 if (b.Length == 16)
                 {
-                    bool isIpv4Mapped = true;
+                    // Unique Local Addresses (fc00::/7) and multicast (ff00::/8)
+                    if ((b[0] & 0xFE) == 0xFC || b[0] == 0xFF)
+                    {
+                        return true;
+                    }
+                    bool firstTenZero = true;
                     for (int i = 0; i < 10; i++)
                     {
                         if (b[i] != 0)
                         {
-                            isIpv4Mapped = false;
+                            firstTenZero = false;
                             break;
                         }
                     }
-                    if (isIpv4Mapped && b[10] == 0xFF && b[11] == 0xFF)
+                    if (firstTenZero)
                     {
-                        if (b[12] == 127 || b[12] == 0 || (b[12] == 169 && b[13] == 254))
+                        // IPv4-mapped (::ffff:0:0/96) and deprecated IPv4-compatible (::0:0/96)
+                        bool isIpv4Mapped = (b[10] == 0xFF && b[11] == 0xFF);
+                        bool isIpv4Compat = (b[10] == 0x00 && b[11] == 0x00);
+                        if (isIpv4Mapped || isIpv4Compat)
                         {
-                            return true;
+                            return IsNonPublicIpv4Bytes(b[12], b[13]);
                         }
                     }
                 }

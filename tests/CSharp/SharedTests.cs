@@ -500,6 +500,8 @@ namespace ClaudeFix.Tests
             AssertTrue(!JsonStore.IsValidSandboxDistroName("Ubuntu-24.04"), "Reject non-claude-fix distro");
             AssertTrue(!JsonStore.IsValidSandboxDistroName("claude-fix-bad;id"), "Reject metacharacters in distro");
             AssertTrue(JsonStore.IsValidLinuxUserName("claude"), "Valid linux user");
+            AssertTrue(!JsonStore.IsValidLinuxUserName("root"), "Reject privileged root linux user");
+            AssertTrue(!JsonStore.IsValidLinuxUserName("ROOT"), "Reject privileged ROOT linux user");
             AssertTrue(!JsonStore.IsValidLinuxUserName("root;id"), "Reject bad linux user");
 
             string tmpRoot = Path.Combine(Path.GetTempPath(), "cf-wsl-cfg-" + Guid.NewGuid().ToString("N"));
@@ -616,6 +618,18 @@ namespace ClaudeFix.Tests
             AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://[::ffff:127.0.0.1]/admin"), "Reject IPv4-mapped IPv6 loopback");
             AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://169.254.169.254/latest/meta-data/"), "Reject link-local metadata IP");
             AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://0.0.0.0/"), "Reject unspecified IPv4");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://10.0.0.1/admin"), "Reject RFC 1918 10/8");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://172.16.0.1:8443/"), "Reject RFC 1918 172.16/12 (WSL2 host vEthernet)");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://192.168.1.1/"), "Reject RFC 1918 192.168/16");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://100.64.0.1/"), "Reject CGNAT 100.64/10");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://224.0.0.1/"), "Reject IPv4 multicast");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://[fc00::1]/"), "Reject IPv6 ULA fc00::/7");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://[fd12:3456::1]/"), "Reject IPv6 ULA fd00::/8");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://[::ffff:192.168.1.1]/"), "Reject IPv4-mapped IPv6 RFC 1918");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://localhost.localdomain/"), "Reject localhost.localdomain");
+            AssertTrue(!ProcessLauncher.IsValidExternalHttpsUrl("https://ip6-localhost/"), "Reject ip6-localhost");
+            AssertTrue(!TaskbarIdentity.IsSafeLocalIconPath(@"\\attacker\share\evil.ico"), "Reject UNC icon path");
+            AssertTrue(!TaskbarIdentity.IsSafeLocalIconPath(@"C:\Windows\System32\cmd.exe"), "Reject non-.ico icon path");
             AssertTrue(ProcessLauncher.TryExtractOpenUrlFromBridgeLine("normal log line https://claude.ai") == null, "Ignore non-bridge stdout");
             AssertTrue(ProcessLauncher.TryExtractOpenUrlFromBridgeLine(ProcessLauncher.WslOpenUrlPrefix + "file:///etc/passwd") == null, "Reject non-HTTPS bridge line");
 

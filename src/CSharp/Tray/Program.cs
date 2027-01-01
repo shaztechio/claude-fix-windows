@@ -359,14 +359,14 @@ namespace ClaudeFix.Tray
 
         private Image LoadMenuIcon(ProfileConfig profile)
         {
-            if (profile == null || string.IsNullOrWhiteSpace(profile.IconPath) || !File.Exists(profile.IconPath))
+            if (profile == null || !TaskbarIdentity.IsSafeLocalIconPath(profile.IconPath))
             {
                 return null;
             }
 
             try
             {
-                using (Icon ico = new Icon(profile.IconPath, 16, 16))
+                using (Icon ico = new Icon(Path.GetFullPath(profile.IconPath), 16, 16))
                 {
                     Bitmap bmp = ico.ToBitmap();
                     _menuImages.Add(bmp);

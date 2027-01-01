@@ -105,6 +105,7 @@ namespace ClaudeFix.Shared
 
         private static string RunWslCaptureQuick(string wslExe, string arguments, int timeoutMs)
         {
+            const int MaxCapturedChars = 65536;
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = wslExe;
             psi.Arguments = arguments;
@@ -116,18 +117,58 @@ namespace ClaudeFix.Shared
 
             using (Process proc = new Process())
             {
+                object syncRoot = new object();
+                StringBuilder stdoutBuf = new StringBuilder();
                 proc.StartInfo = psi;
+                proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data == null)
+                    {
+                        return;
+                    }
+                    lock (syncRoot)
+                    {
+                        if (stdoutBuf.Length < MaxCapturedChars)
+                        {
+                            int remaining = MaxCapturedChars - stdoutBuf.Length;
+                            if (e.Data.Length + 1 <= remaining)
+                            {
+                                stdoutBuf.Append(e.Data).Append('\n');
+                            }
+                            else
+                            {
+                                stdoutBuf.Append(e.Data.Substring(0, remaining));
+                            }
+                        }
+                    }
+                };
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    // Drain stderr to prevent pipe-buffer deadlocks without retaining output.
+                };
+
                 if (!proc.Start())
                 {
                     return null;
                 }
-                string stdout = proc.StandardOutput.ReadToEnd();
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
                 if (!proc.WaitForExit(timeoutMs))
                 {
                     try { proc.Kill(); } catch { }
                     return null;
                 }
-                return proc.ExitCode == 0 ? stdout : null;
+                // Flush pending asynchronous OutputDataReceived callbacks after process exit.
+                proc.WaitForExit();
+                if (proc.ExitCode != 0)
+                {
+                    return null;
+                }
+                lock (syncRoot)
+                {
+                    return stdoutBuf.ToString();
+                }
             }
         }
 
