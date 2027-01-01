@@ -1741,7 +1741,7 @@ function Initialize-ClaudeFixWslSandbox {
         'chmod 700 /home/claude/.claude-profiles',
         (Get-WslSandboxGschemaCompileSnippet)
     ) -join "`n"
-    $userRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-ec', $setupUserCmd) -TimeoutMs 60000
+    $userRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput ($setupUserCmd + "`n") -TimeoutMs 60000
     if (-not $userRes.Success) {
         throw ("Failed creating non-root sandbox user: {0}" -f $userRes.StdErr)
     }
@@ -2003,7 +2003,7 @@ function Mount-ClaudeFixWslFolder {
         'fi',
         'mount -t drvfs "$host_path" "$guest_path" -o "$opts"'
     ) -join "`n"
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-ec', $mountScript, '_', $fullHost, $status.LinuxUser, $safeName, $readOnlyFlag) -TimeoutMs 30000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s', '--', $fullHost, $status.LinuxUser, $safeName, $readOnlyFlag) -StandardInput ($mountScript + "`n") -TimeoutMs 30000
     if (-not $res.Success) {
         throw ("Failed mounting '{0}' at '{1}': {2}" -f $fullHost, $guestPath, $res.StdErr)
     }
@@ -2104,7 +2104,7 @@ function Dismount-ClaudeFixWslFolder {
             'if mountpoint -q "$gp"; then umount "$gp"; fi',
             'if [[ ! -L "$gp" && -d "$gp" ]]; then rmdir "$gp" 2>/dev/null || true; fi'
         ) -join "`n"
-        $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-ec', $umountScript, '_', $targetGuest) -TimeoutMs 30000
+        $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s', '--', $targetGuest) -StandardInput ($umountScript + "`n") -TimeoutMs 30000
         if (-not $res.Success) {
             throw ("Failed unmounting '{0}': {1}" -f $targetGuest, $res.StdErr)
         }
