@@ -190,7 +190,7 @@ function Invoke-ClaudeFixSetup {
                         }
                         else {
                             $rebootRequired = $true
-                            Write-Host '  WSL2 still requires a Windows reboot to finish updating. Re-run "claude-fix setup --sandbox wsl2" after rebooting.' -ForegroundColor Yellow
+                            Write-Host '  WSL2 still requires a Windows reboot to finish updating. Re-run "claude-fix setup --sandbox" after rebooting.' -ForegroundColor Yellow
                             return [pscustomobject]@{
                                 ImportedProfile           = $importedProfile
                                 CreatedProfiles           = @($createdProfiles.ToArray())
@@ -217,7 +217,7 @@ function Invoke-ClaudeFixSetup {
                 }
                 else {
                     $abortedForWslPrerequisite = $true
-                    Write-Host 'Setup paused until WSL2 is ready. Re-run "claude-fix setup --sandbox wsl2" anytime.' -ForegroundColor Yellow
+                    Write-Host 'Setup paused until WSL2 is ready. Re-run "claude-fix setup --sandbox" anytime.' -ForegroundColor Yellow
                     return [pscustomobject]@{
                         ImportedProfile           = $importedProfile
                         CreatedProfiles           = @($createdProfiles.ToArray())
@@ -390,7 +390,7 @@ function Invoke-ClaudeFixSetup {
         Write-Host '  claude-fix sandbox status  Check WSL2 sandbox isolation & mounts'
     }
     else {
-        Write-Host '  claude-fix setup --sandbox wsl2  Run Claude Desktop inside an isolated WSL2 sandbox'
+        Write-Host '  claude-fix setup --sandbox  Run Claude Desktop inside an isolated WSL2 sandbox'
     }
     Write-Host '  claude-fix clean     Uninstall and restore Windows settings'
 

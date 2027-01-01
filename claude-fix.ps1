@@ -54,10 +54,10 @@ Usage:
 
 Available Commands:
   setup                   Guided interactive setup (import/create profiles + enable OAuth router)
-    --sandbox <none|wsl2>   Initialize WSL2 sandbox and create sandboxed profiles (default: none)
+    --sandbox [wsl2|none]   Initialize WSL2 sandbox and create sandboxed profiles (defaults to wsl2)
     --no-desktop            Skip creating Desktop .lnk shortcut(s)
   create <Name...>        Create isolated profile launcher(s), custom .ico badge, and shortcuts
-    --sandbox <none|wsl2>   Run profile natively (none) or isolated inside WSL2 sandbox (wsl2)
+    --sandbox [wsl2|none]   Run profile inside WSL2 sandbox (defaults to wsl2; omit or pass none for native)
     --color <#Hex>          Custom badge hex color (#RRGGBB; single profile only)
     --icon <Path>           Custom .ico/.png/.jpg/.bmp image file (single profile only)
     --label <Char>          Custom badge character for generated .ico (single profile only)
@@ -298,9 +298,30 @@ function ConvertFrom-CliArgumentList {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --mount-name requires a mount folder name.' }
                 $i++; $mountName = $argList[$i]
             }
+            '^(--sandbox|-Sandbox)=(.*)$' {
+                $eqVal = $Matches[2]
+                if ([string]::IsNullOrWhiteSpace($eqVal) -or -not (Test-ValidSandboxMode -Mode $eqVal)) {
+                    throw ("Invalid --sandbox value '{0}'. Expected 'none' or 'wsl2'." -f $eqVal)
+                }
+                $sandboxMode = $eqVal.Trim().ToLowerInvariant()
+            }
             '^(--sandbox|-Sandbox)$' {
-                if (($i + 1) -ge $argList.Count) { throw 'Option --sandbox requires a mode value (none or wsl2).' }
-                $i++; $sandboxMode = $argList[$i]
+                if (($i + 1) -lt $argList.Count) {
+                    $nextArg = $argList[$i + 1]
+                    if ([string]::IsNullOrWhiteSpace($nextArg)) {
+                        throw "Invalid --sandbox value ''. Expected 'none' or 'wsl2'."
+                    }
+                    elseif ((-not $nextArg.StartsWith('-')) -and (Test-ValidSandboxMode -Mode $nextArg)) {
+                        $i++
+                        $sandboxMode = $nextArg.Trim().ToLowerInvariant()
+                    }
+                    else {
+                        $sandboxMode = 'wsl2'
+                    }
+                }
+                else {
+                    $sandboxMode = 'wsl2'
+                }
             }
             '^(--install-root|-InstallRoot)$' {
                 if (($i + 1) -ge $argList.Count) { throw 'Option --install-root requires a path value.' }
@@ -546,6 +567,15 @@ function Invoke-ClaudeFixCli {
 
     switch ($normalizedCmd) {
         'setup' {
+            if ($opts.Positional.Count -gt 0) {
+                if (-not [string]::IsNullOrWhiteSpace($opts.SandboxMode)) {
+                    Write-ClaudeFixError -Message ("Invalid --sandbox value '{0}'. Expected 'none' or 'wsl2' (or omit the value for 'wsl2')." -f $opts.Positional[0])
+                }
+                else {
+                    Write-Host 'Usage: claude-fix setup [--sandbox [wsl2|none]] [--no-desktop]' -ForegroundColor Yellow
+                }
+                return 2
+            }
             try {
                 $setupSandbox = if ([string]::IsNullOrWhiteSpace($opts.SandboxMode)) { 'none' } else { $opts.SandboxMode.Trim().ToLowerInvariant() }
                 $null = Invoke-ClaudeFixSetup `
@@ -567,7 +597,7 @@ function Invoke-ClaudeFixCli {
 
         'create' {
             if ($opts.Positional.Count -eq 0) {
-                Write-Host 'Usage: claude-fix create <Name...> [--color <#Hex>] [--claude-config-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
+                Write-Host 'Usage: claude-fix create <Name...> [--sandbox [wsl2|none]] [--color <#Hex>] [--claude-config-dir <Path>] [--isolate-localappdata] [--no-desktop]' -ForegroundColor Yellow
                 return 2
             }
             if ($opts.Positional.Count -gt 1 -and (

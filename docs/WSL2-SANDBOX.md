@@ -189,7 +189,7 @@ Enabling `interop=true` would let Linux invoke Windows binaries (`cmd.exe`, `pow
    - Completes enabling Virtual Machine Platform and the WSL2 kernel.
 3. **Create your sandboxed profiles** *(normal non-admin PowerShell)*
    ```powershell
-   claude-fix setup --sandbox wsl2
+   claude-fix setup --sandbox
    ```
    - If WSL2 is missing or outdated, the wizard automatically detects it, offers to launch the elevated install/update, or lets you fall back to native Windows profiles.
 
@@ -216,11 +216,11 @@ Check readiness anytime with `claude-fix sandbox status` or `claude-fix doctor`.
 claude-fix sandbox install-wsl
 
 # Guided one-command setup (checks WSL2 + initializes sandbox + creates profiles + enables router)
-claude-fix setup --sandbox wsl2
+claude-fix setup --sandbox
 
 # Or step-by-step:
 claude-fix sandbox init                            # One-time distro + Linux Claude Desktop install
-claude-fix create Work Personal --sandbox wsl2     # Sandboxed profiles with shortcuts & custom icons
+claude-fix create Work Personal --sandbox          # Sandboxed profiles with shortcuts & custom icons
 claude-fix launch Work                             # Launch normally
 
 # Everyday maintenance & opt-in single-folder mounting

@@ -1145,7 +1145,7 @@ function Install-ClaudeFixWslPrerequisite {
                 ExitCode       = 0
                 RequiresReboot = $false
                 Readiness      = $readiness
-                Message        = ($readiness.Summary + ' Run "claude-fix sandbox init" or "claude-fix setup --sandbox wsl2" next.')
+                Message        = ($readiness.Summary + ' Run "claude-fix sandbox init" or "claude-fix setup --sandbox" next.')
             }
         }
         if (-not $readiness.CanBootstrap) {
@@ -1240,10 +1240,10 @@ function Install-ClaudeFixWslPrerequisite {
 
     $succeeded = ($exitCode -eq 0)
     $msg = if ($succeeded -and $resolvedAction -eq 'Install') {
-        'WSL2 installation finished. Please reboot Windows, then run "claude-fix setup --sandbox wsl2" (or "claude-fix sandbox init").'
+        'WSL2 installation finished. Please reboot Windows, then run "claude-fix setup --sandbox" (or "claude-fix sandbox init").'
     }
     elseif ($succeeded -and $resolvedAction -eq 'Update') {
-        'WSL2 update finished. You can now run "claude-fix setup --sandbox wsl2" (or "claude-fix sandbox init").'
+        'WSL2 update finished. You can now run "claude-fix setup --sandbox" (or "claude-fix sandbox init").'
     }
     else {
         ('Command "{0}" exited with code {1}. If WSL prompted for a reboot or Windows feature update, reboot Windows and re-run "claude-fix sandbox status".' -f $displayCmd, $exitCode)
