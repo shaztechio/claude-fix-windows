@@ -5,7 +5,7 @@ Complete command reference for `claude-fix`.
 - Installation & everyday examples: **[README.md](../README.md)**
 - WSL2 sandbox setup & architecture: **[docs/WSL2-SANDBOX.md](WSL2-SANDBOX.md)**
 
-> **Tip:** Run `claude-fix <command> --help` (or `claude-fix help <command> [subcommand]`) for detailed options and examples, or `claude-fix help --all` to print every command and flag at once.
+> **Tip:** Run `claude-fix <command> [subcommand] --help` (or `claude-fix help <command> [subcommand]`) for detailed options and examples, or `claude-fix help --all` to print every command and flag at once.
 
 ---
 

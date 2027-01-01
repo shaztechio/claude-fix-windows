@@ -146,7 +146,7 @@ claude-fix sandbox mount "C:\Projects\my-app"
 claude-fix sandbox unmount "C:\Projects\my-app"
 ```
 
-> Full list of commands, subcommands, and flags: **[docs/CLI.md](docs/CLI.md)**
+> **Built-in help & full CLI reference:** Run `claude-fix <command> [subcommand] --help` for options and examples, `claude-fix help --all` for every command and flag at once, or see **[docs/CLI.md](docs/CLI.md)**.
 
 ---
 
