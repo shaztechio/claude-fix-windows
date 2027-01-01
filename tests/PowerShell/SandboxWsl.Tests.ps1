@@ -717,6 +717,27 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $loaded.sandbox.wslDistroName | Should -Be 'claude-fix-sandbox'
         $loaded.sandbox.wslUser | Should -Be 'claude'
 
+        # 1b. Privileged 'root' wslUser also normalizes back to 'claude' and is rejected by Test-ValidSandboxLinuxUser.
+        Test-ValidSandboxLinuxUser -UserName 'root' | Should -BeFalse
+        Test-ValidSandboxLinuxUser -UserName 'ROOT' | Should -BeFalse
+        @{
+            schemaVersion = 1
+            profilesRoot  = $paths.ProfilesRoot
+            sandbox       = @{
+                wslDistroName = 'claude-fix-sandbox'
+                wslUser       = 'root'
+                baseDistro    = 'Ubuntu-24.04'
+                mounts        = @()
+            }
+            profiles      = @()
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $paths.ConfigPath -Encoding UTF8
+        $loadedRoot = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot 3>$null
+        $loadedRoot.sandbox.wslUser | Should -Be 'claude'
+
+        # 1c. Mounting a parent directory that contains InstallRoot/ProfilesRoot is rejected, and '..' in Write-WslSandboxFile is rejected.
+        Test-SafeSandboxMountHostPath -HostPath $script:WorkRoot -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot | Should -BeFalse
+        { Write-WslSandboxFile -DistroName 'claude-fix-sandbox' -LinuxPath '/usr/local/bin/../../etc/evil' -Content 'x' } | Should -Throw '*Unsafe Linux target path*'
+
         # 2. Execution-boundary guards in Invoke-WslSandboxIsolationProbe reject invalid distro/user.
         { Invoke-WslSandboxIsolationProbe -DistroName 'Ubuntu-24.04' -LinuxUser 'claude' } | Should -Throw '*non-claude-fix distro*'
         { Invoke-WslSandboxIsolationProbe -DistroName 'claude-fix-sandbox' -LinuxUser '../root' } | Should -Throw '*Invalid sandbox Linux username*'

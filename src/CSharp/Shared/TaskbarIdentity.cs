@@ -274,9 +274,53 @@ namespace ClaudeFix.Shared
             return ProcessLauncher.EscapeCommandLineArgument(Path.GetFullPath(launcherExePath), true);
         }
 
+        /// <summary>
+        /// Validates that an icon path is an existing local drive-letter .ico file (not a UNC path,
+        /// device path, relative path, or reparse point) to prevent SMB/NTLM leaks or symlink abuse.
+        /// </summary>
+        public static bool IsSafeLocalIconPath(string iconPath)
+        {
+            if (string.IsNullOrWhiteSpace(iconPath))
+            {
+                return false;
+            }
+            string trimmed = iconPath.Trim();
+            if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            if (trimmed.Length < 4 || !char.IsLetter(trimmed[0]) || trimmed[1] != ':' || (trimmed[2] != '\\' && trimmed[2] != '/'))
+            {
+                return false;
+            }
+            try
+            {
+                string full = Path.GetFullPath(trimmed);
+                if (!full.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                if (!File.Exists(full))
+                {
+                    return false;
+                }
+                FileAttributes attrs = File.GetAttributes(full);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static string BuildRelaunchIconResource(ProfileConfig profile, string launcherExePath)
         {
-            if (profile != null && !string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
+            if (profile != null && IsSafeLocalIconPath(profile.IconPath))
             {
                 return Path.GetFullPath(profile.IconPath) + ",0";
             }
@@ -463,7 +507,7 @@ namespace ClaudeFix.Shared
 
                 // Also apply WM_SETICON directly so unpinned taskbar buttons, titlebar, and Alt+Tab
                 // immediately render the profile's custom .ico file.
-                if (!string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
+                if (IsSafeLocalIconPath(profile.IconPath))
                 {
                     ApplyWindowIcons(hwnd, Path.GetFullPath(profile.IconPath));
                 }
@@ -494,7 +538,7 @@ namespace ClaudeFix.Shared
             }
 
             IntPtr hIcon = IntPtr.Zero;
-            if (!string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
+            if (IsSafeLocalIconPath(profile.IconPath))
             {
                 string fullIcon = Path.GetFullPath(profile.IconPath);
                 hIcon = LoadImage(IntPtr.Zero, fullIcon, IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
@@ -1117,7 +1161,7 @@ namespace ClaudeFix.Shared
                     bool needsReapply = configChanged ||
                         preventPinningSet ||
                         !string.Equals(currAumid, expectedAumid, StringComparison.OrdinalIgnoreCase) ||
-                        (currBigIcon == IntPtr.Zero && !string.IsNullOrWhiteSpace(currentProfile.IconPath) && File.Exists(currentProfile.IconPath));
+                        (currBigIcon == IntPtr.Zero && IsSafeLocalIconPath(currentProfile.IconPath));
 
                     if (needsReapply)
                     {

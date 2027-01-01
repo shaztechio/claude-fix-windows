@@ -383,11 +383,19 @@ function Update-InstalledCompiledBinary {
                 if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
                     continue
                 }
-                $icoArg = if ($prof.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.iconPath) -and (Test-Path -LiteralPath ([string]$prof.iconPath) -PathType Leaf)) {
-                    [string]$prof.iconPath
-                }
-                else {
-                    ''
+                $icoArg = ''
+                if ($prof.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.iconPath)) {
+                    $candIco = [string]$prof.iconPath
+                    if (
+                        (Test-Path -LiteralPath $candIco -PathType Leaf) -and
+                        (Test-PathWithinDirectory -Path $candIco -BaseDirectory $paths.LaunchersDir) -and
+                        [string]::Equals(([System.IO.Path]::GetExtension($candIco)), '.ico', [System.StringComparison]::OrdinalIgnoreCase)
+                    ) {
+                        $icoItem = Get-Item -LiteralPath $candIco -Force -ErrorAction SilentlyContinue
+                        if ($null -ne $icoItem -and (($icoItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                            $icoArg = $candIco
+                        }
+                    }
                 }
                 $comp = Invoke-CscCompile `
                     -SourceFiles $launcherSources `

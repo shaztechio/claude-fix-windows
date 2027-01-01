@@ -58,6 +58,9 @@ function Test-ValidSandboxLinuxUser {
     if ([string]::IsNullOrWhiteSpace($UserName)) {
         return $false
     }
+    if ([string]::Equals($UserName, 'root', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
     return ($UserName -cmatch '^[a-z_][a-z0-9_-]{0,31}$')
 }
 
@@ -260,8 +263,8 @@ function Get-WslSandboxXdgOpenScriptContent {
         '#!/usr/bin/env bash',
         'set -euo pipefail',
         'url="${1:-}"',
-        'if [[ ! "$url" =~ ^https?:// ]]; then',
-        '  echo "Blocked non-HTTP(S) URL in sandbox xdg-open." >&2',
+        'if [[ ! "$url" =~ ^https?:// ]] || [[ "$url" =~ [[:cntrl:][:space:]] ]]; then',
+        '  echo "Blocked non-HTTP(S) or malformed URL in sandbox xdg-open." >&2',
         '  exit 1',
         'fi',
         'if [[ "$url" =~ ^https:// && -n "${CLAUDE_FIX_URL_FIFO:-}" && -p "$CLAUDE_FIX_URL_FIFO" ]]; then',
@@ -556,10 +559,19 @@ function Test-SafeSandboxMountHostPath {
     }
     if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
         $forbiddenTrees.Add((Join-Path $env:USERPROFILE '.claude-fix')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:USERPROFILE '.claude')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:USERPROFILE '.ssh')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:USERPROFILE '.aws')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:USERPROFILE '.gnupg')) | Out-Null
     }
     if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
         $forbiddenTrees.Add((Join-Path $env:APPDATA 'Claude')) | Out-Null
         $forbiddenTrees.Add((Join-Path $env:APPDATA 'Claude-Profiles')) | Out-Null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $forbiddenTrees.Add((Join-Path $env:LOCALAPPDATA 'Claude')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:LOCALAPPDATA 'Claude-Data')) | Out-Null
+        $forbiddenTrees.Add((Join-Path $env:LOCALAPPDATA 'AnthropicClaude')) | Out-Null
     }
     if (-not [string]::IsNullOrWhiteSpace($InstallRoot)) {
         $forbiddenTrees.Add($InstallRoot) | Out-Null
@@ -571,7 +583,8 @@ function Test-SafeSandboxMountHostPath {
         try {
             $normTree = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($tree))
             if ([string]::Equals($normFull, $normTree, [System.StringComparison]::OrdinalIgnoreCase) -or
-                $normFull.StartsWith(($normTree + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                $normFull.StartsWith(($normTree + '\'), [System.StringComparison]::OrdinalIgnoreCase) -or
+                $normTree.StartsWith($normPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
                 return $false
             }
         }
@@ -753,7 +766,7 @@ function Write-WslSandboxFile {
     if (-not (Test-ValidSandboxDistroName -Name $DistroName)) {
         throw ("Refusing to write inside non-claude-fix distro '{0}'." -f $DistroName)
     }
-    if ($LinuxPath -cnotmatch '^/[A-Za-z0-9._/-]+$') {
+    if ($LinuxPath -cnotmatch '^/[A-Za-z0-9._/-]+$' -or $LinuxPath -match '(^|/)\.\.(/|$)' -or $LinuxPath -match '//') {
         throw ("Unsafe Linux target path: '{0}'" -f $LinuxPath)
     }
     if ($ModeOctal -cnotmatch '^[0-7]{3,4}$') {
@@ -763,7 +776,7 @@ function Write-WslSandboxFile {
     $cleanContent = ($Content.TrimStart([char]0xFEFF) -replace "`r`n", "`n" -replace "`r", "`n")
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $b64 = [System.Convert]::ToBase64String($utf8NoBom.GetBytes($cleanContent))
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--exec', '/bin/bash', '-ec', 'base64 -d > "$1" && chmod "$2" "$1"', '_', $LinuxPath, $ModeOctal) -StandardInput ($b64 + "`n") -TimeoutMs 30000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--exec', '/bin/bash', '-ec', 'if [[ -L "$1" ]]; then echo "Refusing symlink target: $1" >&2; exit 1; fi; base64 -d > "$1" && chmod "$2" "$1"', '_', $LinuxPath, $ModeOctal) -StandardInput ($b64 + "`n") -TimeoutMs 30000
     if (-not $res.Success) {
         throw ("Failed writing '{0}' inside '{1}': {2}" -f $LinuxPath, $DistroName, $res.StdErr)
     }
@@ -1739,7 +1752,9 @@ function Initialize-ClaudeFixWslSandbox {
         'for d in /home/claude/.claude-profiles /home/claude/workspace; do',
         '  if [[ -L "$d" || ! -d "$d" ]]; then echo "Refusing non-directory at $d" >&2; exit 1; fi',
         'done',
-        'chown -RPh claude:claude /home/claude/.claude-profiles /home/claude/workspace',
+        'chown -RPh claude:claude /home/claude/.claude-profiles',
+        'chown -h root:root /home/claude/workspace',
+        'chmod 0755 /home/claude/workspace',
         'chmod 700 /home/claude/.claude-profiles',
         (Get-WslSandboxGschemaCompileSnippet)
     ) -join "`n"
@@ -1877,11 +1892,19 @@ function Update-ClaudeFixWslSandbox {
                 if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
                     continue
                 }
-                $icoArg = if ($prof.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.iconPath) -and (Test-Path -LiteralPath ([string]$prof.iconPath) -PathType Leaf)) {
-                    [string]$prof.iconPath
-                }
-                else {
-                    ''
+                $icoArg = ''
+                if ($prof.PSObject.Properties['iconPath'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.iconPath)) {
+                    $candIco = [string]$prof.iconPath
+                    if (
+                        (Test-Path -LiteralPath $candIco -PathType Leaf) -and
+                        (Test-PathWithinDirectory -Path $candIco -BaseDirectory $paths.LaunchersDir) -and
+                        [string]::Equals(([System.IO.Path]::GetExtension($candIco)), '.ico', [System.StringComparison]::OrdinalIgnoreCase)
+                    ) {
+                        $icoItem = Get-Item -LiteralPath $candIco -Force -ErrorAction SilentlyContinue
+                        if ($null -ne $icoItem -and (($icoItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                            $icoArg = $candIco
+                        }
+                    }
                 }
                 $comp = Invoke-CscCompile `
                     -SourceFiles $launcherSources `
@@ -1968,8 +1991,25 @@ function Mount-ClaudeFixWslFolder {
         'gid="$(id -g "$linux_user")"',
         'if [[ ! -d "$ws_dir" ]]; then',
         '  mkdir -m 0755 "$ws_dir"',
-        '  chown -h "$uid:$gid" "$ws_dir"',
         'fi',
+        'if [[ -L "$ws_dir" || ! -d "$ws_dir" ]]; then',
+        '  echo "Refusing symlinked sandbox workspace directory: $ws_dir" >&2',
+        '  exit 1',
+        'fi',
+        'if ! mountpoint -q "$ws_dir"; then',
+        '  mount --bind "$ws_dir" "$ws_dir"',
+        'fi',
+        'if [[ -L /home || -L "$home_dir" || -L "$ws_dir" || ! -d "$ws_dir" ]]; then',
+        '  echo "Refusing symlinked sandbox workspace directory: $ws_dir" >&2',
+        '  exit 1',
+        'fi',
+        'resolved_ws="$(realpath -- "$ws_dir")"',
+        'if [[ "$resolved_ws" != "$ws_dir" ]]; then',
+        '  echo "Refusing canonical path mismatch for sandbox workspace directory: $resolved_ws" >&2',
+        '  exit 1',
+        'fi',
+        'chown -h root:root "$ws_dir"',
+        'chmod 0755 "$ws_dir"',
         'if [[ -L "$guest_path" ]]; then',
         '  echo "Refusing symlinked sandbox mount target: $guest_path" >&2',
         '  exit 1',
@@ -2069,17 +2109,19 @@ function Dismount-ClaudeFixWslFolder {
         }
     }
 
+    if (-not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
+        throw ("Invalid sandbox Linux username: '{0}'" -f $status.LinuxUser)
+    }
+
     if ([string]::IsNullOrWhiteSpace($targetGuest)) {
-        if (-not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
-            throw ("Invalid sandbox Linux username: '{0}'" -f $status.LinuxUser)
-        }
         $safeName = ConvertTo-WslSandboxMountName -NameOrPath $needle
         $targetGuest = '/home/' + $status.LinuxUser + '/workspace/' + $safeName
     }
 
-    # Only ever unmount/rmdir inside the managed /home/<user>/workspace/<name> mount root,
-    # even if config.json records a tampered guestPath (SEC-18).
-    if ($targetGuest -cnotmatch '^/home/[a-z_][a-z0-9_-]{0,31}/workspace/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$') {
+    # Only ever unmount/rmdir inside the configured non-root user's managed /home/<user>/workspace/<name>
+    # mount root, even if config.json records a tampered guestPath (SEC-18).
+    $expectedGuestPattern = '^/home/' + [regex]::Escape($status.LinuxUser) + '/workspace/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$'
+    if ($targetGuest -cnotmatch $expectedGuestPattern) {
         throw ("Refusing to unmount unmanaged sandbox guest path '{0}'." -f $targetGuest)
     }
 
@@ -2093,6 +2135,22 @@ function Dismount-ClaudeFixWslFolder {
             'ws_dir="$(dirname "$gp")"',
             'home_dir="$(dirname "$ws_dir")"',
             'if [[ -L /home || -L "$home_dir" || -L "$ws_dir" || -L "$gp" ]]; then',
+            '  echo "Refusing symlink in sandbox unmount path: $gp" >&2',
+            '  exit 1',
+            'fi',
+            'if [[ -d "$ws_dir" ]]; then',
+            '  if ! mountpoint -q "$ws_dir"; then',
+            '    mount --bind "$ws_dir" "$ws_dir"',
+            '  fi',
+            '  resolved_ws="$(realpath -- "$ws_dir")"',
+            '  if [[ -L "$ws_dir" || "$resolved_ws" != "$ws_dir" ]]; then',
+            '    echo "Refusing canonical path mismatch for sandbox workspace directory: $resolved_ws" >&2',
+            '    exit 1',
+            '  fi',
+            '  chown -h root:root "$ws_dir"',
+            '  chmod 0755 "$ws_dir"',
+            'fi',
+            'if [[ -L "$gp" ]]; then',
             '  echo "Refusing symlink in sandbox unmount path: $gp" >&2',
             '  exit 1',
             'fi',

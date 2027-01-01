@@ -750,9 +750,9 @@ namespace ClaudeFix.Launcher
         {
             try
             {
-                if (profile != null && !string.IsNullOrWhiteSpace(profile.IconPath) && File.Exists(profile.IconPath))
+                if (profile != null && TaskbarIdentity.IsSafeLocalIconPath(profile.IconPath))
                 {
-                    using (Icon loaded = new Icon(profile.IconPath, iconPx, iconPx))
+                    using (Icon loaded = new Icon(Path.GetFullPath(profile.IconPath), iconPx, iconPx))
                     {
                         _ownedIcon = (Icon)loaded.Clone();
                         _ownedHeaderBitmap = loaded.ToBitmap();

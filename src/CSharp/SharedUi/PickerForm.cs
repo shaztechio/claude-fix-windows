@@ -477,9 +477,9 @@ namespace ClaudeFix.SharedUi
             Bitmap loadedBmp = null;
             try
             {
-                if (File.Exists(path))
+                if (TaskbarIdentity.IsSafeLocalIconPath(path))
                 {
-                    byte[] bytes = File.ReadAllBytes(path);
+                    byte[] bytes = File.ReadAllBytes(Path.GetFullPath(path));
                     using (MemoryStream ms = new MemoryStream(bytes))
                     using (Icon ico = new Icon(ms, 32, 32))
                     {

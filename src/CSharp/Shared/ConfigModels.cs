@@ -182,6 +182,10 @@ namespace ClaudeFix.Shared
             {
                 return false;
             }
+            if (string.Equals(userName, "root", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
             return LinuxUserPattern.IsMatch(userName);
         }
 

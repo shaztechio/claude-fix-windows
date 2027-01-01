@@ -287,8 +287,8 @@ function Format-WslLaunchArgumentList {
     if (-not (Test-ValidSpikeSlug -Slug $ProfileSlug)) {
         throw ("Invalid profile slug: '{0}'" -f $ProfileSlug)
     }
-    if ($LinuxUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$') {
-        throw ("Invalid Linux username: '{0}'" -f $LinuxUser)
+    if ($LinuxUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or [string]::Equals($LinuxUser, 'root', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ("Invalid or privileged Linux username: '{0}'" -f $LinuxUser)
     }
 
     $tokens = New-Object 'System.Collections.Generic.List[string]'
@@ -315,8 +315,8 @@ function Get-HardenedWslConfContent {
     param(
         [string]$LinuxUser = $script:SandboxUser
     )
-    if ($LinuxUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$') {
-        throw ("Invalid Linux username: '{0}'" -f $LinuxUser)
+    if ($LinuxUser -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or [string]::Equals($LinuxUser, 'root', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ("Invalid or privileged Linux username: '{0}'" -f $LinuxUser)
     }
     $lines = @(
         '[boot]',
