@@ -111,6 +111,7 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         Test-SafeSandboxMountHostPath -HostPath $env:USERPROFILE | Should -BeFalse
         Test-SafeSandboxMountHostPath -HostPath $env:APPDATA | Should -BeFalse
         Test-SafeSandboxMountHostPath -HostPath $env:WINDIR | Should -BeFalse
+        Test-SafeSandboxMountHostPath -HostPath 'C:\Projects\bad;opt' | Should -BeFalse
         Test-SafeSandboxMountHostPath -HostPath 'C:\Projects\my-app' | Should -BeTrue
     }
 
@@ -555,7 +556,11 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
             param($Arguments, $StandardInput, $TimeoutMs)
             $null = $StandardInput; $null = $TimeoutMs
-            foreach ($argItem in @($Arguments)) {
+            $argArr = @($Arguments)
+            if (($argArr -contains '-d') -and ([Array]::IndexOf($argArr, '--exec') -lt 0)) {
+                throw 'Distro command must use --exec instead of -- login shell mode.'
+            }
+            foreach ($argItem in $argArr) {
                 $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
             }
             [pscustomobject]@{ Success = $true; ExitCode = 0; StdOut = ''; StdErr = '' }
@@ -649,7 +654,11 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
             param($Arguments, $StandardInput, $TimeoutMs)
             $null = $TimeoutMs
-            foreach ($argItem in @($Arguments)) {
+            $argArr = @($Arguments)
+            if (($argArr -contains '-d') -and ([Array]::IndexOf($argArr, '--exec') -lt 0)) {
+                throw 'Distro command must use --exec instead of -- login shell mode.'
+            }
+            foreach ($argItem in $argArr) {
                 $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
             }
             $script:CapturedUpdateStdin = $StandardInput
@@ -796,26 +805,36 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
             param($Arguments, $StandardInput, $TimeoutMs)
             $null = $TimeoutMs
-            foreach ($argItem in @($Arguments)) {
+            $argArr = @($Arguments)
+            if (($argArr -contains '-d') -and ([Array]::IndexOf($argArr, '--exec') -lt 0)) {
+                throw 'Distro command must use --exec instead of -- login shell mode.'
+            }
+            foreach ($argItem in $argArr) {
                 $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
             }
-            $script:CapturedMountArgs = @($Arguments)
+            $script:CapturedMountArgs = $argArr
             $script:CapturedMountStdin = [string]$StandardInput
             return [pscustomobject]@{ Success = $true; ExitCode = 0; StdOut = ''; StdErr = '' }
         }
 
         $entry = Mount-ClaudeFixWslFolder -HostPath $safeHostDir -MountName 'safe-proj' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
         $entry.guestPath | Should -Be '/home/claude/workspace/safe-proj'
-        ($script:CapturedMountArgs -join ' ') | Should -Be ("-d claude-fix-sandbox -u root -- bash -s -- {0} claude safe-proj 0" -f (Format-NormalizedPath -Path $safeHostDir))
+        ($script:CapturedMountArgs -join ' ') | Should -Be ("-d claude-fix-sandbox -u root --exec /bin/bash -s -- {0} claude safe-proj 0" -f (Format-NormalizedPath -Path $safeHostDir))
         $script:CapturedMountStdin | Should -Match 'Refusing symlinked'
         $script:CapturedMountStdin | Should -Match 'realpath --'
         $script:CapturedMountStdin | Should -Match 'chown -h'
         $script:CapturedMountStdin | Should -Match 'id -u'
         $script:CapturedMountStdin | Should -Match 'mount -t drvfs'
 
+        $spaceHostDir = Join-Path $script:WorkRoot 'My Project $1'
+        New-Item -ItemType Directory -Path $spaceHostDir -Force | Out-Null
+        $spaceEntry = Mount-ClaudeFixWslFolder -HostPath $spaceHostDir -MountName 'space-proj' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $spaceEntry.guestPath | Should -Be '/home/claude/workspace/space-proj'
+        $script:CapturedMountArgs[8] | Should -Be (Format-NormalizedPath -Path $spaceHostDir)
+
         $unmountRes = Dismount-ClaudeFixWslFolder -MountNameOrPath 'safe-proj' -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
         $unmountRes.GuestPath | Should -Be '/home/claude/workspace/safe-proj'
-        ($script:CapturedMountArgs -join ' ') | Should -Be '-d claude-fix-sandbox -u root -- bash -s -- /home/claude/workspace/safe-proj'
+        ($script:CapturedMountArgs -join ' ') | Should -Be '-d claude-fix-sandbox -u root --exec /bin/bash -s -- /home/claude/workspace/safe-proj'
         $script:CapturedMountStdin | Should -Match 'Refusing symlink in sandbox unmount path'
         $script:CapturedMountStdin | Should -Match 'realpath --'
         $script:CapturedMountStdin | Should -Match 'umount "\$gp"'

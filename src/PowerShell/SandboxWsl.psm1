@@ -505,6 +505,9 @@ function Test-SafeSandboxMountHostPath {
     if ($trimmed -match '(^|[\\/])\.\.([\\/]|$)') {
         return $false
     }
+    if ($trimmed.IndexOf(';') -ge 0 -or $trimmed -match '[\x00-\x1F\x7F]') {
+        return $false
+    }
 
     $full = $null
     $root = $null
@@ -760,8 +763,7 @@ function Write-WslSandboxFile {
     $cleanContent = ($Content.TrimStart([char]0xFEFF) -replace "`r`n", "`n" -replace "`r", "`n")
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $b64 = [System.Convert]::ToBase64String($utf8NoBom.GetBytes($cleanContent))
-    $cmd = ('base64 -d > "{0}" && chmod {1} "{0}"' -f $LinuxPath, $ModeOctal)
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-ec', $cmd) -StandardInput ($b64 + "`n") -TimeoutMs 30000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--exec', '/bin/bash', '-ec', 'base64 -d > "$1" && chmod "$2" "$1"', '_', $LinuxPath, $ModeOctal) -StandardInput ($b64 + "`n") -TimeoutMs 30000
     if (-not $res.Success) {
         throw ("Failed writing '{0}' inside '{1}': {2}" -f $LinuxPath, $DistroName, $res.StdErr)
     }
@@ -1401,7 +1403,7 @@ function Invoke-WslSandboxIsolationProbe {
         'dpkg-query -W -f=''CLAUDE_VER=${Version}\n'' claude-desktop 2>/dev/null || echo "CLAUDE_VER=none"'
     ) -join "`n"
 
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', $LinuxUser, '--', 'bash', '-s') -StandardInput $probeScript -TimeoutMs 60000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', $LinuxUser, '--exec', '/bin/bash', '-s') -StandardInput $probeScript -TimeoutMs 60000
     if (-not $res.Success) {
         return [pscustomobject]@{
             Success = $false
@@ -1741,7 +1743,7 @@ function Initialize-ClaudeFixWslSandbox {
         'chmod 700 /home/claude/.claude-profiles',
         (Get-WslSandboxGschemaCompileSnippet)
     ) -join "`n"
-    $userRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput ($setupUserCmd + "`n") -TimeoutMs 60000
+    $userRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--exec', '/bin/bash', '-s') -StandardInput ($setupUserCmd + "`n") -TimeoutMs 60000
     if (-not $userRes.Success) {
         throw ("Failed creating non-root sandbox user: {0}" -f $userRes.StdErr)
     }
@@ -1754,7 +1756,7 @@ function Initialize-ClaudeFixWslSandbox {
 
     $needClaudeInstall = -not $SkipClaudeInstall
     if ($needClaudeInstall -and $distroExistsAlready) {
-        $binCheck = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', $script:DefaultSandboxLinuxUser, '--', 'bash', '-ec', 'command -v claude-desktop >/dev/null 2>&1') -TimeoutMs 30000
+        $binCheck = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', $script:DefaultSandboxLinuxUser, '--exec', '/bin/bash', '-ec', 'command -v claude-desktop >/dev/null 2>&1') -TimeoutMs 30000
         if ($binCheck.Success) {
             $needClaudeInstall = $false
         }
@@ -1774,7 +1776,7 @@ function Initialize-ClaudeFixWslSandbox {
             'apt-get install -y claude-desktop',
             (Get-WslSandboxGschemaCompileSnippet)
         ) -join "`n"
-        $aptRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput $aptScript -TimeoutMs 600000
+        $aptRes = Invoke-WslSandboxCommand -Arguments @('-d', $DistroName, '-u', 'root', '--exec', '/bin/bash', '-s') -StandardInput $aptScript -TimeoutMs 600000
         if (-not $aptRes.Success) {
             throw ("Failed installing Linux claude-desktop inside '{0}' (Exit {1}): {2}" -f $DistroName, $aptRes.ExitCode, $aptRes.StdErr)
         }
@@ -1841,7 +1843,7 @@ function Update-ClaudeFixWslSandbox {
         (Get-WslSandboxGschemaCompileSnippet),
         'dpkg-query -W -f=''${Version}\n'' claude-desktop'
     ) -join "`n"
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s') -StandardInput $updateScript -TimeoutMs 300000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--exec', '/bin/bash', '-s') -StandardInput $updateScript -TimeoutMs 300000
     if (-not $res.Success) {
         throw ("Failed updating claude-desktop inside '{0}': {1}" -f $status.DistroName, $res.StdErr)
     }
@@ -2003,7 +2005,7 @@ function Mount-ClaudeFixWslFolder {
         'fi',
         'mount -t drvfs "$host_path" "$guest_path" -o "$opts"'
     ) -join "`n"
-    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s', '--', $fullHost, $status.LinuxUser, $safeName, $readOnlyFlag) -StandardInput ($mountScript + "`n") -TimeoutMs 30000
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--exec', '/bin/bash', '-s', '--', $fullHost, $status.LinuxUser, $safeName, $readOnlyFlag) -StandardInput ($mountScript + "`n") -TimeoutMs 30000
     if (-not $res.Success) {
         throw ("Failed mounting '{0}' at '{1}': {2}" -f $fullHost, $guestPath, $res.StdErr)
     }
@@ -2104,7 +2106,7 @@ function Dismount-ClaudeFixWslFolder {
             'if mountpoint -q "$gp"; then umount "$gp"; fi',
             'if [[ ! -L "$gp" && -d "$gp" ]]; then rmdir "$gp" 2>/dev/null || true; fi'
         ) -join "`n"
-        $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--', 'bash', '-s', '--', $targetGuest) -StandardInput ($umountScript + "`n") -TimeoutMs 30000
+        $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--exec', '/bin/bash', '-s', '--', $targetGuest) -StandardInput ($umountScript + "`n") -TimeoutMs 30000
         if (-not $res.Success) {
             throw ("Failed unmounting '{0}': {1}" -f $targetGuest, $res.StdErr)
         }
