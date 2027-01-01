@@ -91,7 +91,7 @@ Describe 'CLI Help, Usage Output, and Option Parity' {
         (Invoke-ClaudeFixCli -SubCommand '--help' -SubArgs @('--all') -RegistrySoftwareRoot $script:RegSoftwareRoot) | Should -Be 0
     }
 
-    It 'Supports per-command --help, -h, /?, and help <command> without side effects' {
+    It 'Supports per-command --help, -h, /?, and help command lookup without side effects' {
         $catalog = Get-ClaudeFixHelpCatalog
         foreach ($cat in @($catalog.Categories)) {
             foreach ($cmd in @($cat.Commands)) {
