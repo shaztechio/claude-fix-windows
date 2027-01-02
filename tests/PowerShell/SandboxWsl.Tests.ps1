@@ -659,7 +659,7 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
 
         $reattachRes.Reattached | Should -BeTrue
         $reattachRes.DistroName | Should -Be 'claude-fix-sandbox'
-        Assert-MockCalled -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -Times 4 -Exactly
+        Assert-MockCalled -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -Times 6 -Exactly
 
         $savedCfg = Get-ClaudeFixConfig -ConfigPath (Join-Path $script:InstallRoot 'config.json') -ProfilesRoot $script:ProfilesRoot
         $savedCfg.sandbox.wslDistroName | Should -Be 'claude-fix-sandbox'
@@ -725,10 +725,11 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
     }
 
     It 'refreshes wrappers and compiles GSettings button-layout override during Update-ClaudeFixWslSandbox' {
-        $script:CapturedUpdateStdin = ''
+        $script:CapturedUpdateStdins = New-Object 'System.Collections.Generic.List[string]'
         Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
             [pscustomobject]@{
                 DistroName   = 'claude-fix-sandbox'
+                LinuxUser    = 'claude'
                 DistroExists = $true
             }
         }
@@ -743,7 +744,7 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
             foreach ($argItem in $argArr) {
                 $null = ConvertTo-Win32CommandLineArgument -Argument $argItem
             }
-            $script:CapturedUpdateStdin = $StandardInput
+            $script:CapturedUpdateStdins.Add([string]$StandardInput) | Out-Null
             return [pscustomobject]@{
                 Success  = $true
                 ExitCode = 0
@@ -755,10 +756,12 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $res = Update-ClaudeFixWslSandbox -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
         $res.DistroName | Should -Be 'claude-fix-sandbox'
         $res.ClaudeVersion | Should -Be '1.2.3'
-        Assert-MockCalled -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -Times 3 -Exactly
-        $script:CapturedUpdateStdin | Should -Match 'gsettings-desktop-schemas'
-        $script:CapturedUpdateStdin | Should -Match '99-claude-fix\.gschema\.override'
-        $script:CapturedUpdateStdin | Should -Match 'glib-compile-schemas'
+        Assert-MockCalled -ModuleName SandboxWsl -CommandName Write-WslSandboxFile -Times 5 -Exactly
+        $script:CapturedUpdateStdins.Count | Should -Be 2
+        $script:CapturedUpdateStdins[0] | Should -Match 'gsettings-desktop-schemas'
+        $script:CapturedUpdateStdins[0] | Should -Match '99-claude-fix\.gschema\.override'
+        $script:CapturedUpdateStdins[0] | Should -Match 'glib-compile-schemas'
+        $script:CapturedUpdateStdins[1] | Should -Match 'claude update'
     }
 
     It 'resets dismissed WSLg launch notice via sandbox reset-notice CLI command' {
