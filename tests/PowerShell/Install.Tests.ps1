@@ -97,7 +97,7 @@ Describe 'install.ps1 end-to-end' {
         # Execute the installed claude-fix.cmd shim end-to-end
         $verOut = & cmd.exe /c "`"$cmdShim`" --version"
         $LASTEXITCODE | Should -Be 0
-        ($verOut -join "`n") | Should -Match 'claude-fix-windows 2\.0\.1'
+        ($verOut -join "`n") | Should -Match 'claude-fix-windows 2\.1\.0'
     }
 
     It 'Rebuilds existing stale claude-tray.exe and claude-picker.exe on upgrade install' {
