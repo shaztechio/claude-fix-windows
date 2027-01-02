@@ -260,7 +260,7 @@ Describe 'WinGet CLI wrapper (claude-fix.exe), User PATH initialization, and Win
 
         $verOut = & $cliExe --version
         $LASTEXITCODE | Should -Be 0
-        ($verOut -join "`n") | Should -Match 'claude-fix-windows 2\.0\.1'
+        ($verOut -join "`n") | Should -Match 'claude-fix-windows 2\.1\.0'
 
         $null = & $cliExe not-a-real-cmd
         $LASTEXITCODE | Should -Be 2
