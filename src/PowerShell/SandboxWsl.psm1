@@ -118,12 +118,28 @@ function Get-WslSandboxLauncherScriptContent {
         '#!/usr/bin/env bash',
         'set -euo pipefail',
         'url_bridge=0',
-        'if [[ "${1:-}" == "--url-bridge" ]]; then',
-        '  url_bridge=1',
-        '  shift',
-        'fi',
+        'claude_config_dir=""',
+        'while [[ $# -gt 0 ]]; do',
+        '  case "$1" in',
+        '    --url-bridge)',
+        '      url_bridge=1',
+        '      shift',
+        '      ;;',
+        '    --config-dir)',
+        '      if [[ $# -lt 2 ]]; then',
+        '        echo "Option --config-dir requires a path" >&2',
+        '        exit 2',
+        '      fi',
+        '      claude_config_dir="$2"',
+        '      shift 2',
+        '      ;;',
+        '    *)',
+        '      break',
+        '      ;;',
+        '  esac',
+        'done',
         'if [[ $# -lt 1 ]]; then',
-        '  echo "Usage: claude-fix-launch [--url-bridge] <slug> [-- <claude-uri>]" >&2',
+        '  echo "Usage: claude-fix-launch [--url-bridge] [--config-dir <dir>] <slug> [-- <claude-uri>]" >&2',
         '  exit 2',
         'fi',
         'slug="$1"',
@@ -131,6 +147,18 @@ function Get-WslSandboxLauncherScriptContent {
         'if [[ ! "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then',
         '  echo "Invalid slug: $slug" >&2',
         '  exit 2',
+        'fi',
+        'if [[ -n "$claude_config_dir" ]]; then',
+        '  case "$claude_config_dir" in',
+        '    "$HOME"|"$HOME"/*) ;;',
+        '    *) echo "Invalid CLAUDE_CONFIG_DIR outside HOME" >&2; exit 2 ;;',
+        '  esac',
+        '  case "/$claude_config_dir/" in',
+        '    *"/.."/*|*"/."/*) echo "Invalid CLAUDE_CONFIG_DIR traversal" >&2; exit 2 ;;',
+        '  esac',
+        '  mkdir -p "$claude_config_dir"',
+        '  chmod 700 "$claude_config_dir"',
+        '  export CLAUDE_CONFIG_DIR="$claude_config_dir"',
         'fi',
         'uid="$(id -u)"',
         'if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$uid" ]]; then',
@@ -253,6 +281,157 @@ function Get-WslSandboxStatusScriptContent {
         '  fi',
         '  echo "$slug=$running:$lock_exists"',
         'done',
+        ''
+    )
+    return ($lines -join "`n")
+}
+
+function Get-WslSandboxCliScriptContent {
+    $lines = @(
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'slug=""',
+        'config_dir=""',
+        'guest_cwd=""',
+        'url_fifo=""',
+        'while [[ $# -gt 0 ]]; do',
+        '  case "$1" in',
+        '    --slug)',
+        '      if [[ $# -lt 2 ]]; then echo "Missing --slug value" >&2; exit 2; fi',
+        '      slug="$2"',
+        '      shift 2',
+        '      ;;',
+        '    --config-dir)',
+        '      if [[ $# -lt 2 ]]; then echo "Missing --config-dir value" >&2; exit 2; fi',
+        '      config_dir="$2"',
+        '      shift 2',
+        '      ;;',
+        '    --cwd)',
+        '      if [[ $# -lt 2 ]]; then echo "Missing --cwd value" >&2; exit 2; fi',
+        '      guest_cwd="$2"',
+        '      shift 2',
+        '      ;;',
+        '    --url-fifo)',
+        '      if [[ $# -lt 2 ]]; then echo "Missing --url-fifo value" >&2; exit 2; fi',
+        '      url_fifo="$2"',
+        '      shift 2',
+        '      ;;',
+        '    --)',
+        '      shift',
+        '      break',
+        '      ;;',
+        '    *)',
+        '      break',
+        '      ;;',
+        '  esac',
+        'done',
+        'if [[ ! "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then',
+        '  echo "Invalid slug: $slug" >&2',
+        '  exit 2',
+        'fi',
+        'profile_dir="$HOME/.claude-profiles/$slug"',
+        'xdg_root="$profile_dir/xdg"',
+        'mkdir -p "$profile_dir" "$xdg_root/config" "$xdg_root/cache" "$xdg_root/data"',
+        'chmod 700 "$profile_dir"',
+        'export XDG_CONFIG_HOME="$xdg_root/config"',
+        'export XDG_CACHE_HOME="$xdg_root/cache"',
+        'export XDG_DATA_HOME="$xdg_root/data"',
+        'if [[ -n "$url_fifo" ]]; then',
+        '  expected_prefix="$HOME/.claude-profiles/$slug/"',
+        '  case "$url_fifo" in',
+        '    "$expected_prefix"*)',
+        '      fifo_name="${url_fifo#"$expected_prefix"}"',
+        '      if [[ "$fifo_name" =~ ^url-[0-9a-f]{16}\.fifo$ ]]; then',
+        '        export CLAUDE_FIX_URL_FIFO="$url_fifo"',
+        '        export BROWSER="/usr/local/bin/xdg-open"',
+        '      fi',
+        '      ;;',
+        '  esac',
+        'fi',
+        'if [[ -z "$config_dir" ]]; then',
+        '  config_dir="$HOME/.claude-profiles/$slug/claude-config"',
+        'fi',
+        'case "$config_dir" in',
+        '  "$HOME"|"$HOME"/*) ;;',
+        '  *) echo "Invalid CLAUDE_CONFIG_DIR outside HOME" >&2; exit 2 ;;',
+        'esac',
+        'case "/$config_dir/" in',
+        '  *"/.."/*|*"/."/*) echo "Invalid CLAUDE_CONFIG_DIR traversal" >&2; exit 2 ;;',
+        'esac',
+        'mkdir -p "$config_dir"',
+        'chmod 700 "$config_dir"',
+        'export CLAUDE_CONFIG_DIR="$config_dir"',
+        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        'if ! command -v claude >/dev/null 2>&1; then',
+        '  echo "Linux Claude Code CLI (claude) is not installed inside this WSL2 sandbox." >&2',
+        '  echo "Run ''claude-fix sandbox install-cli'' from Windows PowerShell to install it." >&2',
+        '  exit 127',
+        'fi',
+        'target_cwd="$HOME/workspace"',
+        'if [[ -n "$guest_cwd" ]]; then',
+        '  case "$guest_cwd" in',
+        '    "$HOME"|"$HOME"/*)',
+        '      case "/$guest_cwd/" in',
+        '        *"/.."/*|*"/."/*) ;;',
+        '        *) target_cwd="$guest_cwd" ;;',
+        '      esac',
+        '      ;;',
+        '  esac',
+        'fi',
+        'if [[ ! -d "$target_cwd" ]]; then',
+        '  mkdir -p "$HOME/workspace" 2>/dev/null || true',
+        '  if [[ -d "$HOME/workspace" ]]; then',
+        '    target_cwd="$HOME/workspace"',
+        '  else',
+        '    target_cwd="$HOME"',
+        '  fi',
+        'fi',
+        'cd "$target_cwd"',
+        'exec claude "$@"',
+        ''
+    )
+    return ($lines -join "`n")
+}
+
+function Get-WslSandboxUrlRelayScriptContent {
+    $lines = @(
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'if [[ $# -ne 1 ]]; then',
+        '  echo "Usage: claude-fix-url-relay <fifo-path>" >&2',
+        '  exit 2',
+        'fi',
+        'url_fifo="$1"',
+        'profiles_prefix="$HOME/.claude-profiles/"',
+        'case "$url_fifo" in',
+        '  "$profiles_prefix"*) ;;',
+        '  *) echo "Invalid FIFO path" >&2; exit 2 ;;',
+        'esac',
+        'rel="${url_fifo#"$profiles_prefix"}"',
+        'if [[ ! "$rel" =~ ^[a-z0-9][a-z0-9-]{0,62}/url-[0-9a-f]{16}\.fifo$ ]]; then',
+        '  echo "Invalid FIFO path" >&2',
+        '  exit 2',
+        'fi',
+        'fifo_dir="$(dirname "$url_fifo")"',
+        'mkdir -p "$fifo_dir"',
+        'chmod 700 "$fifo_dir"',
+        'rm -f "$url_fifo"',
+        'mkfifo -m 600 "$url_fifo"',
+        'exec 3<>"$url_fifo"',
+        '(',
+        '  while IFS= read -r line <&3; do',
+        '    printf "%s\n" "$line"',
+        '  done',
+        ') &',
+        'relay_pid=$!',
+        'cleanup_relay() {',
+        '  kill "$relay_pid" 2>/dev/null || true',
+        '  exec 3>&- 2>/dev/null || true',
+        '  rm -f "$url_fifo" 2>/dev/null || true',
+        '}',
+        'trap cleanup_relay EXIT INT TERM',
+        'printf "__CLAUDE_FIX_RELAY_READY__\n"',
+        'cat >/dev/null || true',
         ''
     )
     return ($lines -join "`n")
@@ -1679,6 +1858,8 @@ function Initialize-ClaudeFixWslSandbox {
 
         [switch]$SkipClaudeInstall,
 
+        [switch]$WithCli,
+
         [AllowNull()]
         [object]$ReadinessInfo = $null
     )
@@ -1765,6 +1946,8 @@ function Initialize-ClaudeFixWslSandbox {
 
     Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/usr/local/bin/claude-fix-launch' -Content (Get-WslSandboxLauncherScriptContent) -ModeOctal '0755'
     Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/usr/local/bin/claude-fix-status' -Content (Get-WslSandboxStatusScriptContent) -ModeOctal '0755'
+    Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/usr/local/bin/claude-fix-cli' -Content (Get-WslSandboxCliScriptContent) -ModeOctal '0755'
+    Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/usr/local/bin/claude-fix-url-relay' -Content (Get-WslSandboxUrlRelayScriptContent) -ModeOctal '0755'
     Write-WslSandboxFile -DistroName $DistroName -LinuxPath '/usr/local/bin/xdg-open' -Content (Get-WslSandboxXdgOpenScriptContent) -ModeOctal '0755'
 
     $null = Invoke-WslSandboxCommand -Arguments @('--terminate', $DistroName) -TimeoutMs 30000
@@ -1812,14 +1995,153 @@ function Initialize-ClaudeFixWslSandbox {
     }
     Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
 
+    $cliInstallResult = $null
+    if ($WithCli) {
+        $cliInstallResult = Install-ClaudeFixWslCli -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    }
+
     $probe = Invoke-WslSandboxIsolationProbe -DistroName $DistroName -LinuxUser $script:DefaultSandboxLinuxUser
     return [pscustomobject]@{
         DistroName = $DistroName
         LinuxUser  = $script:DefaultSandboxLinuxUser
         InstallDir = $distroDir
         Reattached = [bool]$distroExistsAlready
+        CliInstall = $cliInstallResult
         Isolation  = $probe
         WslConfig  = (Get-WslConfigPrivacyInfo)
+    }
+}
+
+function Get-WslSandboxClaudeCliStatus {
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [switch]$AllowBoot
+    )
+    $status = Get-ClaudeFixWslSandboxStatus -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    if (-not $status.DistroExists) {
+        return [pscustomobject]@{
+            Checked   = $false
+            Installed = $false
+            Version   = ''
+            Path      = ''
+        }
+    }
+    if (-not $status.DistroRunning -and -not $AllowBoot) {
+        return [pscustomobject]@{
+            Checked   = $false
+            Installed = $false
+            Version   = ''
+            Path      = ''
+        }
+    }
+
+    $probeScript = @(
+        'set -euo pipefail',
+        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        'bin="$(command -v claude 2>/dev/null || true)"',
+        'if [[ -z "$bin" ]]; then',
+        '  echo "INSTALLED=0"',
+        '  exit 0',
+        'fi',
+        'ver="$("$bin" --version 2>/dev/null | head -n 1 || true)"',
+        'echo "INSTALLED=1"',
+        'echo "PATH=$bin"',
+        'echo "VERSION=$ver"'
+    ) -join "`n"
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', $status.LinuxUser, '--exec', '/bin/bash', '-s') -StandardInput ($probeScript + "`n") -TimeoutMs 15000
+    if (-not $res.Success) {
+        return [pscustomobject]@{
+            Checked   = $false
+            Installed = $false
+            Version   = ''
+            Path      = ''
+        }
+    }
+
+    $installed = $false
+    $cliPath = ''
+    $cliVersion = ''
+    foreach ($line in ($res.StdOut -split "`n")) {
+        $t = $line.Trim()
+        if ($t -eq 'INSTALLED=1') { $installed = $true }
+        elseif ($t.StartsWith('PATH=', [System.StringComparison]::Ordinal)) { $cliPath = $t.Substring(5).Trim() }
+        elseif ($t.StartsWith('VERSION=', [System.StringComparison]::Ordinal)) { $cliVersion = $t.Substring(8).Trim() }
+    }
+
+    return [pscustomobject]@{
+        Checked   = $true
+        Installed = $installed
+        Version   = $cliVersion
+        Path      = $cliPath
+    }
+}
+
+function Install-ClaudeFixWslCli {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles')
+    )
+    $status = Get-ClaudeFixWslSandboxStatus -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    if (-not $status.DistroExists) {
+        throw ("WSL2 sandbox distro '{0}' is not initialized. Run 'claude-fix sandbox init' first." -f $status.DistroName)
+    }
+    if (-not (Test-ValidSandboxDistroName -Name $status.DistroName)) {
+        throw ("Refusing to install CLI into non-claude-fix distro '{0}'." -f $status.DistroName)
+    }
+    if (-not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
+        throw ("Invalid sandbox Linux username: '{0}'" -f $status.LinuxUser)
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($status.DistroName, 'Install Linux Claude Code CLI inside WSL2 sandbox')) {
+        return [pscustomobject]@{
+            DistroName = $status.DistroName
+            LinuxUser  = $status.LinuxUser
+            Installed  = $false
+            Version    = ''
+            Path       = ''
+        }
+    }
+
+    Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/claude-fix-cli' -Content (Get-WslSandboxCliScriptContent) -ModeOctal '0755'
+    Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/claude-fix-url-relay' -Content (Get-WslSandboxUrlRelayScriptContent) -ModeOctal '0755'
+
+    Write-Host ("Installing Linux Claude Code CLI inside '{0}' as '{1}'..." -f $status.DistroName, $status.LinuxUser)
+    $installScript = @(
+        'set -euo pipefail',
+        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        'curl --proto ''=https'' --tlsv1.2 -fsSL https://claude.ai/install.sh | bash',
+        'bin="$(command -v claude || true)"',
+        'if [[ -z "$bin" && -x "$HOME/.local/bin/claude" ]]; then bin="$HOME/.local/bin/claude"; fi',
+        'if [[ -z "$bin" ]]; then echo "claude binary not found after install" >&2; exit 1; fi',
+        'ver="$("$bin" --version 2>/dev/null | head -n 1 || true)"',
+        'echo "PATH=$bin"',
+        'echo "VERSION=$ver"'
+    ) -join "`n"
+
+    $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', $status.LinuxUser, '--exec', '/bin/bash', '-s') -StandardInput ($installScript + "`n") -TimeoutMs 300000
+    if (-not $res.Success) {
+        throw ("Failed installing Linux Claude Code CLI inside '{0}' (Exit {1}): {2}" -f $status.DistroName, $res.ExitCode, $res.StdErr)
+    }
+
+    $cliPath = ''
+    $cliVersion = ''
+    foreach ($line in ($res.StdOut -split "`n")) {
+        $t = $line.Trim()
+        if ($t.StartsWith('PATH=', [System.StringComparison]::Ordinal)) { $cliPath = $t.Substring(5).Trim() }
+        elseif ($t.StartsWith('VERSION=', [System.StringComparison]::Ordinal)) { $cliVersion = $t.Substring(8).Trim() }
+    }
+
+    return [pscustomobject]@{
+        DistroName = $status.DistroName
+        LinuxUser  = $status.LinuxUser
+        Installed  = $true
+        Version    = $cliVersion
+        Path       = $cliPath
     }
 }
 
@@ -1847,6 +2169,8 @@ function Update-ClaudeFixWslSandbox {
     Write-Host ("Refreshing launcher wrappers and updating Linux claude-desktop inside '{0}'..." -f $status.DistroName)
     Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/claude-fix-launch' -Content (Get-WslSandboxLauncherScriptContent) -ModeOctal '0755'
     Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/claude-fix-status' -Content (Get-WslSandboxStatusScriptContent) -ModeOctal '0755'
+    Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/claude-fix-cli' -Content (Get-WslSandboxCliScriptContent) -ModeOctal '0755'
+    Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/claude-fix-url-relay' -Content (Get-WslSandboxUrlRelayScriptContent) -ModeOctal '0755'
     Write-WslSandboxFile -DistroName $status.DistroName -LinuxPath '/usr/local/bin/xdg-open' -Content (Get-WslSandboxXdgOpenScriptContent) -ModeOctal '0755'
 
     $updateScript = @(
@@ -1924,10 +2248,48 @@ function Update-ClaudeFixWslSandbox {
         }
     }
 
+    $cliUpdated = $false
+    $cliUpdateScript = @(
+        'set -euo pipefail',
+        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        'if command -v claude >/dev/null 2>&1; then',
+        '  claude update >/dev/null 2>&1 || true',
+        '  echo "CLI_UPDATED=1"',
+        'fi'
+    ) -join "`n"
+    $cliUpdRes = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', $status.LinuxUser, '--exec', '/bin/bash', '-s') -StandardInput ($cliUpdateScript + "`n") -TimeoutMs 120000
+    if ($cliUpdRes.Success -and $cliUpdRes.StdOut -match 'CLI_UPDATED=1') {
+        $cliUpdated = $true
+    }
+
+    $wslCliRebuilt = $false
+    if (Test-Path -LiteralPath $paths.WslCliExePath -PathType Leaf) {
+        $wslSharedDir = Join-Path $CSharpSourceRoot 'Shared'
+        $wslCliSrc = Join-Path $CSharpSourceRoot 'WslCli\Program.cs'
+        if ((Test-Path -LiteralPath $wslSharedDir -PathType Container) -and (Test-Path -LiteralPath $wslCliSrc -PathType Leaf)) {
+            $wslSharedFiles = @(Get-ChildItem -LiteralPath $wslSharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+            $wslComp = Invoke-CscCompile `
+                -SourceFiles (@($wslSharedFiles) + @($wslCliSrc)) `
+                -OutputPath $paths.WslCliExePath `
+                -Target 'exe' `
+                -References @('System.Runtime.Serialization.dll', 'System.Xml.dll') `
+                -Optimize `
+                -NoThrow
+            if ($wslComp.Success) {
+                $wslCliRebuilt = $true
+            }
+            else {
+                Write-Warning ("Could not rebuild claude-wsl-cli.exe: {0}" -f $wslComp.Output)
+            }
+        }
+    }
+
     return [pscustomobject]@{
         DistroName       = $status.DistroName
         ClaudeVersion    = $newVersion
         LaunchersRebuilt = $launchersRebuilt
+        CliUpdated       = $cliUpdated
+        WslCliRebuilt    = $wslCliRebuilt
     }
 }
 
@@ -2264,6 +2626,8 @@ Export-ModuleMember -Function @(
     'Get-WslSandboxGschemaOverrideContent',
     'Get-WslSandboxLauncherScriptContent',
     'Get-WslSandboxStatusScriptContent',
+    'Get-WslSandboxCliScriptContent',
+    'Get-WslSandboxUrlRelayScriptContent',
     'Get-WslSandboxXdgOpenScriptContent',
     'Get-WslConfigPrivacyInfo',
     'Resolve-WslImageFromManifest',
@@ -2280,6 +2644,8 @@ Export-ModuleMember -Function @(
     'Get-ClaudeFixWslSandboxStatus',
     'Get-ClaudeFixWslSandboxList',
     'Initialize-ClaudeFixWslSandbox',
+    'Get-WslSandboxClaudeCliStatus',
+    'Install-ClaudeFixWslCli',
     'Update-ClaudeFixWslSandbox',
     'Mount-ClaudeFixWslFolder',
     'Dismount-ClaudeFixWslFolder',

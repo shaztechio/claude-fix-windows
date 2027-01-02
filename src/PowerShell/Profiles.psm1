@@ -491,6 +491,8 @@ function New-ClaudeFixManagedProfile {
 
         [string]$ClaudeConfigDir = '',
 
+        [switch]$HostCli,
+
         [string]$Color = '',
 
         [string]$IconPath = '',
@@ -530,13 +532,20 @@ function New-ClaudeFixManagedProfile {
         }
     }
 
+    $pairWslCli = ($normSandboxMode -eq 'wsl2' -and -not $HostCli -and -not [string]::IsNullOrWhiteSpace($ClaudeConfigDir))
+    $addHostClaudeConfigDir = if ($pairWslCli) { '' } else { $ClaudeConfigDir }
+    $addWslClaudeConfigDir = if ($pairWslCli) { $ClaudeConfigDir } else { '' }
+    $addShimMode = if ($pairWslCli) { 'wsl2' } elseif (-not [string]::IsNullOrWhiteSpace($ClaudeConfigDir)) { 'host' } else { '' }
+
     $profileObj = Add-ClaudeFixProfile `
         -Config $config `
         -Name $Name `
         -UserDataDir $UserDataDir `
         -IsolateLocalAppData:$IsolateLocalAppData `
         -LocalAppDataDir $LocalAppDataDir `
-        -ClaudeConfigDir $ClaudeConfigDir `
+        -ClaudeConfigDir $addHostClaudeConfigDir `
+        -ClaudeShimMode $addShimMode `
+        -WslClaudeConfigDir $addWslClaudeConfigDir `
         -Color $Color `
         -SandboxMode $normSandboxMode `
         -InstallRoot $paths.InstallRoot
@@ -562,7 +571,25 @@ function New-ClaudeFixManagedProfile {
     }
     $cliCfgDirResult = $null
     $shimResult = $null
-    if (-not [string]::IsNullOrWhiteSpace([string]$profileObj.claudeConfigDir)) {
+    if ($pairWslCli -and -not [string]::IsNullOrWhiteSpace([string]$profileObj.wslClaudeConfigDir)) {
+        $wslBinRes = New-ClaudeFixWslCliBinary `
+            -InstallRoot $paths.InstallRoot `
+            -ProfilesRoot $paths.ProfilesRoot `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -WhatIf:$WhatIfPreference
+        $shimResult = New-ProfileWslCliShim `
+            -Slug ([string]$profileObj.slug) `
+            -WslCliExePath $wslBinRes.OutputPath `
+            -InstallRoot $paths.InstallRoot `
+            -BinDir $paths.BinDir
+        if ($null -ne $shimResult -and $shimResult.Created) {
+            $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
+        }
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace([string]$profileObj.claudeConfigDir)) {
+        if ($normSandboxMode -eq 'wsl2' -and $HostCli) {
+            Write-Warning ("Profile '{0}' runs Claude Desktop in WSL2 sandbox, but --host was specified: claude-{1} will run unsandboxed on the Windows host." -f $profileObj.name, $profileObj.slug)
+        }
         $cliCfgDirResult = New-ProtectedDirectory -Path ([string]$profileObj.claudeConfigDir) -UserProfile $UserProfile
         $cliCheck = Resolve-ClaudeCodeCli
         if ($cliCheck.Found) {
@@ -1523,7 +1550,36 @@ function Rename-ClaudeFixManagedProfile {
     # Regenerate paired Claude Code CLI shims when slug changes
     $shimsUpdated = $false
     $shimResult = $null
-    if ((-not $sameSlug) -and (-not [string]::IsNullOrWhiteSpace([string]$target.claudeConfigDir))) {
+    $hasWslShim = ($target.PSObject.Properties['wslClaudeConfigDir'] -and -not [string]::IsNullOrWhiteSpace([string]$target.wslClaudeConfigDir) -and [string]::Equals([string]$target.claudeShimMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase))
+    if ((-not $sameSlug) -and $hasWslShim) {
+        $wslUser = if ($config.PSObject.Properties['sandbox'] -and $null -ne $config.sandbox -and -not [string]::IsNullOrWhiteSpace([string]$config.sandbox.wslUser)) {
+            [string]$config.sandbox.wslUser
+        }
+        else {
+            'claude'
+        }
+        $oldDefaultWslCfg = '/home/' + $wslUser + '/.claude-profiles/' + $oldSlug + '/claude-config'
+        if ([string]::Equals([string]$target.wslClaudeConfigDir, $oldDefaultWslCfg, [System.StringComparison]::Ordinal)) {
+            $target.wslClaudeConfigDir = '/home/' + $wslUser + '/.claude-profiles/' + $newSlug + '/claude-config'
+            Save-ClaudeFixConfig -Config $config -ConfigPath $paths.ConfigPath
+        }
+        $wslBinRes = New-ClaudeFixWslCliBinary `
+            -InstallRoot $paths.InstallRoot `
+            -ProfilesRoot $paths.ProfilesRoot `
+            -CSharpSourceRoot $CSharpSourceRoot
+        $shimResult = New-ProfileWslCliShim `
+            -Slug $newSlug `
+            -WslCliExePath $wslBinRes.OutputPath `
+            -InstallRoot $paths.InstallRoot `
+            -BinDir $paths.BinDir
+        $shimsUpdated = $true
+
+        $oldShimRem = Remove-ProfileCliShim -Slug $oldSlug -BinDir $paths.BinDir
+        foreach ($rp in @($oldShimRem.RemovedPaths)) {
+            $removedFiles.Add($rp) | Out-Null
+        }
+    }
+    elseif ((-not $sameSlug) -and (-not [string]::IsNullOrWhiteSpace([string]$target.claudeConfigDir))) {
         $resolvedCli = $CliPath
         if ([string]::IsNullOrWhiteSpace($resolvedCli)) {
             $cliCheck = Resolve-ClaudeCodeCli

@@ -356,7 +356,7 @@ namespace ClaudeFix.SharedUi
                 {
                     ProfileConfig capturedProf = profile;
                     string capturedShim = shimPath;
-                    ToolStripMenuItem cliItem = new ToolStripMenuItem("Open Claude Code CLI (claude-" + profile.Slug + ")");
+                    ToolStripMenuItem cliItem = new ToolStripMenuItem(PickerHelper.FormatCliMenuLabel(profile));
                     cliItem.Click += delegate
                     {
                         if (_options.OnOpenCli(capturedProf, capturedShim))
@@ -587,9 +587,10 @@ namespace ClaudeFix.SharedUi
             {
                 subText = subText + "  \u2022  WSL2 sandbox";
             }
-            if (_options.IsLaunchMode && profile != null && !string.IsNullOrWhiteSpace(profile.ClaudeConfigDir))
+            string cliTag = (_options.IsLaunchMode && profile != null) ? PickerHelper.FormatCliSublineTag(profile) : null;
+            if (!string.IsNullOrEmpty(cliTag))
             {
-                subText = subText + "  \u2022  CLI";
+                subText = subText + "  \u2022  " + cliTag;
             }
             if (isLastUsed)
             {

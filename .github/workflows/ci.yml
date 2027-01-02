@@ -155,4 +155,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "claude-router.exe compilation failed with exit code $LASTEXITCODE." }
           & $csc /nologo /target:winexe /optimize+ /out:$pickerOut /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sharedCs @sharedUiCs @pickerCs
           if ($LASTEXITCODE -ne 0) { throw "claude-picker.exe compilation failed with exit code $LASTEXITCODE." }
-          Write-Host "Compiled claude-router.exe and claude-picker.exe cleanly."
+          $wslCliCs = @(Get-ChildItem -Path './src/CSharp/WslCli' -Filter '*.cs' | Select-Object -ExpandProperty FullName)
+          $wslCliOut = Join-Path $outDir 'claude-wsl-cli.exe'
+          & $csc /nologo /target:exe /optimize+ /out:$wslCliOut /r:System.Runtime.Serialization.dll /r:System.Xml.dll @sharedCs @wslCliCs
+          if ($LASTEXITCODE -ne 0) { throw "claude-wsl-cli.exe compilation failed with exit code $LASTEXITCODE." }
+          Write-Host "Compiled claude-router.exe, claude-picker.exe, and claude-wsl-cli.exe cleanly."

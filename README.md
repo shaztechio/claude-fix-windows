@@ -36,13 +36,13 @@ Inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix) (macOS) 
   - Intercepts browser `claude://` sign-in and connector callbacks, routing automatically when only one profile is running.
 
 - **[Optional WSL2 + WSLg sandbox ("The Glass Room")](#wsl2-sandboxing--privacy-the-glass-room)**
-  - Runs official Linux Claude Desktop inside an isolated `claude-fix-sandbox` VM (free on **Windows 10/11 Home & Pro**).
-  - Locked down by default (`automount=false`, `interop=false`, non-root user, NAT networking) with opt-in single-folder mounting.
-  - Native Windows windows, per-profile taskbar icons & pinning, persistent GNOME Keyring logins, and **seamless host-browser sign-in** (one-way `https://`-only bridge out + `claude://` OAuth routing back in).
+  - Runs official Linux Claude Desktop (and optionally Linux Claude Code CLI via `sandbox install-cli`) inside an isolated `claude-fix-sandbox` VM (free on **Windows 10/11 Home & Pro**).
+  - Locked down by default (`automount=false`, `interop=false`, non-root user, NAT networking) with opt-in single-folder mounting and confirmation-gated interactive auto-mount for WSL2 CLI shims.
+  - Native Windows windows, per-profile taskbar icons & pinning, persistent GNOME Keyring logins, and **seamless host-browser sign-in** (one-way `https://`-only bridge out for both WSLg Desktop and WSL2 CLI + `claude://` OAuth routing back in).
 
 - **Claude Code CLI pairing & portable `.zip` backups**
   - Run multiple accounts side-by-side without modifying official Claude Desktop.
-  - Pair each profile with its own `CLAUDE_CONFIG_DIR` (`claude-<slug>` shims) and back up or restore profiles with `claude-fix export` / `import`.
+  - Pair each profile with its own `CLAUDE_CONFIG_DIR` (`claude-<slug>` shims — WSL2-native with per-profile `XDG_*` isolation by default on `--sandbox wsl2` profiles, or `--host` opt-out) and back up or restore profiles with `claude-fix export` / `import`.
 
 ---
 
@@ -138,6 +138,7 @@ claude-fix sandbox init
 claude-fix create Work --sandbox
 claude-fix sandbox list
 claude-fix sandbox status --probe
+claude-fix sandbox install-cli       # Install Linux Claude Code CLI inside the sandbox
 claude-fix sandbox update
 claude-fix sandbox reset-notice      # Re-enable the WSLg launch notice dialog
 
@@ -165,10 +166,16 @@ claude-fix create Personal --claude-config-dir "$env:USERPROFILE\.claude-persona
 # Or pair existing profiles later
 claude-fix config-dir Work "$env:USERPROFILE\.claude-work"
 claude-fix config-dir Personal "$env:USERPROFILE\.claude-personal"
+
+# WSL2 sandboxed profiles (defaults to Linux `claude` inside `claude-fix-sandbox`)
+claude-fix sandbox install-cli
+claude-fix config-dir WorkWsl                                    # auto: /home/claude/.claude-profiles/workwsl/claude-config
+claude-fix config-dir WorkWsl "$env:USERPROFILE\.claude-work" --host  # explicit host-side CLI opt-out
 ```
 
 - **Command Prompt (`cmd.exe`):** Use `%USERPROFILE%\.claude-work` instead of `$env:USERPROFILE\.claude-work`.
 - **Custom CLI location:** If `claude` is not auto-detected on `PATH`, pass `--cli-path "C:\path\to\claude.exe"`.
+- **WSL2 sandboxed profiles:** Pairing a `--sandbox wsl2` profile defaults to a **WSL2-native** `claude-<slug>` shim (`claude-wsl-cli.exe` → `/usr/local/bin/claude-fix-cli`) that runs Linux `claude` inside `claude-fix-sandbox`, isolates both `CLAUDE_CONFIG_DIR` and `XDG_*` per profile, shares `CLAUDE_CONFIG_DIR` with WSL2 Claude Desktop, auto-opens your Windows browser for OAuth via a sideband `https://` URL bridge, and prompts interactively before mounting an unmounted host working directory. Pass `--host "$env:USERPROFILE\.claude-work"` to explicitly opt into a Windows host CLI shim instead.
 
 ### 2. Run Claude Code CLI per account
 

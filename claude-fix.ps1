@@ -85,6 +85,7 @@ function Get-ClaudeFixHelpCatalog {
                         [pscustomobject]@{ Syntax = '--icon <Path>'; Flags = @('--icon'); Description = 'Custom .ico/.png/.jpg/.bmp image file (single profile only)' }
                         [pscustomobject]@{ Syntax = '--label <Char>'; Flags = @('--label'); Description = 'Custom badge character for generated .ico (single profile only)' }
                         [pscustomobject]@{ Syntax = '--claude-config-dir <Path>'; Flags = @('--claude-config-dir'); Description = 'Pair a CLAUDE_CONFIG_DIR path and create claude-<slug> shims (single profile only)' }
+                        [pscustomobject]@{ Syntax = '--host'; Flags = @('--host'); Description = 'Use Windows host Claude Code CLI shim instead of WSL2 sandbox shim (with --sandbox wsl2)' }
                         [pscustomobject]@{ Syntax = '--user-data-dir <Path>'; Flags = @('--user-data-dir'); Description = 'Custom --user-data-dir path (single profile only; native profiles)' }
                         [pscustomobject]@{ Syntax = '--isolate-localappdata'; Flags = @('--isolate-localappdata'); Description = 'Opt-in per-profile LOCALAPPDATA isolation (for older MSIX builds)' }
                         [pscustomobject]@{ Syntax = '--no-desktop'; Flags = @('--no-desktop'); Description = 'Skip creating Desktop .lnk shortcut(s)' }
@@ -346,18 +347,22 @@ function Get-ClaudeFixHelpCatalog {
                 [pscustomobject]@{
                     Name         = 'config-dir'
                     Aliases      = @()
-                    Headline     = 'config-dir <Prof> <Path|default>'
-                    Summary      = 'Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims'
+                    Headline     = 'config-dir <Prof> [Path|auto|default]'
+                    Summary      = 'Pair or unpair CLAUDE_CONFIG_DIR and claude-<slug> CLI shims (WSL2-native for WSL2 profiles)'
                     SupportsJson = $false
                     Usage        = @(
-                        'claude-fix config-dir <Profile> <Path|default> [options]'
+                        'claude-fix config-dir <Profile> [Path|auto|default] [options]'
                     )
                     Subcommands  = @()
                     Options      = @(
-                        [pscustomobject]@{ Syntax = '--cli-path <Path>'; Flags = @('--cli-path'); Description = 'Explicit path to Claude Code CLI executable' }
+                        [pscustomobject]@{ Syntax = '--host'; Flags = @('--host'); Description = 'Use Windows host Claude Code CLI shim for a WSL2 profile (runs outside sandbox)' }
+                        [pscustomobject]@{ Syntax = '--cli-path <Path>'; Flags = @('--cli-path'); Description = 'Explicit path to Windows host Claude Code CLI executable' }
                     )
                     Examples     = @(
                         'claude-fix config-dir Work "$HOME\.claude-work"'
+                        'claude-fix config-dir WorkWsl'
+                        'claude-fix config-dir WorkWsl /home/claude/.claude-work'
+                        'claude-fix config-dir WorkWsl "$HOME\.claude-work" --host'
                         'claude-fix config-dir Work default'
                     )
                 },
@@ -434,11 +439,22 @@ function Get-ClaudeFixHelpCatalog {
                             Name        = 'init'
                             Headline    = 'init'
                             Summary     = 'Provision or re-attach the locked-down WSL2 sandbox distro and Linux Claude Desktop'
-                            Usage       = @('claude-fix sandbox init [--distro-name <Name>] [--base-distro <Name>] [--rootfs <Path>] [--skip-claude-install] [--json]')
-                            OptionFlags = @('--distro-name', '--base-distro', '--rootfs', '--skip-claude-install')
+                            Usage       = @('claude-fix sandbox init [--distro-name <Name>] [--base-distro <Name>] [--rootfs <Path>] [--skip-claude-install] [--with-cli] [--json]')
+                            OptionFlags = @('--distro-name', '--base-distro', '--rootfs', '--skip-claude-install', '--with-cli')
                             Examples    = @(
                                 'claude-fix sandbox init'
+                                'claude-fix sandbox init --with-cli'
                                 'claude-fix sandbox init --distro-name claude-fix-work --base-distro Ubuntu-24.04'
+                            )
+                        },
+                        [pscustomobject]@{
+                            Name        = 'install-cli'
+                            Headline    = 'install-cli'
+                            Summary     = 'Install Linux Claude Code CLI inside the WSL2 sandbox distro'
+                            Usage       = @('claude-fix sandbox install-cli [--json]')
+                            OptionFlags = @()
+                            Examples    = @(
+                                'claude-fix sandbox install-cli'
                             )
                         },
                         [pscustomobject]@{
@@ -532,6 +548,7 @@ function Get-ClaudeFixHelpCatalog {
                         [pscustomobject]@{ Syntax = '--base-distro <Name>'; Flags = @('--base-distro'); Description = 'Base WSL distribution to install (with init; default: Ubuntu-24.04)' }
                         [pscustomobject]@{ Syntax = '--rootfs <Path>'; Flags = @('--rootfs'); Description = 'Local .wsl or .tar.gz image path for offline setup (with init)' }
                         [pscustomobject]@{ Syntax = '--skip-claude-install'; Flags = @('--skip-claude-install'); Description = 'Provision locked-down WSL2 distro without installing claude-desktop (with init)' }
+                        [pscustomobject]@{ Syntax = '--with-cli'; Flags = @('--with-cli'); Description = 'Also install Linux Claude Code CLI inside the WSL2 sandbox (with init)' }
                         [pscustomobject]@{ Syntax = '--probe'; Flags = @('--probe'); Description = 'Run live isolation probes inside the WSL2 distro (with status)' }
                         [pscustomobject]@{ Syntax = '--mount-name <Name>'; Flags = @('--mount-name'); Description = 'Custom folder name under /home/claude/workspace/<Name> (with mount)' }
                         [pscustomobject]@{ Syntax = '--read-only'; Flags = @('--read-only'); Description = 'Mount the shared host folder read-only (with mount)' }
@@ -944,7 +961,7 @@ function Get-ClaudeFixCommandHelpText {
         $lines.Add((Format-ClaudeFixHelpColumnLine -Indent '  ' -Left $gOpt.Syntax -Right $gDesc -Width 24)) | Out-Null
     }
 
-    $examples = if ($null -ne $subMeta) { @($subMeta.Examples) } else { @($cmdMeta.Examples) }
+    $examples = @(if ($null -ne $subMeta) { @($subMeta.Examples) } else { @($cmdMeta.Examples) })
     if ($examples.Count -gt 0) {
         $lines.Add('') | Out-Null
         $lines.Add('Examples:') | Out-Null
@@ -1062,6 +1079,8 @@ function ConvertFrom-CliArgumentList {
     $sandboxMode = ''
     $readOnly = $false
     $skipClaudeInstall = $false
+    $withCli = $false
+    $hostCli = $false
     $keepCache = $false
     $probe = $false
     $startMenuDir = [System.Environment]::GetFolderPath('Programs')
@@ -1151,6 +1170,12 @@ function ConvertFrom-CliArgumentList {
             }
             '^(--skip-claude-install|-SkipClaudeInstall)$' {
                 $skipClaudeInstall = $true
+            }
+            '^(--with-cli|-WithCli)$' {
+                $withCli = $true
+            }
+            '^(--host|-HostCli)$' {
+                $hostCli = $true
             }
             '^(--keep-cache|-KeepCache)$' {
                 $keepCache = $true
@@ -1295,6 +1320,8 @@ function ConvertFrom-CliArgumentList {
         SandboxMode         = $sandboxMode
         ReadOnly            = $readOnly
         SkipClaudeInstall   = $skipClaudeInstall
+        WithCli             = $withCli
+        HostCli             = $hostCli
         KeepCache           = $keepCache
         Probe               = $probe
         StartMenuDir        = $startMenuDir
@@ -1367,6 +1394,8 @@ function Get-ProfileStatusEntry {
             UserDataDir         = [string]$prof.userDataDir
             IsolateLocalAppData = [bool]$prof.isolateLocalAppData
             ClaudeConfigDir     = $prof.claudeConfigDir
+            ClaudeShimMode      = if ($prof.PSObject.Properties['claudeShimMode']) { $prof.claudeShimMode } else { $null }
+            WslClaudeConfigDir  = if ($prof.PSObject.Properties['wslClaudeConfigDir']) { $prof.wslClaudeConfigDir } else { $null }
             Color               = [string]$prof.color
             LauncherExePath     = $prof.launcherExePath
         }) | Out-Null
@@ -1581,12 +1610,15 @@ function Invoke-ClaudeFixCli {
                     profiles      = @($existingCfg.profiles)
                 }
                 foreach ($profileName in $opts.Positional) {
+                    $simPairWsl = ($effectiveSandbox -eq 'wsl2' -and -not $opts.HostCli -and -not [string]::IsNullOrWhiteSpace($opts.ClaudeConfigDir))
                     $simProfile = Add-ClaudeFixProfile `
                         -Config $simConfig `
                         -Name $profileName `
                         -UserDataDir $opts.UserDataDir `
                         -IsolateLocalAppData:$opts.IsolateLocalAppData `
-                        -ClaudeConfigDir $opts.ClaudeConfigDir `
+                        -ClaudeConfigDir $(if ($simPairWsl) { '' } else { $opts.ClaudeConfigDir }) `
+                        -ClaudeShimMode $(if ($simPairWsl) { 'wsl2' } elseif (-not [string]::IsNullOrWhiteSpace($opts.ClaudeConfigDir)) { 'host' } else { '' }) `
+                        -WslClaudeConfigDir $(if ($simPairWsl) { $opts.ClaudeConfigDir } else { '' }) `
                         -Color $opts.Color `
                         -SandboxMode $effectiveSandbox `
                         -InstallRoot $paths.InstallRoot
@@ -1607,6 +1639,7 @@ function Invoke-ClaudeFixCli {
                         -UserDataDir $opts.UserDataDir `
                         -IsolateLocalAppData:$opts.IsolateLocalAppData `
                         -ClaudeConfigDir $opts.ClaudeConfigDir `
+                        -HostCli:$opts.HostCli `
                         -Color $opts.Color `
                         -IconPath $opts.IconPath `
                         -IconLabel $opts.IconLabel `
@@ -2048,7 +2081,20 @@ function Invoke-ClaudeFixCli {
                 $statusText = if ($r.Running) { 'running' } else { 'stopped' }
                 $sbTag = if ([string]::Equals([string]$r.SandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) { ' [WSL2]' } else { '' }
                 $lastTag = if ($r.LastUsed) { ' [last-used]' } else { '' }
-                $cfgDir = if (-not [string]::IsNullOrWhiteSpace([string]$r.ClaudeConfigDir)) { [string]$r.ClaudeConfigDir } else { '<default>' }
+                $cfgDir = if ($r.PSObject.Properties['WslClaudeConfigDir'] -and -not [string]::IsNullOrWhiteSpace([string]$r.WslClaudeConfigDir)) {
+                    ('{0} [WSL2]' -f $r.WslClaudeConfigDir)
+                }
+                elseif (-not [string]::IsNullOrWhiteSpace([string]$r.ClaudeConfigDir)) {
+                    if ([string]::Equals([string]$r.SandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        ('{0} [host]' -f $r.ClaudeConfigDir)
+                    }
+                    else {
+                        [string]$r.ClaudeConfigDir
+                    }
+                }
+                else {
+                    '<default>'
+                }
                 Write-Host ('- {0} ({1}) [{2}]{3}{4}' -f $r.Name, $r.Slug, $statusText, $sbTag, $lastTag)
                 if ([string]::Equals([string]$r.SandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase)) {
                     Write-Host ('    WSL Data:        {0}' -f $r.WslUserDataDir)
@@ -2292,6 +2338,7 @@ function Invoke-ClaudeFixCli {
                             InstallRoot       = $paths.InstallRoot
                             ProfilesRoot      = $paths.ProfilesRoot
                             SkipClaudeInstall = [bool]$opts.SkipClaudeInstall
+                            WithCli           = [bool]$opts.WithCli
                         }
                         if (-not [string]::IsNullOrWhiteSpace($opts.DistroName)) { $initParams['DistroName'] = $opts.DistroName }
                         if (-not [string]::IsNullOrWhiteSpace($opts.BaseDistro)) { $initParams['BaseDistro'] = $opts.BaseDistro }
@@ -2430,6 +2477,18 @@ function Invoke-ClaudeFixCli {
                         Write-Host $res.Message -ForegroundColor $color
                         return $(if ($res.AlreadyReady -or $res.Succeeded) { 0 } else { 1 })
                     }
+                    'install-cli' {
+                        $res = Install-ClaudeFixWslCli `
+                            -InstallRoot $paths.InstallRoot `
+                            -ProfilesRoot $paths.ProfilesRoot
+                        if ($opts.AsJson) {
+                            Write-Output ($res | ConvertTo-Json -Depth 6)
+                            return 0
+                        }
+                        $verPart = if (-not [string]::IsNullOrWhiteSpace([string]$res.Version)) { (' (' + $res.Version + ')') } else { '' }
+                        Write-Host ("Installed Linux Claude Code CLI inside '{0}'{1}: {2}" -f $res.DistroName, $verPart, $res.Path) -ForegroundColor Green
+                        return 0
+                    }
                     'update' {
                         $res = Update-ClaudeFixWslSandbox `
                             -InstallRoot $paths.InstallRoot `
@@ -2518,24 +2577,37 @@ function Invoke-ClaudeFixCli {
             }
         }
         'config-dir' {
-            if ($opts.Positional.Count -ne 2) {
+            if ($opts.Positional.Count -lt 1 -or $opts.Positional.Count -gt 2) {
                 Write-ClaudeFixCommandUsage -Command 'config-dir'
                 return 2
             }
 
+            $cfgDirArg = if ($opts.Positional.Count -eq 2) { $opts.Positional[1] } else { '' }
+
             try {
                 $res = Set-ClaudeFixProfilePairing `
                     -NameOrSlug $opts.Positional[0] `
-                    -ClaudeConfigDir $opts.Positional[1] `
+                    -ClaudeConfigDir $cfgDirArg `
+                    -HostCli:$opts.HostCli `
                     -InstallRoot $paths.InstallRoot `
                     -ProfilesRoot $paths.ProfilesRoot `
-                    -CliPath $opts.CliPath
+                    -CliPath $opts.CliPath `
+                    -CSharpSourceRoot $script:CSharpSourceRoot
 
                 if ($res.Paired) {
-                    Write-Host ("Paired profile '{0}' with CLAUDE_CONFIG_DIR: {1}" -f $res.Profile.name, $res.Profile.claudeConfigDir) -ForegroundColor Green
-                    if ($null -ne $res.ShimResult -and $res.ShimResult.Created) {
-                        Write-Host ("  CLI Shims: {0}, {1}" -f $res.ShimResult.CmdShimPath, $res.ShimResult.PsShimPath)
-                        Write-Host ("  CLI Target:{0}" -f $res.ShimResult.CliPath)
+                    if ($res.ShimMode -eq 'wsl2') {
+                        Write-Host ("Paired profile '{0}' with WSL2 CLAUDE_CONFIG_DIR: {1}" -f $res.Profile.name, $res.Profile.wslClaudeConfigDir) -ForegroundColor Green
+                        if ($null -ne $res.ShimResult -and $res.ShimResult.Created) {
+                            Write-Host ("  CLI Shims:  {0}, {1}" -f $res.ShimResult.CmdShimPath, $res.ShimResult.PsShimPath)
+                            Write-Host ("  WSL Proxy:  {0} (runs Linux 'claude' inside WSL2 sandbox)" -f $res.ShimResult.CliPath)
+                        }
+                    }
+                    else {
+                        Write-Host ("Paired profile '{0}' with CLAUDE_CONFIG_DIR: {1}" -f $res.Profile.name, $res.Profile.claudeConfigDir) -ForegroundColor Green
+                        if ($null -ne $res.ShimResult -and $res.ShimResult.Created) {
+                            Write-Host ("  CLI Shims: {0}, {1}" -f $res.ShimResult.CmdShimPath, $res.ShimResult.PsShimPath)
+                            Write-Host ("  CLI Target:{0}" -f $res.ShimResult.CliPath)
+                        }
                     }
                 }
                 else {

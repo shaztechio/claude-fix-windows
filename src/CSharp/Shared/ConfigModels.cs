@@ -120,12 +120,54 @@ namespace ClaudeFix.Shared
         [DataMember(Name = "wslUserDataDir", Order = 12, EmitDefaultValue = false)]
         public string WslUserDataDir { get; set; }
 
+        [DataMember(Name = "claudeShimMode", Order = 13, EmitDefaultValue = false)]
+        public string ClaudeShimMode { get; set; }
+
+        [DataMember(Name = "wslClaudeConfigDir", Order = 14, EmitDefaultValue = false)]
+        public string WslClaudeConfigDir { get; set; }
+
         public bool IsWslSandbox
         {
             get
             {
                 return !string.IsNullOrWhiteSpace(SandboxMode) &&
                        string.Equals(SandboxMode.Trim(), "wsl2", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public bool HasPairedCli
+        {
+            get
+            {
+                return !string.IsNullOrWhiteSpace(ClaudeConfigDir) ||
+                       !string.IsNullOrWhiteSpace(WslClaudeConfigDir);
+            }
+        }
+
+        public string EffectiveClaudeShimMode
+        {
+            get
+            {
+                if (IsWslSandbox)
+                {
+                    if (!string.IsNullOrWhiteSpace(ClaudeShimMode) &&
+                        string.Equals(ClaudeShimMode.Trim(), "host", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return "host";
+                    }
+                    return "wsl2";
+                }
+                return "host";
+            }
+        }
+
+        public bool UsesWslCliShim
+        {
+            get
+            {
+                return IsWslSandbox &&
+                       string.Equals(EffectiveClaudeShimMode, "wsl2", StringComparison.OrdinalIgnoreCase) &&
+                       !string.IsNullOrWhiteSpace(WslClaudeConfigDir);
             }
         }
     }

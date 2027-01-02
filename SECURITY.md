@@ -413,3 +413,15 @@ All forward-looking security controls tracked for [PLAN.md](PLAN.md) Phases 1–
 - **Locations:** [`src/CSharp/Shared/ProfileDetector.cs`](src/CSharp/Shared/ProfileDetector.cs) (`RunWslCaptureQuick`)
 - **Remediation:**
   - Switched to asynchronous `BeginOutputReadLine()` / `BeginErrorReadLine()` with a 64 KB stdout capture cap and stderr draining before `WaitForExit(timeoutMs)`, killing timed-out probes cleanly.
+
+---
+
+## WSL2-Native Claude Code CLI Shims (`#76`) Security Controls
+
+The WSL2-native CLI shim architecture (`src/CSharp/Shared/WslCliHelper.cs`, `src/CSharp/WslCli/Program.cs`, `src/PowerShell/Shims.psm1`, `src/PowerShell/SandboxWsl.psm1`) enforces the same defense-in-depth invariants as the WSLg Desktop sandbox:
+
+- **Strict Linux home-path confinement (`SEC-18`):** `Test-ValidWslLinuxHomePath` and `WslCliHelper.IsValidWslLinuxPathUnderHome` confine `wslClaudeConfigDir` and guest `cwd` under `/home/<wslUser>/`, rejecting `..`/`.` traversal, control characters, semicolons, quotes, backticks, `$`, and backslashes. Both `/usr/local/bin/claude-fix-cli` and `/usr/local/bin/claude-fix-launch` re-validate `$HOME` containment inside the guest.
+- **Zero shell interpolation (`SEC-W1`):** `claude-wsl-cli.exe` resolves `%WINDIR%\System32\wsl.exe` directly and invokes root-owned `/usr/local/bin/claude-fix-cli` and `/usr/local/bin/claude-fix-url-relay` via `wsl.exe --exec` with Win32 `CommandLineToArgvW` escaping.
+- **Per-session `0600` sideband FIFO & `https://`-only bridge (`SEC-31`):** `WslCliHelper.IsValidWslUrlFifoPath` and `/usr/local/bin/claude-fix-url-relay` restrict FIFO paths to `/home/<user>/.claude-profiles/<slug>/url-<16hex>.fifo`, create the FIFO with mode `0600`, clean it up automatically when host stdin closes, and validate every bridged URL through `ProcessLauncher.TryExtractOpenUrlFromBridgeLine` (`https://` only, non-public IPs/loopback blocked, 1 open/sec rate limit).
+- **Host-controlled confirmation-gated auto-mount (`SEC-30`, `SEC-33`):** Unmounted host folders require interactive TTY confirmation on the Windows host (non-TTY runs fail fast), pass `WslCliHelper.IsSafeHostAutoMountPath` (blocking drive roots, protected system/user directories, `InstallRoot`, `ProfilesRoot`, and NTFS reparse points/junctions), mount via host-invoked `System32\wsl.exe -u root` (never granting `sudo` inside the guest), and run non-lazy `EBUSY`-safe `umount` on exit for session-scoped mounts.
+- **No silent sandbox bypass:** WSL2 profiles default to WSL2-native shims (`claudeShimMode: "wsl2"`); opting into a Windows host CLI shim requires explicit `--host`, emits a warning, and is clearly labeled `[host]` / `CLI (host)` in `list` and the Profile Picker.

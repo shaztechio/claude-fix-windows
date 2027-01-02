@@ -219,8 +219,10 @@ claude-fix sandbox install-wsl
 claude-fix setup --sandbox
 
 # Or step-by-step:
-claude-fix sandbox init                            # One-time distro + Linux Claude Desktop install
+claude-fix sandbox init                            # One-time distro + Linux Claude Desktop install (add --with-cli for Linux Claude Code)
+claude-fix sandbox install-cli                     # Install Linux Claude Code CLI inside the sandbox anytime
 claude-fix create Work Personal --sandbox          # Sandboxed profiles with shortcuts & custom icons
+claude-fix config-dir Work                         # Pair WSL2-native claude-work shim (or pass --host <WinPath> for host CLI)
 claude-fix launch Work                             # Launch normally
 
 # Everyday maintenance & opt-in single-folder mounting
@@ -271,13 +273,73 @@ default=claude
 
 - **Dedicated distro only:** Never modifies your existing WSL distros (`Ubuntu`, `Debian`, etc.).
 - **No shell interpolation across Windows → WSL2:**
-  - `ProcessLauncher.cs` invokes a fixed root-owned wrapper (`/usr/local/bin/claude-fix-launch`) directly by argv—never `bash -lc "..."`.
-  - Enforces `IsValidSlug`, `IsValidClaudeUri`, and Win32 `CommandLineToArgvW` escaping.
+  - `ProcessLauncher.cs` and `WslCliHelper.cs` invoke fixed root-owned wrappers (`/usr/local/bin/claude-fix-launch`, `/usr/local/bin/claude-fix-cli`, `/usr/local/bin/claude-fix-url-relay`) directly by argv—never `bash -lc "..."`.
+  - Enforces `IsValidSlug`, `IsValidClaudeUri`, strict `/home/<user>/` path confinement, and Win32 `CommandLineToArgvW` escaping.
 - **NAT networking check:** `claude-fix doctor` warns if `%USERPROFILE%\.wslconfig` sets `networkingMode=mirrored` (which shares host loopback/ports instead of NAT).
 - **Zero cold-boot during status checks:** `ProfileDetector.cs` checks `wsl.exe --list --running` first so `list`, `tray`, and `claude-router.exe` never wake a stopped VM.
 - **Known trade-offs:**
   - Windows-native `.exe` MCP servers and Windows Computer Use are intentionally unreachable from inside WSL2 (Linux MCP servers and Linux Claude Code work inside the distro).
   - Linux Cowork requires nested virtualization (`nestedVirtualization=true` in `.wslconfig` on Windows 11 + KVM).
+
+### WSL2-Native Claude Code CLI Shims (`claude-<slug>`)
+
+- **Sandbox-by-default:** Running `claude-fix config-dir <WslProfile>` (or `claude-fix create <Name> --sandbox wsl2 --claude-config-dir auto`) pairs `/home/claude/.claude-profiles/<slug>/claude-config` and generates `claude-<slug>` shims backed by `claude-wsl-cli.exe` → `/usr/local/bin/claude-fix-cli`. Your Windows terminal is only the attached TTY; Linux `claude` executes inside `claude-fix-sandbox`.
+- **Per-profile `CLAUDE_CONFIG_DIR` + `XDG_*` isolation & Desktop parity:**
+  - Both Linux `claude-desktop` (via `claude-fix-launch --config-dir`) and Linux `claude` (via `claude-fix-cli --config-dir`) export the same per-profile `CLAUDE_CONFIG_DIR`.
+  - `claude-fix-cli` also isolates `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_DATA_HOME` under `/home/claude/.claude-profiles/<slug>/xdg/{config,cache,data}` (`chmod 700`), matching `claude-fix-launch` so MCP servers and helper tools never collide across profiles.
+- **Install Linux CLI:** Run `claude-fix sandbox install-cli` (or `claude-fix sandbox init --with-cli`). `claude-fix sandbox update` refreshes `/usr/local/bin/claude-fix-cli`, `/usr/local/bin/claude-fix-url-relay`, Linux `claude` (if installed), and rebuilds `claude-wsl-cli.exe`.
+- **Host-browser OAuth login (sideband `https://` bridge):**
+  - Because `claude`'s stdout is an interactive ConPTY TUI, `claude-wsl-cli.exe` spawns a quiet background sideband relay (`/usr/local/bin/claude-fix-url-relay`) reading a per-session `0600` FIFO (`/home/<user>/.claude-profiles/<slug>/url-<16hex>.fifo`) and exports `CLAUDE_FIX_URL_FIFO` + `BROWSER=/usr/local/bin/xdg-open` into `claude-fix-cli`.
+  - Validated `https://`-only URLs (via `ProcessLauncher.TryExtractOpenUrlFromBridgeLine`, 1 open/sec rate limit) auto-open your Windows default browser just like WSLg; when `claude` exits, closing relay stdin cleanly terminates the relay and removes the FIFO.
+- **Interactive confirmation-gated auto-mount:**
+  - **Saved mounts (fast path):** If your Windows `cwd` matches an entry in `sandbox.mounts` (longest prefix match), `claude-wsl-cli.exe` ensures the `drvfs` mount is active (auto-remounting if the VM restarted) and lands directly in `/home/claude/workspace/<mount>/...`.
+  - **Unmounted folders:** After running host safety checks (`IsSafeHostAutoMountPath` — refusing drive roots, system/user directories, `.claude-fix`, `Claude-Profiles`, and NTFS junctions) and optional `.git` repo-root detection, `claude-wsl-cli.exe` prompts interactively on the host before entering the VM:
+    - `[1]` Mount read-write for this session (non-lazy `EBUSY`-safe unmount on exit)
+    - `[2]` Mount read-write and save to `sandbox.mounts`
+    - `[3]` Mount read-only for this session (unmount on exit)
+    - `[4]` Start in `/home/claude/workspace` without mounting
+    - `[q]` Cancel
+  - **Non-interactive / piped runs:** Fail fast (exit `2`) with a hint (`claude-fix sandbox mount .` or `--no-mount`) instead of hanging.
+  - **No guest `sudo`:** Mounts and unmounts are invoked from the Windows host via `System32\wsl.exe -u root`; mount-name collisions are disambiguated with a 6-char SHA-256 suffix.
+- **Explicit host opt-out:** Pass `--host <WinPath>` to `config-dir` or `create` if you intentionally want Claude Desktop sandboxed in WSL2 while running Claude Code CLI on the Windows host (labeled `[host]` in `list` and `CLI (host)` in the Profile Picker).
+
+```mermaid
+flowchart TB
+    subgraph HOST["Windows Host (Terminal / Picker)"]
+        USER["User runs: claude-work [args] from host CWD"]
+        SHIM["Host Shim: bin\\claude-work.cmd / .ps1"]
+        BRIDGE["claude-wsl-cli.exe (C# Console Proxy)"]
+        RELAY_LOOP["Background Thread: https:// URL Bridge (1/sec)"]
+        BROWSER["Windows Default Browser"]
+
+        USER --> SHIM --> BRIDGE
+        BRIDGE -. "Interactive auto-mount prompt (if unmounted)" .-> BRIDGE
+        RELAY_LOOP -- "Validated https:// only" --> BROWSER
+    end
+
+    WSL_CLI["System32\\wsl.exe -u claude --exec /usr/local/bin/claude-fix-cli (TTY inherited)"]
+    WSL_RELAY["System32\\wsl.exe -u claude --exec /usr/local/bin/claude-fix-url-relay (sideband)"]
+
+    BRIDGE --> WSL_CLI
+    BRIDGE --> WSL_RELAY
+    WSL_RELAY -- "__CLAUDE_FIX_OPEN_URL__:https://..." --> RELAY_LOOP
+
+    subgraph VM["WSL2 Sandbox: claude-fix-sandbox (automount=false, interop=false, NAT)"]
+        CLIWRAP["/usr/local/bin/claude-fix-cli (CLAUDE_CONFIG_DIR + XDG_* + CLAUDE_FIX_URL_FIFO)"]
+        RELAY["/usr/local/bin/claude-fix-url-relay (0600 FIFO -> stdout)"]
+        CC["Linux Claude Code CLI"]
+        STATE["/home/claude/.claude-profiles/work/ (claude-config + xdg)"]
+        MNT["/home/claude/workspace/<mount> (saved or session drvfs)"]
+
+        CLIWRAP --> CC
+        CC --> STATE
+        CC --> MNT
+        CC -. "xdg-open -> FIFO" .-> RELAY
+    end
+
+    WSL_CLI --> CLIWRAP
+    WSL_RELAY --> RELAY
+```
 
 ---
 
@@ -296,3 +358,5 @@ default=claude
 - [x] **Post-Release Hardening & UX (PRs #35 & #36)**
   - Added idempotent headless GNOME Keyring auto-unlock (`--password-store=gnome-libsecret` + `busctl` check + `.keyring-pass`) for persistent logins across WSL restarts.
   - Added the one-way `https://`-only Host Browser URL Bridge (`--url-bridge` private FIFO → `Launcher/Program.cs` strict validator + 1/sec rate limit → Windows default browser).
+- [x] **WSL2-Native Claude Code CLI Shims (`#76`)**
+  - Added `claude-wsl-cli.exe` (`WslCliHelper.cs`, `WslCli/Program.cs`), `/usr/local/bin/claude-fix-cli` (per-profile `CLAUDE_CONFIG_DIR` + `XDG_*`), `/usr/local/bin/claude-fix-url-relay` (sideband `https://` browser bridge), `sandbox install-cli` / `init --with-cli`, confirmation-gated interactive auto-mounting, and `--host` opt-out.

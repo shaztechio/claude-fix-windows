@@ -520,6 +520,46 @@ function Invoke-ClaudeFixDoctor {
                         -Status 'Pass' `
                         -Message ("Sandbox distro '{0}' is ready ({1}{2}, networkingMode={3})." -f $sbInfo.DistroName, $runLabel, $verSuffix, $sbInfo.WslConfig.NetworkingMode))) | Out-Null
         }
+
+        $wslCliProfiles = @($config.profiles | Where-Object {
+                $null -ne $_ -and
+                [string]::Equals([string]$_.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase) -and
+                $_.PSObject.Properties['wslClaudeConfigDir'] -and
+                -not [string]::IsNullOrWhiteSpace([string]$_.wslClaudeConfigDir) -and
+                (-not $_.PSObject.Properties['claudeShimMode'] -or -not [string]::Equals([string]$_.claudeShimMode, 'host', [System.StringComparison]::OrdinalIgnoreCase))
+            })
+        if ($wslCliProfiles.Count -gt 0) {
+            if (-not (Test-Path -LiteralPath $paths.WslCliExePath -PathType Leaf)) {
+                $checks.Add((ConvertTo-DoctorCheckResult `
+                            -Name 'WSL2 Claude Code CLI' `
+                            -Status 'Warn' `
+                            -Message ("{0} WSL2 profile(s) use WSL2 CLI shims, but '{1}' is missing." -f $wslCliProfiles.Count, $paths.WslCliExePath) `
+                            -Remediation ('Re-run "claude-fix config-dir {0}" to rebuild claude-wsl-cli.exe.' -f $wslCliProfiles[0].slug))) | Out-Null
+            }
+            elseif ($sbInfo.DistroExists -and $sbInfo.DistroRunning) {
+                $cliProbe = Get-WslSandboxClaudeCliStatus -InstallRoot $paths.InstallRoot -ProfilesRoot $paths.ProfilesRoot
+                if ($cliProbe.Checked -and $cliProbe.Installed) {
+                    $verText = if (-not [string]::IsNullOrWhiteSpace([string]$cliProbe.Version)) { (' (' + $cliProbe.Version + ')') } else { '' }
+                    $checks.Add((ConvertTo-DoctorCheckResult `
+                                -Name 'WSL2 Claude Code CLI' `
+                                -Status 'Pass' `
+                                -Message ("Linux Claude Code CLI is installed in '{0}'{1} for {2} paired WSL2 profile(s)." -f $sbInfo.DistroName, $verText, $wslCliProfiles.Count))) | Out-Null
+                }
+                elseif ($cliProbe.Checked -and -not $cliProbe.Installed) {
+                    $checks.Add((ConvertTo-DoctorCheckResult `
+                                -Name 'WSL2 Claude Code CLI' `
+                                -Status 'Warn' `
+                                -Message ("{0} WSL2 profile(s) use WSL2 CLI shims, but Linux 'claude' was not found in '{1}'." -f $wslCliProfiles.Count, $sbInfo.DistroName) `
+                                -Remediation 'Run "claude-fix sandbox install-cli" to install Linux Claude Code inside the WSL2 sandbox.')) | Out-Null
+                }
+            }
+            else {
+                $checks.Add((ConvertTo-DoctorCheckResult `
+                            -Name 'WSL2 Claude Code CLI' `
+                            -Status 'Pass' `
+                            -Message ("{0} WSL2 profile(s) paired with claude-wsl-cli.exe (sandbox distro is stopped; skipped live Linux CLI probe)." -f $wslCliProfiles.Count))) | Out-Null
+            }
+        }
     }
     else {
         $checks.Add((ConvertTo-DoctorCheckResult `

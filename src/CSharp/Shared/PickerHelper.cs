@@ -109,13 +109,47 @@ namespace ClaudeFix.Shared
             }
         }
 
+        public static string FormatCliSublineTag(ProfileConfig profile)
+        {
+            if (profile == null || !profile.HasPairedCli)
+            {
+                return null;
+            }
+            if (profile.UsesWslCliShim)
+            {
+                return "CLI (WSL2)";
+            }
+            if (profile.IsWslSandbox)
+            {
+                return "CLI (host)";
+            }
+            return "CLI";
+        }
+
+        public static string FormatCliMenuLabel(ProfileConfig profile)
+        {
+            if (profile == null || string.IsNullOrWhiteSpace(profile.Slug))
+            {
+                return "Open Claude Code CLI";
+            }
+            if (profile.UsesWslCliShim)
+            {
+                return "Open Claude Code CLI (claude-" + profile.Slug + " \u2022 WSL2 sandbox)";
+            }
+            if (profile.IsWslSandbox && profile.HasPairedCli)
+            {
+                return "Open Claude Code CLI (claude-" + profile.Slug + " \u2022 host)";
+            }
+            return "Open Claude Code CLI (claude-" + profile.Slug + ")";
+        }
+
         public static string ResolveSafePairedCliShim(string installRoot, ProfileConfig profile)
         {
             if (string.IsNullOrWhiteSpace(installRoot) || profile == null)
             {
                 return null;
             }
-            if (!JsonStore.IsValidSlug(profile.Slug) || string.IsNullOrWhiteSpace(profile.ClaudeConfigDir))
+            if (!JsonStore.IsValidSlug(profile.Slug) || !profile.HasPairedCli)
             {
                 return null;
             }

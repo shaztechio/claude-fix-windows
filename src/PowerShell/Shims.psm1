@@ -10,7 +10,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($siblingModule in @('Config', 'ClaudeDiscovery')) {
+foreach ($siblingModule in @('Config', 'ClaudeDiscovery', 'Compiler')) {
     if (-not (Get-Module -Name $siblingModule)) {
         Import-Module (Join-Path $PSScriptRoot ($siblingModule + '.psm1')) -Global
     }
@@ -455,20 +455,155 @@ function Initialize-ClaudeFixUserPath {
     }
 }
 
+function New-ClaudeFixWslCliBinary {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp'),
+
+        [switch]$Force
+    )
+    $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
+    $sharedDir = Join-Path $CSharpSourceRoot 'Shared'
+    $wslCliProgram = Join-Path $CSharpSourceRoot 'WslCli\Program.cs'
+
+    if (-not (Test-Path -LiteralPath $sharedDir -PathType Container)) {
+        throw ("Shared C# source directory not found: '{0}'" -f $sharedDir)
+    }
+    if (-not (Test-Path -LiteralPath $wslCliProgram -PathType Leaf)) {
+        throw ("WslCli C# entrypoint not found: '{0}'" -f $wslCliProgram)
+    }
+
+    $sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    $allSources = @($sharedSources) + @($wslCliProgram)
+
+    if (-not $Force -and (Test-CompiledBinaryUpToDate -BinaryPath $paths.WslCliExePath -SourceFiles $allSources)) {
+        return [pscustomobject]@{
+            OutputPath = $paths.WslCliExePath
+            Compiled   = $false
+            UpToDate   = $true
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($paths.WslCliExePath, 'Compile claude-wsl-cli.exe WSL2 shim proxy')) {
+        return [pscustomobject]@{
+            OutputPath = $paths.WslCliExePath
+            Compiled   = $false
+            UpToDate   = $false
+        }
+    }
+
+    $null = Invoke-CscCompile `
+        -SourceFiles $allSources `
+        -OutputPath $paths.WslCliExePath `
+        -Target 'exe' `
+        -References @('System.Runtime.Serialization.dll', 'System.Xml.dll') `
+        -Optimize
+
+    return [pscustomobject]@{
+        OutputPath = $paths.WslCliExePath
+        Compiled   = $true
+        UpToDate   = $false
+    }
+}
+
+function New-ProfileWslCliShim {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Slug,
+
+        [Parameter(Mandatory = $true)]
+        [string]$WslCliExePath,
+
+        [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
+
+        [string]$BinDir = (Get-ClaudeFixPath).BinDir
+    )
+    if (-not (Test-ValidProfileSlug -Slug $Slug)) {
+        throw ("Refusing to generate WSL shim for invalid profile slug '{0}' (must match ^[a-z0-9][a-z0-9-]{{0,62}}$)." -f $Slug)
+    }
+    if (-not (Test-SafeShimPath -Path $WslCliExePath)) {
+        throw ("WslCliExePath is invalid or unsafe: '{0}'" -f $WslCliExePath)
+    }
+    if (-not (Test-SafeShimPath -Path $InstallRoot)) {
+        throw ("InstallRoot is invalid or unsafe: '{0}'" -f $InstallRoot)
+    }
+
+    $cmdExe = ConvertTo-CmdSafeString -Value $WslCliExePath
+    $cmdRoot = ConvertTo-CmdSafeString -Value $InstallRoot
+    $psExe = ConvertTo-PsSingleQuotedLiteral -Value $WslCliExePath
+    $psRoot = ConvertTo-PsSingleQuotedLiteral -Value $InstallRoot
+
+    $cmdContent = @(
+        '@echo off',
+        'rem Copyright (c) 2026 Shazron Abdullah (shaztechio)',
+        'rem SPDX-License-Identifier: MIT',
+        'setlocal DisableDelayedExpansion',
+        ('"{0}" --profile {1} --install-root "{2}" -- %*' -f $cmdExe, $Slug, $cmdRoot),
+        'exit /b %ERRORLEVEL%',
+        ''
+    ) -join "`r`n"
+
+    $psContent = @(
+        '# Copyright (c) 2026 Shazron Abdullah (shaztechio)',
+        '# SPDX-License-Identifier: MIT',
+        '',
+        'Set-StrictMode -Version Latest',
+        ('& ''{0}'' --profile ''{1}'' --install-root ''{2}'' -- @args' -f $psExe, $Slug, $psRoot),
+        'exit $(if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 })',
+        ''
+    ) -join "`r`n"
+
+    $cmdPath = Join-Path $BinDir ('claude-{0}.cmd' -f $Slug)
+    $psPath = Join-Path $BinDir ('claude-{0}.ps1' -f $Slug)
+
+    if (-not $PSCmdlet.ShouldProcess($cmdPath, ('Generate WSL2 Claude Code CLI shims for profile {0}' -f $Slug))) {
+        return [pscustomobject]@{
+            Slug        = $Slug
+            ShimMode    = 'wsl2'
+            CmdShimPath = $cmdPath
+            PsShimPath  = $psPath
+            CliPath     = [System.IO.Path]::GetFullPath($WslCliExePath)
+            Created     = $false
+        }
+    }
+
+    Write-ShimTextFile -Path $cmdPath -Content $cmdContent
+    Write-ShimTextFile -Path $psPath -Content $psContent -UseUtf8Bom
+
+    return [pscustomobject]@{
+        Slug        = $Slug
+        ShimMode    = 'wsl2'
+        CmdShimPath = $cmdPath
+        PsShimPath  = $psPath
+        CliPath     = [System.IO.Path]::GetFullPath($WslCliExePath)
+        Created     = $true
+    }
+}
+
 function Set-ClaudeFixProfilePairing {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]
         [string]$NameOrSlug,
 
-        [Parameter(Mandatory = $true)]
-        [string]$ClaudeConfigDir,
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$ClaudeConfigDir = '',
+
+        [switch]$HostCli,
 
         [string]$InstallRoot = (Join-Path $env:USERPROFILE '.claude-fix'),
 
         [string]$ProfilesRoot = (Join-Path $env:APPDATA 'Claude-Profiles'),
 
         [string]$CliPath = '',
+
+        [string]$CSharpSourceRoot = (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'CSharp'),
 
         [string]$UserProfile = $env:USERPROFILE
     )
@@ -479,23 +614,59 @@ function Set-ClaudeFixProfilePairing {
         throw ("Profile '{0}' not found." -f $NameOrSlug)
     }
 
-    $clearing = [string]::IsNullOrWhiteSpace($ClaudeConfigDir) -or [string]::Equals($ClaudeConfigDir.Trim(), 'default', [System.StringComparison]::OrdinalIgnoreCase)
+    $isWslProfile = ($profileObj.PSObject.Properties['sandboxMode'] -and [string]::Equals([string]$profileObj.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase))
+    $trimmedCfg = if ($null -eq $ClaudeConfigDir) { '' } else { $ClaudeConfigDir.Trim() }
+    $clearing = [string]::Equals($trimmedCfg, 'default', [System.StringComparison]::OrdinalIgnoreCase) -or ((-not $isWslProfile -or $HostCli) -and [string]::IsNullOrWhiteSpace($trimmedCfg))
+    $useWslShim = ($isWslProfile -and -not $HostCli -and -not $clearing)
+
+    $wslUser = if ($config.PSObject.Properties['sandbox'] -and $null -ne $config.sandbox -and -not [string]::IsNullOrWhiteSpace([string]$config.sandbox.wslUser)) {
+        [string]$config.sandbox.wslUser
+    }
+    else {
+        'claude'
+    }
 
     if (-not $PSCmdlet.ShouldProcess([string]$profileObj.slug, ('Update CLAUDE_CONFIG_DIR pairing for {0}' -f $profileObj.name))) {
         return [pscustomobject]@{
             Profile    = $profileObj
             Paired     = (-not $clearing)
+            ShimMode   = if ($clearing) { $null } elseif ($useWslShim) { 'wsl2' } else { 'host' }
             ShimResult = $null
         }
     }
 
-    $updated = Set-ClaudeFixProfileConfigDir -Config $config -NameOrSlug ([string]$profileObj.slug) -ClaudeConfigDir $ClaudeConfigDir
+    $targetMode = if ($clearing) { 'auto' } elseif ($useWslShim) { 'wsl2' } else { 'host' }
+    $updated = Set-ClaudeFixProfileConfigDir `
+        -Config $config `
+        -NameOrSlug ([string]$profileObj.slug) `
+        -ClaudeConfigDir $ClaudeConfigDir `
+        -ShimMode $targetMode `
+        -WslUser $wslUser
+
     $shimResult = $null
 
     if ($clearing) {
         $shimResult = Remove-ProfileCliShim -Slug ([string]$updated.slug) -BinDir $paths.BinDir
     }
+    elseif ($useWslShim) {
+        $binRes = New-ClaudeFixWslCliBinary `
+            -InstallRoot $paths.InstallRoot `
+            -ProfilesRoot $paths.ProfilesRoot `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -WhatIf:$WhatIfPreference
+        $shimResult = New-ProfileWslCliShim `
+            -Slug ([string]$updated.slug) `
+            -WslCliExePath $binRes.OutputPath `
+            -InstallRoot $paths.InstallRoot `
+            -BinDir $paths.BinDir
+        if ($null -ne $shimResult -and $shimResult.Created) {
+            $null = Initialize-ClaudeFixUserPath -BinDir $paths.BinDir -WhatIf:$WhatIfPreference
+        }
+    }
     else {
+        if ($isWslProfile -and $HostCli) {
+            Write-Warning ("Profile '{0}' runs Claude Desktop in WSL2 sandbox, but --host was specified: claude-{1} will run unsandboxed on the Windows host." -f $updated.name, $updated.slug)
+        }
         $null = New-ProtectedDirectory -Path ([string]$updated.claudeConfigDir) -UserProfile $UserProfile
         $shimResult = New-ProfileCliShim `
             -Slug ([string]$updated.slug) `
@@ -512,6 +683,7 @@ function Set-ClaudeFixProfilePairing {
     return [pscustomobject]@{
         Profile    = $updated
         Paired     = (-not $clearing)
+        ShimMode   = if ($clearing) { $null } elseif ($useWslShim) { 'wsl2' } else { 'host' }
         ShimResult = $shimResult
     }
 }
@@ -519,6 +691,8 @@ function Set-ClaudeFixProfilePairing {
 Export-ModuleMember -Function @(
     'Test-SafeShimPath',
     'New-ProfileCliShim',
+    'New-ClaudeFixWslCliBinary',
+    'New-ProfileWslCliShim',
     'Remove-ProfileCliShim',
     'New-ClaudeFixMainShim',
     'Add-ClaudeFixPathSegment',
