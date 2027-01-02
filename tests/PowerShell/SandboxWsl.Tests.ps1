@@ -945,4 +945,24 @@ Describe 'Config.psm1 sandbox schema and Doctor.psm1 privacy/sandbox checks' {
         $script:CapturedMountStdin | Should -Match 'realpath --'
         $script:CapturedMountStdin | Should -Match 'umount "\$gp"'
     }
+
+    It 'Enforces distro and linuxUser execution-boundary guards in Update-ClaudeFixWslSandbox and Get-WslSandboxClaudeCliStatus' {
+        Mock -ModuleName SandboxWsl -CommandName Get-ClaudeFixWslSandboxStatus -MockWith {
+            return [pscustomobject]@{
+                DistroExists  = $true
+                DistroRunning = $true
+                DistroName    = 'Ubuntu-24.04'
+                LinuxUser     = 'root'
+            }
+        }
+        Mock -ModuleName SandboxWsl -CommandName Invoke-WslSandboxCommand -MockWith {
+            throw 'Invoke-WslSandboxCommand must not be invoked for invalid distro or root user.'
+        }
+
+        $cliStatus = Get-WslSandboxClaudeCliStatus -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cliStatus.Checked | Should -BeFalse
+        $cliStatus.Installed | Should -BeFalse
+
+        { Update-ClaudeFixWslSandbox -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot } | Should -Throw '*non-claude-fix distro*'
+    }
 }

@@ -298,9 +298,13 @@ function Invoke-ClaudeFixWebInstall {
 
         [switch]$SkipInteractive
     )
-    # Ensure TLS 1.2 is enabled on Windows PowerShell 5.1
+    # Enforce TLS 1.2+ (disabling legacy SSL3/TLS 1.0/1.1) on Windows PowerShell 5.1
     try {
-        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        $tlsProtocols = [System.Net.SecurityProtocolType]::Tls12
+        if ([System.Enum]::IsDefined([System.Net.SecurityProtocolType], 'Tls13')) {
+            $tlsProtocols = $tlsProtocols -bor [System.Net.SecurityProtocolType]::Tls13
+        }
+        [System.Net.ServicePointManager]::SecurityProtocol = $tlsProtocols
     }
     catch {
         Write-Verbose ("Could not adjust TLS protocol settings: {0}" -f $_.Exception.Message)

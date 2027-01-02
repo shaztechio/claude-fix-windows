@@ -407,7 +407,7 @@ namespace ClaudeFix.Launcher
             try
             {
                 string line;
-                while ((line = wslProcess.StandardOutput.ReadLine()) != null)
+                while ((line = ProcessLauncher.ReadLineBounded(wslProcess.StandardOutput, ProcessLauncher.MaxBridgeLineLength)) != null)
                 {
                     string url = ProcessLauncher.TryExtractOpenUrlFromBridgeLine(line);
                     if (string.IsNullOrEmpty(url))

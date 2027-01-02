@@ -2037,6 +2037,14 @@ function Get-WslSandboxClaudeCliStatus {
             Path      = ''
         }
     }
+    if (-not (Test-ValidSandboxDistroName -Name $status.DistroName) -or -not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
+        return [pscustomobject]@{
+            Checked   = $false
+            Installed = $false
+            Version   = ''
+            Path      = ''
+        }
+    }
 
     $probeScript = @(
         'set -euo pipefail',
@@ -2157,6 +2165,12 @@ function Update-ClaudeFixWslSandbox {
     $status = Get-ClaudeFixWslSandboxStatus -InstallRoot $InstallRoot -ProfilesRoot $ProfilesRoot
     if (-not $status.DistroExists) {
         throw ("WSL2 sandbox distro '{0}' is not initialized. Run 'claude-fix sandbox init' first." -f $status.DistroName)
+    }
+    if (-not (Test-ValidSandboxDistroName -Name $status.DistroName)) {
+        throw ("Refusing to update non-claude-fix distro '{0}'." -f $status.DistroName)
+    }
+    if (-not (Test-ValidSandboxLinuxUser -UserName $status.LinuxUser)) {
+        throw ("Invalid sandbox Linux username: '{0}'" -f $status.LinuxUser)
     }
     if (-not $PSCmdlet.ShouldProcess($status.DistroName, 'Update launcher wrappers and Linux claude-desktop inside WSL2 sandbox')) {
         return [pscustomobject]@{
@@ -2405,7 +2419,7 @@ function Mount-ClaudeFixWslFolder {
         'if [[ "$read_only" == "1" ]]; then',
         '  opts="ro,${opts}"',
         'fi',
-        'mount -t drvfs "$host_path" "$guest_path" -o "$opts"'
+        'mount -t drvfs -o "$opts" -- "$host_path" "$guest_path"'
     ) -join "`n"
     $res = Invoke-WslSandboxCommand -Arguments @('-d', $status.DistroName, '-u', 'root', '--exec', '/bin/bash', '-s', '--', $fullHost, $status.LinuxUser, $safeName, $readOnlyFlag) -StandardInput ($mountScript + "`n") -TimeoutMs 30000
     if (-not $res.Success) {

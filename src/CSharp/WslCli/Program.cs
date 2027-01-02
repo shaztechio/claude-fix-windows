@@ -134,12 +134,21 @@ namespace ClaudeFix.WslCli
 
             if (match.Matched && match.Mount != null)
             {
-                // Ensure the saved mount is active in the current WSL2 kernel (handles VM restarts cleanly).
-                if (!RunWslRootMount(wslExe, distro, linuxUser, match.Mount.HostPath, match.Mount.GuestPath, match.Mount.ReadOnly))
+                if (!WslCliHelper.IsSafeHostAutoMountPath(match.Mount.HostPath, installRoot, profilesRoot) ||
+                    !WslCliHelper.IsValidWslGuestMountPath(match.Mount.GuestPath, linuxUser))
                 {
-                    Console.Error.WriteLine("[claude-fix] Warning: could not verify/remount '" + match.Mount.HostPath + "' at '" + match.Mount.GuestPath + "'.");
+                    Console.Error.WriteLine("[claude-fix] Warning: refusing unsafe or symlinked saved mount '" + match.Mount.HostPath + "' -> '" + match.Mount.GuestPath + "'. Starting in " + defaultGuestWorkspace + ".");
+                    guestCwd = defaultGuestWorkspace;
                 }
-                guestCwd = match.GuestCwd;
+                else
+                {
+                    // Ensure the saved mount is active in the current WSL2 kernel (handles VM restarts cleanly).
+                    if (!RunWslRootMount(wslExe, distro, linuxUser, match.Mount.HostPath, match.Mount.GuestPath, match.Mount.ReadOnly))
+                    {
+                        Console.Error.WriteLine("[claude-fix] Warning: could not verify/remount '" + match.Mount.HostPath + "' at '" + match.Mount.GuestPath + "'.");
+                    }
+                    guestCwd = match.GuestCwd;
+                }
             }
             else if (noMount || IsUserProfileDirectory(hostCwd))
             {
@@ -231,9 +240,12 @@ namespace ClaudeFix.WslCli
                     relayPsi.EnvironmentVariables["WSL_UTF8"] = "1";
 
                     relayReady = new ManualResetEvent(false);
-                    relayProc = Process.Start(relayPsi);
-                    if (relayProc != null)
+                    relayProc = new Process();
+                    relayProc.StartInfo = relayPsi;
+                    relayProc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
+                    if (relayProc.Start())
                     {
+                        relayProc.BeginErrorReadLine();
                         Process capturedRelay = relayProc;
                         ManualResetEvent capturedReady = relayReady;
                         relayThread = new Thread(delegate()
@@ -247,6 +259,11 @@ namespace ClaudeFix.WslCli
                         {
                             activeUrlFifo = candidateFifo;
                         }
+                    }
+                    else
+                    {
+                        try { relayProc.Dispose(); } catch { }
+                        relayProc = null;
                     }
                 }
                 catch
@@ -325,7 +342,7 @@ namespace ClaudeFix.WslCli
             try
             {
                 string line;
-                while ((line = relayProc.StandardOutput.ReadLine()) != null)
+                while ((line = ProcessLauncher.ReadLineBounded(relayProc.StandardOutput, ProcessLauncher.MaxBridgeLineLength)) != null)
                 {
                     string trimmed = line.Replace("\0", string.Empty).Replace("\uFEFF", string.Empty).Trim();
                     if (string.Equals(trimmed, WslCliHelper.WslUrlRelayReadyMarker, StringComparison.Ordinal))
@@ -456,23 +473,27 @@ namespace ClaudeFix.WslCli
                 psi.RedirectStandardError = true;
                 psi.EnvironmentVariables["WSL_UTF8"] = "1";
 
-                using (Process proc = Process.Start(psi))
+                using (Process proc = new Process())
                 {
-                    if (proc == null)
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
+                    proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
+                    if (!proc.Start())
                     {
                         return false;
                     }
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
                     using (StreamWriter sw = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false)))
                     {
                         sw.Write(stdinScript);
                     }
-                    proc.StandardOutput.ReadToEnd();
-                    proc.StandardError.ReadToEnd();
                     if (!proc.WaitForExit(timeoutMs))
                     {
                         try { proc.Kill(); } catch { }
                         return false;
                     }
+                    proc.WaitForExit();
                     return proc.ExitCode == 0;
                 }
             }

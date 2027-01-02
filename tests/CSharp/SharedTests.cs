@@ -70,6 +70,7 @@ namespace ClaudeFix.Tests
             Run("WSL2 https:// URL bridge validates safe HTTPS URLs and blocks unsafe schemes/chars", TestWslHttpsUrlBridge);
             Run("PickerHelper formats subtitles, resolves action labels, and validates launcher/CLI paths", TestPickerHelper);
             Run("WslCliHelper validates paths, maps mounts, detects git roots, guards host paths, and builds direct argv", TestWslCliHelper);
+            Run("WslCliHelper hardens root mount/unmount scripts, blocks forbidden host trees, and ProcessLauncher.ReadLineBounded caps lines", TestWslCliSecurityHardening);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -1086,6 +1087,72 @@ namespace ClaudeFix.Tests
             finally
             {
                 if (Directory.Exists(tmpCfgDir)) { Directory.Delete(tmpCfgDir, true); }
+            }
+        }
+
+        private static void TestWslCliSecurityHardening()
+        {
+            // Hardened root mount bash script must prevent guest-to-root symlink/TOCTOU escalation
+            string mountScript = WslCliHelper.BuildWslMountBashScript();
+            AssertTrue(mountScript.IndexOf("mount --bind \"$ws_root\" \"$ws_root\"", StringComparison.Ordinal) >= 0, "Mount script must self-bind-mount ws_root");
+            AssertTrue(mountScript.IndexOf("chown -h root:root \"$ws_root\"", StringComparison.Ordinal) >= 0, "Mount script must keep ws_root owned by root:root");
+            AssertTrue(mountScript.IndexOf("chmod 0755 \"$ws_root\"", StringComparison.Ordinal) >= 0, "Mount script must keep ws_root mode 0755");
+            AssertTrue(mountScript.IndexOf("chown \"$uid:$gid\" \"$ws_root\"", StringComparison.Ordinal) < 0, "Mount script must never transfer ws_root ownership to sandbox user");
+            AssertTrue(mountScript.IndexOf("chown -h \"$uid:$gid\" \"$guest_path\"", StringComparison.Ordinal) >= 0, "Mount script must use chown -h on guest_path");
+            AssertTrue(mountScript.IndexOf("realpath -- \"$ws_root\"", StringComparison.Ordinal) >= 0, "Mount script must verify ws_root canonical path");
+            AssertTrue(mountScript.IndexOf("realpath -- \"$guest_path\"", StringComparison.Ordinal) >= 0, "Mount script must verify guest_path canonical path");
+            AssertTrue(mountScript.IndexOf("mount -t drvfs -o \"$opts\" -- \"$host_path\" \"$guest_path\"", StringComparison.Ordinal) >= 0, "Mount script must pass -- before host_path");
+            AssertTrue(mountScript.IndexOf("^[A-Za-z]:\\\\", StringComparison.Ordinal) >= 0, "Mount script must validate Windows drive-rooted host_path");
+
+            // Hardened root unmount bash script must also verify symlinks and canonical paths
+            string unmountScript = WslCliHelper.BuildWslUnmountBashScript();
+            AssertTrue(unmountScript.IndexOf("Refusing symlink in sandbox unmount path", StringComparison.Ordinal) >= 0, "Unmount script must reject symlinks");
+            AssertTrue(unmountScript.IndexOf("mount --bind \"$ws_root\" \"$ws_root\"", StringComparison.Ordinal) >= 0, "Unmount script must self-bind-mount ws_root");
+            AssertTrue(unmountScript.IndexOf("realpath -- \"$guest_path\"", StringComparison.Ordinal) >= 0, "Unmount script must verify guest_path canonical path");
+            AssertTrue(unmountScript.IndexOf("umount -- \"$guest_path\"", StringComparison.Ordinal) >= 0, "Unmount script must pass -- to umount");
+
+            // Guest mount path validation
+            AssertTrue(WslCliHelper.IsValidWslGuestMountPath("/home/claude/workspace/my-repo", "claude"), "Valid guest mount path");
+            AssertTrue(!WslCliHelper.IsValidWslGuestMountPath("/home/claude/workspace/sub/dir", "claude"), "Nested guest mount path rejected");
+            AssertTrue(!WslCliHelper.IsValidWslGuestMountPath("/home/claude/workspace/..", "claude"), "Traversal guest mount path rejected");
+            AssertTrue(!WslCliHelper.IsValidWslGuestMountPath("/etc/cron.d", "claude"), "Outside workspace rejected");
+            AssertTrue(!WslCliHelper.IsValidWslGuestMountPath("/home/claude/workspace/my-repo", "root"), "Root linux user rejected");
+
+            // Forbidden host subtrees must be blocked by IsSafeHostAutoMountPath
+            string userProfile = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (!string.IsNullOrWhiteSpace(userProfile))
+            {
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(userProfile, ".ssh"), null, null), ".ssh blocked");
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(userProfile, ".ssh\\keys"), null, null), ".ssh subdir blocked");
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(userProfile, ".aws"), null, null), ".aws blocked");
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(userProfile, ".gnupg"), null, null), ".gnupg blocked");
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(userProfile, ".claude"), null, null), ".claude blocked");
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(userProfile, ".claude-fix"), null, null), ".claude-fix blocked");
+            }
+            string winDir = Environment.GetEnvironmentVariable("WINDIR");
+            if (!string.IsNullOrWhiteSpace(winDir))
+            {
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(winDir, "System32"), null, null), "Windows\\System32 blocked");
+            }
+            string appData = Environment.GetEnvironmentVariable("APPDATA");
+            if (!string.IsNullOrWhiteSpace(appData))
+            {
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(appData, "Claude\\Local Storage"), null, null), "AppData\\Claude subdir blocked");
+            }
+            string localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (!string.IsNullOrWhiteSpace(localAppData))
+            {
+                AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Path.Combine(localAppData, "AnthropicClaude\\app"), null, null), "LocalAppData\\AnthropicClaude subdir blocked");
+            }
+
+            // Bounded URL bridge line reader caps memory and discards overlong lines cleanly
+            string sample = "line1\r\n" + new string('A', 64) + "\nline3";
+            using (StringReader sr = new StringReader(sample))
+            {
+                AssertEqual("line1", ProcessLauncher.ReadLineBounded(sr, 32), "Normal CRLF line");
+                AssertEqual(string.Empty, ProcessLauncher.ReadLineBounded(sr, 32), "Overlong line discarded as empty");
+                AssertEqual("line3", ProcessLauncher.ReadLineBounded(sr, 32), "Subsequent line reads cleanly after overflow");
+                AssertTrue(ProcessLauncher.ReadLineBounded(sr, 32) == null, "EOF returns null");
             }
         }
     }
