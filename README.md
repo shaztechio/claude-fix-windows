@@ -6,6 +6,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-supported-blue.svg)](#quick-start-30-seconds)
 
+![Claude Fix Profile Chooser for claude:// sign-in and connector callbacks](docs/images/profile-chooser.png)
+
 Run multiple isolated **Claude Desktop** accounts simultaneously on Windows (e.g., *Work*, *Personal*, *Client*).
 
 - **Independent sessions:** Separate logins and OAuth/connector sessions (Gmail, Calendar, Slack, MCP) per profile.
@@ -41,8 +43,6 @@ Inspired by [`sarhej/claude-fix`](https://github.com/sarhej/claude-fix) (macOS) 
 - **Claude Code CLI pairing & portable `.zip` backups**
   - Run multiple accounts side-by-side without modifying official Claude Desktop.
   - Pair each profile with its own `CLAUDE_CONFIG_DIR` (`claude-<slug>` shims) and back up or restore profiles with `claude-fix export` / `import`.
-
-![Claude Fix Profile Chooser for claude:// sign-in and connector callbacks](docs/images/profile-chooser.png)
 
 ---
 
