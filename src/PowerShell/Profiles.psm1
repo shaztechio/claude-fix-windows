@@ -532,12 +532,6 @@ function New-ClaudeFixManagedProfile {
         }
     }
 
-    $wslUser = if ($config.PSObject.Properties['sandbox'] -and $null -ne $config.sandbox -and -not [string]::IsNullOrWhiteSpace([string]$config.sandbox.wslUser)) {
-        [string]$config.sandbox.wslUser
-    }
-    else {
-        'claude'
-    }
     $pairWslCli = ($normSandboxMode -eq 'wsl2' -and -not $HostCli -and -not [string]::IsNullOrWhiteSpace($ClaudeConfigDir))
     $addHostClaudeConfigDir = if ($pairWslCli) { '' } else { $ClaudeConfigDir }
     $addWslClaudeConfigDir = if ($pairWslCli) { $ClaudeConfigDir } else { '' }
