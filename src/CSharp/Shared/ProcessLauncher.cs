@@ -95,7 +95,70 @@ namespace ClaudeFix.Shared
 
         public const int MaxClaudeUriLength = 16384;
         public const int MaxExternalHttpsUrlLength = 4096;
+        public const int MaxBridgeLineLength = 8192;
         public const string WslOpenUrlPrefix = "__CLAUDE_FIX_OPEN_URL__:";
+
+        /// <summary>
+        /// Reads a single line from a TextReader while bounding buffered characters to maxChars.
+        /// If a line exceeds maxChars, remaining characters up to the next newline (or EOF) are
+        /// drained without buffering and an empty string is returned so callers ignore overlong lines.
+        /// Returns null on EOF.
+        /// </summary>
+        public static string ReadLineBounded(TextReader reader, int maxChars)
+        {
+            if (reader == null)
+            {
+                return null;
+            }
+            if (maxChars <= 0)
+            {
+                maxChars = MaxBridgeLineLength;
+            }
+
+            StringBuilder sb = new StringBuilder(Math.Min(maxChars, 256));
+            bool sawAnyChar = false;
+            bool overflowed = false;
+
+            while (true)
+            {
+                int ch = reader.Read();
+                if (ch < 0)
+                {
+                    if (!sawAnyChar)
+                    {
+                        return null;
+                    }
+                    return overflowed ? string.Empty : sb.ToString();
+                }
+
+                sawAnyChar = true;
+                if (ch == '\n')
+                {
+                    if (overflowed)
+                    {
+                        return string.Empty;
+                    }
+                    if (sb.Length > 0 && sb[sb.Length - 1] == '\r')
+                    {
+                        sb.Length = sb.Length - 1;
+                    }
+                    return sb.ToString();
+                }
+
+                if (!overflowed)
+                {
+                    if (sb.Length < maxChars)
+                    {
+                        sb.Append((char)ch);
+                    }
+                    else
+                    {
+                        overflowed = true;
+                        sb.Length = 0;
+                    }
+                }
+            }
+        }
 
         /// <summary>
         /// Strictly validates an external https:// URL sent from the WSL2 sandbox URL bridge.

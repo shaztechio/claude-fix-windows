@@ -35,6 +35,30 @@ namespace ClaudeFix.Shared
         private static readonly Regex DriveRootedPattern = new Regex("^[A-Za-z]:[\\\\/]", RegexOptions.CultureInvariant);
         private static readonly Regex MountUnsafeCharsPattern = new Regex("[^a-z0-9._-]+", RegexOptions.CultureInvariant);
         private static readonly Regex MultiDashPattern = new Regex("-{2,}", RegexOptions.CultureInvariant);
+        private static readonly Regex SafeMountNamePattern = new Regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$", RegexOptions.CultureInvariant);
+
+        public static bool IsValidWslGuestMountPath(string guestPath, string linuxUser)
+        {
+            if (string.IsNullOrWhiteSpace(guestPath) || !JsonStore.IsValidLinuxUserName(linuxUser))
+            {
+                return false;
+            }
+
+            string trimmed = guestPath.Trim();
+            string prefix = "/home/" + linuxUser.Trim() + "/workspace/";
+            if (!trimmed.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            string mountName = trimmed.Substring(prefix.Length);
+            if (mountName.Length == 0 || mountName.IndexOf('/') >= 0)
+            {
+                return false;
+            }
+
+            return SafeMountNamePattern.IsMatch(mountName);
+        }
 
         public static bool IsValidClaudeShimMode(string mode)
         {
@@ -422,22 +446,75 @@ namespace ClaudeFix.Shared
                     {
                         return false;
                     }
-                    // Also disallow mounting inside installRoot or profilesRoot
-                    if (!string.IsNullOrWhiteSpace(installRoot))
+                }
+                catch
+                {
+                }
+            }
+
+            // Block mounting Windows/ProgramFiles/ProgramData trees, credential directories,
+            // and host Claude/claude-fix trees (including any subdirectories beneath them).
+            List<string> forbiddenTrees = new List<string>();
+            string[] forbiddenEnvDirs = new string[]
+            {
+                "WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"
+            };
+            for (int i = 0; i < forbiddenEnvDirs.Length; i++)
+            {
+                string sysDir = Environment.GetEnvironmentVariable(forbiddenEnvDirs[i]);
+                if (!string.IsNullOrWhiteSpace(sysDir))
+                {
+                    forbiddenTrees.Add(sysDir);
+                }
+            }
+            string userProfile = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (string.IsNullOrWhiteSpace(userProfile))
+            {
+                try { userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } catch { userProfile = null; }
+            }
+            if (!string.IsNullOrWhiteSpace(userProfile))
+            {
+                forbiddenTrees.Add(Path.Combine(userProfile, ".claude-fix"));
+                forbiddenTrees.Add(Path.Combine(userProfile, ".claude"));
+                forbiddenTrees.Add(Path.Combine(userProfile, ".ssh"));
+                forbiddenTrees.Add(Path.Combine(userProfile, ".aws"));
+                forbiddenTrees.Add(Path.Combine(userProfile, ".gnupg"));
+            }
+            if (!string.IsNullOrWhiteSpace(appData))
+            {
+                forbiddenTrees.Add(Path.Combine(appData, "Claude"));
+                forbiddenTrees.Add(Path.Combine(appData, "Claude-Profiles"));
+            }
+            string localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (!string.IsNullOrWhiteSpace(localAppData))
+            {
+                forbiddenTrees.Add(Path.Combine(localAppData, "Claude"));
+                forbiddenTrees.Add(Path.Combine(localAppData, "Claude-Data"));
+                forbiddenTrees.Add(Path.Combine(localAppData, "AnthropicClaude"));
+            }
+            if (!string.IsNullOrWhiteSpace(installRoot))
+            {
+                forbiddenTrees.Add(installRoot);
+            }
+            if (!string.IsNullOrWhiteSpace(profilesRoot))
+            {
+                forbiddenTrees.Add(profilesRoot);
+            }
+
+            for (int i = 0; i < forbiddenTrees.Count; i++)
+            {
+                try
+                {
+                    string normTree = NormalizeWindowsPath(forbiddenTrees[i]);
+                    if (string.IsNullOrWhiteSpace(normTree))
                     {
-                        string normInst = NormalizeWindowsPath(installRoot);
-                        if (normFull.StartsWith(normInst + "\\", StringComparison.OrdinalIgnoreCase))
-                        {
-                            return false;
-                        }
+                        continue;
                     }
-                    if (!string.IsNullOrWhiteSpace(profilesRoot))
+                    if (string.Equals(normFull, normTree, StringComparison.OrdinalIgnoreCase) ||
+                        normFull.StartsWith(normTree + "\\", StringComparison.OrdinalIgnoreCase) ||
+                        normTree.StartsWith(normFullPrefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        string normProf = NormalizeWindowsPath(profilesRoot);
-                        if (normFull.StartsWith(normProf + "\\", StringComparison.OrdinalIgnoreCase))
-                        {
-                            return false;
-                        }
+                        return false;
                     }
                 }
                 catch
@@ -445,7 +522,7 @@ namespace ClaudeFix.Shared
                 }
             }
 
-            if (Directory.Exists(normFull) && HasReparsePointAncestor(normFull))
+            if (HasReparsePointAncestor(normFull))
             {
                 return false;
             }
@@ -727,23 +804,77 @@ namespace ClaudeFix.Shared
                 "  echo \"Invalid sandbox user\" >&2",
                 "  exit 2",
                 "fi",
+                "if [[ ! \"$host_path\" =~ ^[A-Za-z]:\\\\ ]]; then",
+                "  echo \"Invalid host mount path\" >&2",
+                "  exit 2",
+                "fi",
                 "if [[ ! \"$guest_path\" =~ ^/home/${linux_user}/workspace/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$ ]]; then",
                 "  echo \"Invalid guest mount path\" >&2",
                 "  exit 2",
                 "fi",
-                "ws_root=\"/home/${linux_user}/workspace\"",
+                "home_dir=\"/home/${linux_user}\"",
+                "ws_root=\"${home_dir}/workspace\"",
+                "if [[ -L /home || -L \"$home_dir\" || ! -d \"$home_dir\" ]]; then",
+                "  echo \"Refusing symlinked or missing sandbox home directory: $home_dir\" >&2",
+                "  exit 1",
+                "fi",
+                "if [[ -L \"$ws_root\" ]]; then",
+                "  echo \"Refusing symlinked sandbox workspace directory: $ws_root\" >&2",
+                "  exit 1",
+                "fi",
                 "uid=\"$(id -u \"$linux_user\")\"",
                 "gid=\"$(id -g \"$linux_user\")\"",
-                "mkdir -p \"$ws_root\" \"$guest_path\"",
-                "chown \"$uid:$gid\" \"$ws_root\" \"$guest_path\"",
+                "if [[ ! -d \"$ws_root\" ]]; then",
+                "  mkdir -m 0755 \"$ws_root\"",
+                "fi",
+                "if [[ -L \"$ws_root\" || ! -d \"$ws_root\" ]]; then",
+                "  echo \"Refusing symlinked sandbox workspace directory: $ws_root\" >&2",
+                "  exit 1",
+                "fi",
+                "if ! mountpoint -q \"$ws_root\"; then",
+                "  mount --bind \"$ws_root\" \"$ws_root\"",
+                "fi",
+                "if [[ -L /home || -L \"$home_dir\" || -L \"$ws_root\" || ! -d \"$ws_root\" ]]; then",
+                "  echo \"Refusing symlinked sandbox workspace directory: $ws_root\" >&2",
+                "  exit 1",
+                "fi",
+                "resolved_ws=\"$(realpath -- \"$ws_root\")\"",
+                "if [[ \"$resolved_ws\" != \"$ws_root\" ]]; then",
+                "  echo \"Refusing canonical path mismatch for sandbox workspace directory: $resolved_ws\" >&2",
+                "  exit 1",
+                "fi",
+                "chown -h root:root \"$ws_root\"",
+                "chmod 0755 \"$ws_root\"",
+                "if [[ -L \"$guest_path\" ]]; then",
+                "  echo \"Refusing symlinked sandbox mount target: $guest_path\" >&2",
+                "  exit 1",
+                "fi",
                 "if mountpoint -q \"$guest_path\"; then",
+                "  resolved_existing=\"$(realpath -- \"$guest_path\")\"",
+                "  if [[ \"$resolved_existing\" != \"$guest_path\" ]]; then",
+                "    echo \"Refusing canonical path mismatch on existing mount: $resolved_existing\" >&2",
+                "    exit 1",
+                "  fi",
                 "  exit 0",
                 "fi",
+                "if [[ ! -d \"$guest_path\" ]]; then",
+                "  mkdir -m 0755 \"$guest_path\"",
+                "fi",
+                "if [[ -L \"$ws_root\" || -L \"$guest_path\" || ! -d \"$guest_path\" ]]; then",
+                "  echo \"Refusing invalid sandbox mount target: $guest_path\" >&2",
+                "  exit 1",
+                "fi",
+                "resolved_guest=\"$(realpath -- \"$guest_path\")\"",
+                "if [[ \"$resolved_guest\" != \"$guest_path\" ]]; then",
+                "  echo \"Refusing canonical path mismatch for sandbox mount target: $resolved_guest\" >&2",
+                "  exit 1",
+                "fi",
+                "chown -h \"$uid:$gid\" \"$guest_path\"",
                 "opts=\"metadata,uid=${uid},gid=${gid},umask=022\"",
                 "if [[ \"$ro_flag\" == \"1\" ]]; then",
                 "  opts=\"${opts},ro\"",
                 "fi",
-                "mount -t drvfs -o \"$opts\" \"$host_path\" \"$guest_path\"",
+                "mount -t drvfs -o \"$opts\" -- \"$host_path\" \"$guest_path\"",
                 ""
             };
             return string.Join("\n", lines);
@@ -762,11 +893,47 @@ namespace ClaudeFix.Shared
                 "if [[ ! \"$guest_path\" =~ ^/home/${linux_user}/workspace/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$ ]]; then",
                 "  exit 2",
                 "fi",
-                "if mountpoint -q \"$guest_path\"; then",
-                "  umount \"$guest_path\" 2>/dev/null || exit 0",
+                "home_dir=\"/home/${linux_user}\"",
+                "ws_root=\"${home_dir}/workspace\"",
+                "if [[ -L /home || -L \"$home_dir\" || -L \"$ws_root\" ]]; then",
+                "  echo \"Refusing symlink in sandbox unmount path: $guest_path\" >&2",
+                "  exit 1",
                 "fi",
-                "if [[ -d \"$guest_path\" ]] && ! mountpoint -q \"$guest_path\"; then",
-                "  rmdir \"$guest_path\" 2>/dev/null || true",
+                "if [[ -d \"$ws_root\" ]]; then",
+                "  if ! mountpoint -q \"$ws_root\"; then",
+                "    mount --bind \"$ws_root\" \"$ws_root\"",
+                "  fi",
+                "  if [[ -L /home || -L \"$home_dir\" || -L \"$ws_root\" || ! -d \"$ws_root\" ]]; then",
+                "    echo \"Refusing symlink in sandbox unmount path: $guest_path\" >&2",
+                "    exit 1",
+                "  fi",
+                "  resolved_ws=\"$(realpath -- \"$ws_root\")\"",
+                "  if [[ \"$resolved_ws\" != \"$ws_root\" ]]; then",
+                "    echo \"Refusing canonical path mismatch for sandbox workspace directory: $resolved_ws\" >&2",
+                "    exit 1",
+                "  fi",
+                "  chown -h root:root \"$ws_root\"",
+                "  chmod 0755 \"$ws_root\"",
+                "fi",
+                "if [[ -L \"$guest_path\" ]]; then",
+                "  echo \"Refusing symlink in sandbox unmount path: $guest_path\" >&2",
+                "  exit 1",
+                "fi",
+                "if [[ -e \"$guest_path\" ]]; then",
+                "  resolved_gp=\"$(realpath -- \"$guest_path\")\"",
+                "  if [[ \"$resolved_gp\" != \"$guest_path\" ]]; then",
+                "    echo \"Refusing canonical path mismatch in sandbox unmount path: $resolved_gp\" >&2",
+                "    exit 1",
+                "  fi",
+                "  if mountpoint -q \"$guest_path\"; then",
+                "    umount -- \"$guest_path\" 2>/dev/null || exit 0",
+                "  fi",
+                "  if [[ ! -L \"$guest_path\" && -d \"$guest_path\" ]] && ! mountpoint -q \"$guest_path\"; then",
+                "    resolved_after=\"$(realpath -- \"$guest_path\")\"",
+                "    if [[ \"$resolved_after\" == \"$guest_path\" ]]; then",
+                "      rmdir -- \"$guest_path\" 2>/dev/null || true",
+                "    fi",
+                "  fi",
                 "fi",
                 ""
             };
