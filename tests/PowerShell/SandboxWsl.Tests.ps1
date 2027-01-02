@@ -74,6 +74,32 @@ Describe 'SandboxWsl.psm1 core validators and script builders' {
         $xdg | Should -Match 'wl-copy'
         $xdg | Should -Match 'zenity'
         ($xdg.IndexOf("`r") -lt 0) | Should -BeTrue
+
+        $launcher | Should -Match '--config-dir'
+        $launcher | Should -Match 'export CLAUDE_CONFIG_DIR='
+
+        $cliWrap = Get-WslSandboxCliScriptContent
+        $cliWrap | Should -Match 'export XDG_CONFIG_HOME='
+        $cliWrap | Should -Match 'export XDG_CACHE_HOME='
+        $cliWrap | Should -Match 'export XDG_DATA_HOME='
+        $cliWrap | Should -Match 'export CLAUDE_CONFIG_DIR='
+        $cliWrap | Should -Match '--url-fifo'
+        $cliWrap | Should -Match 'export CLAUDE_FIX_URL_FIFO='
+        $cliWrap | Should -Match 'export BROWSER="/usr/local/bin/xdg-open"'
+        $cliWrap | Should -Match 'claude-fix sandbox install-cli'
+        $cliWrap | Should -Match 'exec claude "\$@"'
+        ($cliWrap.IndexOf("`r") -lt 0) | Should -BeTrue
+
+        $relayWrap = Get-WslSandboxUrlRelayScriptContent
+        $relayWrap | Should -Match 'mkfifo -m 600'
+        $relayWrap | Should -Match '__CLAUDE_FIX_RELAY_READY__'
+        $relayWrap | Should -Match 'cleanup_relay'
+        ($relayWrap.IndexOf("`r") -lt 0) | Should -BeTrue
+
+        Test-ValidWslLinuxHomePath -LinuxPath '/home/claude/.claude-profiles/work/claude-config' -LinuxUser 'claude' | Should -BeTrue
+        Test-ValidWslLinuxHomePath -LinuxPath '/etc/passwd' -LinuxUser 'claude' | Should -BeFalse
+        Test-ValidWslLinuxHomePath -LinuxPath '/home/claude/../root' -LinuxUser 'claude' | Should -BeFalse
+        Test-ValidWslLinuxHomePath -LinuxPath '/home/claude/.cfg;id' -LinuxUser 'claude' | Should -BeFalse
     }
 
     It 'resolves .wsl image + SHA256 from Microsoft DistributionInfo.json and Canonical fallback' {

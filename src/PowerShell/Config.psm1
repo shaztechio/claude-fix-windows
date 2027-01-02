@@ -58,6 +58,7 @@ function Get-ClaudeFixPath {
         PickerIconPath     = (Join-Path $normInstall 'claude-picker.ico')
         TrayExePath        = (Join-Path $normInstall 'claude-tray.exe')
         TrayIconPath       = (Join-Path $normInstall 'claude-tray.ico')
+        WslCliExePath      = (Join-Path $normInstall 'claude-wsl-cli.exe')
         SandboxDir         = (Join-Path $normInstall 'sandbox')
         ProfilesRoot       = $normProfiles
     }
@@ -743,6 +744,55 @@ function Test-ValidSandboxMode {
     return ($Mode.Trim().ToLowerInvariant() -in @('none', 'wsl2'))
 }
 
+function Test-ValidClaudeShimMode {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Mode
+    )
+    if ([string]::IsNullOrWhiteSpace($Mode)) {
+        return $true
+    }
+    return ($Mode.Trim().ToLowerInvariant() -in @('wsl2', 'host'))
+}
+
+function Test-ValidWslLinuxHomePath {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$LinuxPath,
+
+        [string]$LinuxUser = 'claude'
+    )
+    if ([string]::IsNullOrWhiteSpace($LinuxPath) -or [string]::IsNullOrWhiteSpace($LinuxUser)) {
+        return $false
+    }
+    $user = $LinuxUser.Trim()
+    if ($user -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or [string]::Equals($user, 'root', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+    $trimmed = $LinuxPath.Trim()
+    if ($trimmed.Length -eq 0 -or $trimmed.Length -gt 1024) {
+        return $false
+    }
+    if ($trimmed -match '[\x00-\x1F\x7F-\x9F\s\\;''"`$]') {
+        return $false
+    }
+    $homePrefix = '/home/' + $user
+    $normalized = if ($trimmed.Length -gt $homePrefix.Length) { $trimmed.TrimEnd('/') } else { $trimmed }
+    $isExact = [string]::Equals($normalized, $homePrefix, [System.StringComparison]::Ordinal)
+    $isUnder = $normalized.StartsWith(($homePrefix + '/'), [System.StringComparison]::Ordinal)
+    if (-not $isExact -and -not $isUnder) {
+        return $false
+    }
+    foreach ($seg in ($normalized -split '/')) {
+        if ($seg -eq '.' -or $seg -eq '..') {
+            return $false
+        }
+    }
+    return $true
+}
+
 function ConvertTo-NormalizedSandboxObject {
     param(
         [AllowNull()]
@@ -890,6 +940,21 @@ function ConvertTo-NormalizedProfileObject {
     else {
         $null
     }
+    $claudeShimMode = if ($ProfileObject.PSObject.Properties['claudeShimMode'] -and -not [string]::IsNullOrWhiteSpace([string]$ProfileObject.claudeShimMode)) {
+        ([string]$ProfileObject.claudeShimMode).Trim().ToLowerInvariant()
+    }
+    else {
+        $null
+    }
+    if (-not (Test-ValidClaudeShimMode -Mode $claudeShimMode)) {
+        $claudeShimMode = $null
+    }
+    $wslClaudeConfigDir = if ($ProfileObject.PSObject.Properties['wslClaudeConfigDir'] -and -not [string]::IsNullOrWhiteSpace([string]$ProfileObject.wslClaudeConfigDir)) {
+        ([string]$ProfileObject.wslClaudeConfigDir).Trim()
+    }
+    else {
+        $null
+    }
 
     return [pscustomobject]@{
         name                = $name
@@ -904,6 +969,8 @@ function ConvertTo-NormalizedProfileObject {
         createdAt           = $createdAt
         sandboxMode         = $sandboxMode
         wslUserDataDir      = $wslUserDataDir
+        claudeShimMode      = $claudeShimMode
+        wslClaudeConfigDir  = $wslClaudeConfigDir
     }
 }
 
@@ -1056,6 +1123,10 @@ function Add-ClaudeFixProfile {
 
         [string]$ClaudeConfigDir = '',
 
+        [string]$ClaudeShimMode = '',
+
+        [string]$WslClaudeConfigDir = '',
+
         [string]$Color = '',
 
         [string]$SandboxMode = 'none',
@@ -1139,6 +1210,29 @@ function Add-ClaudeFixProfile {
     else {
         'claude'
     }
+    $resolvedShimMode = if (-not [string]::IsNullOrWhiteSpace($ClaudeShimMode)) {
+        $m = $ClaudeShimMode.Trim().ToLowerInvariant()
+        if (-not (Test-ValidClaudeShimMode -Mode $m)) {
+            throw ("Invalid claudeShimMode '{0}'. Expected 'wsl2' or 'host'." -f $ClaudeShimMode)
+        }
+        $m
+    }
+    else {
+        $null
+    }
+    $resolvedWslClaudeConfigDir = if (-not [string]::IsNullOrWhiteSpace($WslClaudeConfigDir)) {
+        $candLinux = $WslClaudeConfigDir.Trim()
+        if ([string]::Equals($candLinux, 'auto', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $candLinux = ('/home/' + $wslUser + '/.claude-profiles/' + $slug + '/claude-config')
+        }
+        if (-not (Test-ValidWslLinuxHomePath -LinuxPath $candLinux -LinuxUser $wslUser)) {
+            throw ("Invalid WSL CLAUDE_CONFIG_DIR path '{0}'. Must be under /home/{1}/ without traversal or shell characters." -f $candLinux, $wslUser)
+        }
+        $candLinux
+    }
+    else {
+        $null
+    }
     $paths = Get-ClaudeFixPath -InstallRoot $InstallRoot -ProfilesRoot $profilesRoot
     $profileObj = [pscustomobject]@{
         name                = $trimmedName
@@ -1153,6 +1247,8 @@ function Add-ClaudeFixProfile {
         createdAt           = (Get-Date).ToUniversalTime().ToString('o')
         sandboxMode         = $normalizedSandboxMode
         wslUserDataDir      = if ($normalizedSandboxMode -eq 'wsl2') { ('/home/' + $wslUser + '/.claude-profiles/' + $slug) } else { $null }
+        claudeShimMode      = $resolvedShimMode
+        wslClaudeConfigDir  = $resolvedWslClaudeConfigDir
     }
 
     $list = New-Object 'System.Collections.Generic.List[object]'
@@ -1198,7 +1294,12 @@ function Set-ClaudeFixProfileConfigDir {
 
         [AllowNull()]
         [AllowEmptyString()]
-        [string]$ClaudeConfigDir
+        [string]$ClaudeConfigDir = '',
+
+        [ValidateSet('auto', 'wsl2', 'host')]
+        [string]$ShimMode = 'auto',
+
+        [string]$WslUser = 'claude'
     )
     $target = Get-ClaudeFixProfile -Config $Config -NameOrSlug $NameOrSlug
     if ($null -eq $target) {
@@ -1207,12 +1308,57 @@ function Set-ClaudeFixProfileConfigDir {
     if (-not $PSCmdlet.ShouldProcess([string]$target.slug, 'Update profile CLAUDE_CONFIG_DIR')) {
         return $target
     }
-    if ([string]::IsNullOrWhiteSpace($ClaudeConfigDir) -or [string]::Equals($ClaudeConfigDir.Trim(), 'default', [System.StringComparison]::OrdinalIgnoreCase)) {
-        $target.claudeConfigDir = $null
+
+    $isWslProfile = ($target.PSObject.Properties['sandboxMode'] -and [string]::Equals([string]$target.sandboxMode, 'wsl2', [System.StringComparison]::OrdinalIgnoreCase))
+    $effectiveMode = if ($ShimMode -eq 'auto') {
+        if ($isWslProfile) { 'wsl2' } else { 'host' }
     }
     else {
-        $target.claudeConfigDir = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($ClaudeConfigDir))
+        $ShimMode
     }
+    $trimmedVal = if ($null -eq $ClaudeConfigDir) { '' } else { $ClaudeConfigDir.Trim() }
+    $isClearing = [string]::Equals($trimmedVal, 'default', [System.StringComparison]::OrdinalIgnoreCase) -or ($effectiveMode -eq 'host' -and [string]::IsNullOrWhiteSpace($trimmedVal))
+
+    if (-not $target.PSObject.Properties['claudeShimMode']) {
+        $target | Add-Member -NotePropertyName 'claudeShimMode' -NotePropertyValue $null
+    }
+    if (-not $target.PSObject.Properties['wslClaudeConfigDir']) {
+        $target | Add-Member -NotePropertyName 'wslClaudeConfigDir' -NotePropertyValue $null
+    }
+
+    if ($isClearing) {
+        $target.claudeConfigDir = $null
+        $target.wslClaudeConfigDir = $null
+        $target.claudeShimMode = $null
+        return $target
+    }
+
+    if ($effectiveMode -eq 'wsl2') {
+        if (-not $isWslProfile) {
+            throw ("Profile '{0}' is not a WSL2 sandbox profile." -f $target.name)
+        }
+        $effectiveUser = if (-not [string]::IsNullOrWhiteSpace($WslUser)) { $WslUser.Trim() } else { 'claude' }
+        $resolvedLinux = if ([string]::IsNullOrWhiteSpace($trimmedVal) -or [string]::Equals($trimmedVal, 'auto', [System.StringComparison]::OrdinalIgnoreCase)) {
+            ('/home/' + $effectiveUser + '/.claude-profiles/' + [string]$target.slug + '/claude-config')
+        }
+        elseif ($trimmedVal.StartsWith('~/', [System.StringComparison]::Ordinal)) {
+            ('/home/' + $effectiveUser + '/' + $trimmedVal.Substring(2))
+        }
+        else {
+            $trimmedVal
+        }
+        if (-not (Test-ValidWslLinuxHomePath -LinuxPath $resolvedLinux -LinuxUser $effectiveUser)) {
+            throw ("Invalid WSL CLAUDE_CONFIG_DIR path '{0}'. Must be under /home/{1}/ without traversal or shell characters (or pass --host for a Windows path)." -f $resolvedLinux, $effectiveUser)
+        }
+        $target.wslClaudeConfigDir = $resolvedLinux
+        $target.claudeShimMode = 'wsl2'
+        $target.claudeConfigDir = $null
+        return $target
+    }
+
+    $target.claudeConfigDir = Format-NormalizedPath -Path ([System.IO.Path]::GetFullPath($trimmedVal))
+    $target.claudeShimMode = 'host'
+    $target.wslClaudeConfigDir = $null
     return $target
 }
 
@@ -1319,6 +1465,8 @@ Export-ModuleMember -Function @(
     'Get-ClaudeFixPath',
     'Test-ValidProfileSlug',
     'Test-ValidSandboxMode',
+    'Test-ValidClaudeShimMode',
+    'Test-ValidWslLinuxHomePath',
     'ConvertTo-NormalizedSandboxObject',
     'ConvertTo-ProfileSlug',
     'ConvertTo-Win32CommandLineArgument',

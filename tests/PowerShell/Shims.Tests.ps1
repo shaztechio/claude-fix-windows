@@ -137,6 +137,56 @@ class MockClaudeCli {
         Test-Path -LiteralPath (Join-Path $script:BinDir 'claude-work.cmd') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $script:BinDir 'claude-work.ps1') | Should -BeFalse
     }
+
+    It 'Pairs WSL2 profiles with WSL2-native shims by default and supports --host opt-out' {
+        $paths = Get-ClaudeFixPath -InstallRoot $script:InstallRoot -ProfilesRoot $script:ProfilesRoot
+        $cfg = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $null = Add-ClaudeFixProfile -Config $cfg -Name 'WorkWsl' -SandboxMode 'wsl2' -InstallRoot $script:InstallRoot
+        Save-ClaudeFixConfig -Config $cfg -ConfigPath $paths.ConfigPath
+
+        # Auto-pair WSL2 profile (1 positional arg) -> compiles claude-wsl-cli.exe and creates WSL2 shims
+        $wslExit = Invoke-ClaudeFixCli -SubCommand 'config-dir' -SubArgs @(
+            'WorkWsl',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot
+        )
+        $wslExit | Should -Be 0
+
+        $reloaded = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $pWsl = Get-ClaudeFixProfile -Config $reloaded -NameOrSlug 'workwsl'
+        $pWsl.claudeShimMode | Should -Be 'wsl2'
+        $pWsl.wslClaudeConfigDir | Should -Be '/home/claude/.claude-profiles/workwsl/claude-config'
+        $pWsl.claudeConfigDir | Should -BeNullOrEmpty
+        Test-Path -LiteralPath $paths.WslCliExePath -PathType Leaf | Should -BeTrue
+        $cmdText = Get-Content -LiteralPath (Join-Path $script:BinDir 'claude-workwsl.cmd') -Raw
+        $cmdText | Should -Match 'claude-wsl-cli\.exe'
+        $cmdText | Should -Match '--profile workwsl'
+
+        # Explicit --host opt-out switches to host CLI shim
+        $hostDir = Join-Path $script:WorkRoot 'host-opt-out'
+        $hostExit = Invoke-ClaudeFixCli -SubCommand 'config-dir' -SubArgs @(
+            'WorkWsl', $hostDir, '--host',
+            '--cli-path', $script:MockCliExe,
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot
+        )
+        $hostExit | Should -Be 0
+
+        $reloadedHost = Get-ClaudeFixConfig -ConfigPath $paths.ConfigPath -ProfilesRoot $paths.ProfilesRoot
+        $pHost = Get-ClaudeFixProfile -Config $reloadedHost -NameOrSlug 'workwsl'
+        $pHost.claudeShimMode | Should -Be 'host'
+        $pHost.claudeConfigDir | Should -Be $hostDir
+        $pHost.wslClaudeConfigDir | Should -BeNullOrEmpty
+
+        # Unpair clears both fields and removes shims
+        $clearExit = Invoke-ClaudeFixCli -SubCommand 'config-dir' -SubArgs @(
+            'WorkWsl', 'default',
+            '--install-root', $script:InstallRoot,
+            '--profiles-root', $script:ProfilesRoot
+        )
+        $clearExit | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $script:BinDir 'claude-workwsl.cmd') | Should -BeFalse
+    }
 }
 
 Describe 'WinGet CLI wrapper (claude-fix.exe), User PATH initialization, and WinGet manifest generator' {

@@ -25,12 +25,13 @@ flowchart TD
         Launcher["Per-Profile Launcher WinExe (launchers/claude-slug.exe + .ico + https:// URL Bridge)"]
         Router["OAuth Router WinExe (claude-router.exe + WinForms PickerForm)"]
         TrayExe["Unified Tray Switcher (claude-tray.exe)"]
+        WslCliExe["WSL2 CLI Proxy (claude-wsl-cli.exe + Sideband https:// Bridge)"]
         PsCli["PowerShell Control Plane (claude-fix.ps1 + 13 .psm1 modules)"]
         Shims["Claude Code CLI Shims (bin/claude-slug.cmd & .ps1)"]
     end
 
     subgraph Core["3. Shared C# Core, State & HKCU Registry"]
-        SharedCS["Shared C# Core (ProcessLauncher, ProfileDetector, TaskbarIdentity, ConfigModels)"]
+        SharedCS["Shared C# Core (ProcessLauncher, ProfileDetector, TaskbarIdentity, WslCliHelper, ConfigModels)"]
         State["Config & State JSON (config.json, state.json, registry-backup.json)"]
         Registry["HKCU Registry (ProgID ClaudeFix.Router, Classes/claude, Run, User PATH)"]
     end
@@ -52,6 +53,7 @@ flowchart TD
     PsCli -.->|"csc.exe compile"| Launcher
     PsCli -.->|"csc.exe compile"| Router
     PsCli -.->|"csc.exe compile"| TrayExe
+    PsCli -.->|"csc.exe compile"| WslCliExe
     PsCli --> State
     PsCli --> Registry
     PsCli -.->|"export / import .zip"| Profiles
@@ -60,16 +62,20 @@ flowchart TD
     Launcher --> SharedCS
     Router --> SharedCS
     TrayExe --> SharedCS
+    WslCliExe --> SharedCS
     Router -.->|"lastUsedProfile"| State
     TrayExe -.->|"poll & settings"| State
 
     SharedCS -->|"Win32 args + AUMID + tray icon"| ClaudeDesktop
     SharedCS -.->|"lockfile probe"| Profiles
-    SharedCS -->|"wsl.exe --exec (--url-bridge / claude://)"| WslSandbox
+    SharedCS -->|"wsl.exe --exec (--url-bridge / claude:// / claude-fix-cli)"| WslSandbox
     WslSandbox -.->|"Validated https:// only (FIFO -> stdout)"| Launcher
+    WslSandbox -.->|"Sideband https:// FIFO (claude-fix-url-relay)"| WslCliExe
     Launcher -.->|"Default Windows Browser"| Browser
+    WslCliExe -.->|"Default Windows Browser"| Browser
     ClaudeDesktop -->|"--user-data-dir & second-instance"| Profiles
-    Shims -->|"CLAUDE_CONFIG_DIR"| ClaudeCode
+    Shims -->|"CLAUDE_CONFIG_DIR (native / --host)"| ClaudeCode
+    Shims -->|"--profile slug (WSL2 default)"| WslCliExe
 ```
 
 ---
@@ -139,6 +145,11 @@ Provides OS-level isolation on **Windows 10/11 (Home, Pro, Enterprise, Education
 - **Zero-cold-boot running detection:**
   - `ProfileDetector.GetWslRunningProfileMap` checks `wsl.exe --list --running --quiet` before issuing a single batched `/usr/local/bin/claude-fix-status` probe.
   - Avoids waking a stopped WSL2 VM during `list`, `tray`, or `claude-router.exe` runs.
+- **WSL2-Native Claude Code CLI Shims (`WslCli/Program.cs` + `WslCliHelper.cs`):**
+  - WSL2 profiles paired via `claude-fix config-dir <Profile>` default to `claudeShimMode: "wsl2"` with `wslClaudeConfigDir` (`/home/<user>/.claude-profiles/<slug>/claude-config`), compiling `claude-wsl-cli.exe` and delegating `bin\claude-<slug>.cmd`/`.ps1` to it.
+  - `claude-fix-launch` accepts `--config-dir` so Linux Claude Desktop and Linux Claude Code CLI share the same per-profile `CLAUDE_CONFIG_DIR`, while `/usr/local/bin/claude-fix-cli` also isolates `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_DATA_HOME` under `/home/<user>/.claude-profiles/<slug>/xdg/`.
+  - Runs a quiet background sideband relay (`/usr/local/bin/claude-fix-url-relay` over a per-session `0600` FIFO) so `xdg-open` auto-opens your Windows browser for OAuth while keeping `claude`'s interactive ConPTY TTY completely unredirected.
+  - Supports longest-prefix mapping of saved `sandbox.mounts` (auto-remounting after VM restart) and interactive confirmation-gated auto-mounting (session RW/RO with non-lazy `EBUSY`-safe unmount on exit, or persistent save) with host-side safety checks (`IsSafeHostAutoMountPath`) and `.git` repo-root detection.
 
 See [docs/WSL2-SANDBOX.md](docs/WSL2-SANDBOX.md) for the full threat model, sequence diagram, and everyday commands.
 
@@ -234,11 +245,15 @@ Modern Claude Desktop ships as an **MSIX / Microsoft Store package** (required f
 ```text
 %USERPROFILE%\.claude-fix\
 ├── claude-router.exe        # C# WinExe OAuth/connector router + WinForms picker
+├── claude-picker.exe        # C# WinExe interactive Profile Picker dialog
+├── claude-tray.exe          # C# WinExe unified system tray switcher
+├── claude-wsl-cli.exe       # C# console proxy for WSL2-native Claude Code CLI shims
 ├── launchers\               # Per-profile C# WinExe launchers + custom .ico files
-├── bin\                     # Paired Claude Code .cmd / .ps1 shims (CLAUDE_CONFIG_DIR)
-├── config.json              # Profile definitions and optional executable overrides
+├── bin\                     # Paired Claude Code .cmd / .ps1 shims (native or WSL2)
+├── sandbox\                 # Optional WSL2 sandbox distro rootfs & cache
+├── config.json              # Profile definitions, sandbox mounts, and overrides
 ├── registry-backup.json     # Snapshot of pre-existing registry keys/values for clean restore on uninstall
-└── state.json               # Last-used profile state
+└── state.json               # Last-used profile and WSLg notice state
 
 %APPDATA%\Claude-Profiles\
 └── <profile-name>\          # Isolated --user-data-dir (and optional LocalAppData/)

@@ -426,6 +426,16 @@ namespace ClaudeFix.Shared
         /// </summary>
         public static string BuildWslSandboxArguments(string distroName, string linuxUser, string profileSlug, string claudeUri, bool enableUrlBridge)
         {
+            return BuildWslSandboxArguments(distroName, linuxUser, profileSlug, claudeUri, enableUrlBridge, null);
+        }
+
+        /// <summary>
+        /// Builds direct-argv wsl.exe --exec arguments for launching a WSL2-sandboxed profile,
+        /// optionally enabling the one-way https:// host browser URL bridge (--url-bridge)
+        /// and forwarding a paired Linux CLAUDE_CONFIG_DIR (--config-dir).
+        /// </summary>
+        public static string BuildWslSandboxArguments(string distroName, string linuxUser, string profileSlug, string claudeUri, bool enableUrlBridge, string wslClaudeConfigDir)
+        {
             string effectiveDistro = string.IsNullOrWhiteSpace(distroName) ? "claude-fix-sandbox" : distroName.Trim();
             string effectiveUser = string.IsNullOrWhiteSpace(linuxUser) ? "claude" : linuxUser.Trim();
 
@@ -443,9 +453,20 @@ namespace ClaudeFix.Shared
             }
 
             string bridgeFlag = enableUrlBridge ? "--url-bridge " : string.Empty;
+            string configDirFlag = string.Empty;
+            if (!string.IsNullOrWhiteSpace(wslClaudeConfigDir))
+            {
+                string trimmedCfg = wslClaudeConfigDir.Trim();
+                if (!WslCliHelper.IsValidWslLinuxPathUnderHome(trimmedCfg, effectiveUser, false))
+                {
+                    throw new ArgumentException("Invalid WSL CLAUDE_CONFIG_DIR path: " + trimmedCfg, "wslClaudeConfigDir");
+                }
+                configDirFlag = "--config-dir " + EscapeCommandLineArgument(trimmedCfg, true) + " ";
+            }
+
             string baseArgs = "-d " + EscapeCommandLineArgument(effectiveDistro, false) +
                               " -u " + EscapeCommandLineArgument(effectiveUser, false) +
-                              " --exec /usr/local/bin/claude-fix-launch " + bridgeFlag + EscapeCommandLineArgument(profileSlug, false);
+                              " --exec /usr/local/bin/claude-fix-launch " + bridgeFlag + configDirFlag + EscapeCommandLineArgument(profileSlug, false);
 
             if (string.IsNullOrEmpty(claudeUri))
             {
@@ -489,10 +510,11 @@ namespace ClaudeFix.Shared
             string linuxUser = (config != null && config.Sandbox != null && !string.IsNullOrWhiteSpace(config.Sandbox.WslUser))
                 ? config.Sandbox.WslUser
                 : "claude";
+            string wslCfgDir = profile.UsesWslCliShim ? profile.WslClaudeConfigDir : null;
 
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = wslExePath;
-            psi.Arguments = BuildWslSandboxArguments(distro, linuxUser, profile.Slug, claudeUri, enableUrlBridge);
+            psi.Arguments = BuildWslSandboxArguments(distro, linuxUser, profile.Slug, claudeUri, enableUrlBridge, wslCfgDir);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.EnvironmentVariables["WSL_UTF8"] = "1";

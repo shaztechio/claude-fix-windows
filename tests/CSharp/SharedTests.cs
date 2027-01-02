@@ -69,6 +69,7 @@ namespace ClaudeFix.Tests
             Run("ProfileDetector.ParseWslStatusOutput parses running/lock flags and strips UTF-16 NULs", TestWslStatusParser);
             Run("WSL2 https:// URL bridge validates safe HTTPS URLs and blocks unsafe schemes/chars", TestWslHttpsUrlBridge);
             Run("PickerHelper formats subtitles, resolves action labels, and validates launcher/CLI paths", TestPickerHelper);
+            Run("WslCliHelper validates paths, maps mounts, detects git roots, guards host paths, and builds direct argv", TestWslCliHelper);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("C# Shared Tests: {0} passed, {1} failed.", _passed, _failed));
@@ -912,6 +913,30 @@ namespace ClaudeFix.Tests
                 AssertTrue(PickerHelper.ResolveSafePairedCliShim(tmpRoot, unpaired) == null, "Unpaired profile should return null shim");
                 AssertEqual(goodShim, PickerHelper.ResolveSafePairedCliShim(tmpRoot, paired), "Paired profile should resolve managed cmd shim");
                 AssertTrue(PickerHelper.ResolveSafePairedCliShim(tmpRoot, badSlug) == null, "Invalid slug must return null shim");
+
+                ProfileConfig pairedWsl = new ProfileConfig
+                {
+                    Name = "WorkWsl",
+                    Slug = "work",
+                    SandboxMode = "wsl2",
+                    ClaudeShimMode = "wsl2",
+                    WslClaudeConfigDir = "/home/claude/.claude-profiles/work/claude-config"
+                };
+                ProfileConfig pairedWslHost = new ProfileConfig
+                {
+                    Name = "WorkWslHost",
+                    Slug = "work",
+                    SandboxMode = "wsl2",
+                    ClaudeShimMode = "host",
+                    ClaudeConfigDir = @"C:\Users\Test\.claude-work"
+                };
+
+                AssertEqual(goodShim, PickerHelper.ResolveSafePairedCliShim(tmpRoot, pairedWsl), "WSL2 paired profile should resolve managed cmd shim");
+                AssertEqual("CLI (WSL2)", PickerHelper.FormatCliSublineTag(pairedWsl), "WSL2 CLI subline tag");
+                AssertEqual("CLI (host)", PickerHelper.FormatCliSublineTag(pairedWslHost), "WSL2 host-opt-out CLI subline tag");
+                AssertEqual("CLI", PickerHelper.FormatCliSublineTag(paired), "Native CLI subline tag");
+                AssertTrue(PickerHelper.FormatCliMenuLabel(pairedWsl).IndexOf("WSL2 sandbox", StringComparison.Ordinal) >= 0, "WSL2 menu label");
+                AssertTrue(PickerHelper.FormatCliMenuLabel(pairedWslHost).IndexOf("host", StringComparison.Ordinal) >= 0, "Host opt-out menu label");
             }
             finally
             {
@@ -919,6 +944,148 @@ namespace ClaudeFix.Tests
                 {
                     Directory.Delete(tmpRoot, true);
                 }
+            }
+        }
+
+        private static void TestWslCliHelper()
+        {
+            AssertTrue(WslCliHelper.IsValidClaudeShimMode(null), "null shim mode valid");
+            AssertTrue(WslCliHelper.IsValidClaudeShimMode("wsl2"), "wsl2 shim mode valid");
+            AssertTrue(WslCliHelper.IsValidClaudeShimMode("host"), "host shim mode valid");
+            AssertTrue(!WslCliHelper.IsValidClaudeShimMode("docker"), "invalid shim mode rejected");
+
+            AssertTrue(WslCliHelper.IsValidWslLinuxPathUnderHome("/home/claude/.claude-profiles/work/claude-config", "claude", false), "default WSL config dir valid");
+            AssertTrue(WslCliHelper.IsValidWslLinuxPathUnderHome("/home/claude/workspace/My Project", "claude", true), "guest cwd with spaces valid when allowSpaces=true");
+            AssertTrue(!WslCliHelper.IsValidWslLinuxPathUnderHome("/home/claude/workspace/My Project", "claude", false), "spaces rejected when allowSpaces=false");
+            AssertTrue(!WslCliHelper.IsValidWslLinuxPathUnderHome("/etc/passwd", "claude", false), "path outside HOME rejected");
+            AssertTrue(!WslCliHelper.IsValidWslLinuxPathUnderHome("/home/claude/../root/.ssh", "claude", false), "traversal rejected");
+            AssertTrue(!WslCliHelper.IsValidWslLinuxPathUnderHome("/home/claude/.cfg;id", "claude", false), "semicolon rejected");
+
+            AssertEqual("/home/claude/.claude-profiles/work/claude-config", WslCliHelper.GetDefaultWslClaudeConfigDir("claude", "work"), "default WSL config dir");
+
+            // Longest-prefix mount mapping & segment-boundary safety
+            List<SandboxMountConfig> mounts = new List<SandboxMountConfig>
+            {
+                new SandboxMountConfig { Name = "repos", HostPath = @"C:\Projects", GuestPath = "/home/claude/workspace/repos", ReadOnly = false },
+                new SandboxMountConfig { Name = "app", HostPath = @"C:\Projects\my-app", GuestPath = "/home/claude/workspace/app", ReadOnly = false }
+            };
+            WslMountMatch mDeep = WslCliHelper.MapHostCwdToSandboxMount(@"C:\Projects\my-app\src\ui", mounts);
+            AssertTrue(mDeep.Matched, "deep path should match");
+            AssertEqual("app", mDeep.Mount.Name, "longest prefix mount should win");
+            AssertEqual("/home/claude/workspace/app/src/ui", mDeep.GuestCwd, "mapped guest CWD");
+
+            WslMountMatch mBoundary = WslCliHelper.MapHostCwdToSandboxMount(@"C:\Projects-other\foo", mounts);
+            AssertTrue(!mBoundary.Matched, "segment boundary must not false-match C:\\Projects-other");
+
+            // Mount name sanitization & collision hash disambiguation
+            AssertEqual("my-app", WslCliHelper.ComputeSafeMountName(@"C:\Projects\My App", null), "sanitized mount name");
+            string sameHost = WslCliHelper.ComputeSafeMountName(@"C:\Projects\my-app", mounts);
+            AssertEqual("my-app", sameHost, "non-colliding leaf name");
+            List<SandboxMountConfig> collisionMounts = new List<SandboxMountConfig>
+            {
+                new SandboxMountConfig { Name = "my-app", HostPath = @"C:\Work\my-app", GuestPath = "/home/claude/workspace/my-app" }
+            };
+            string disambiguated = WslCliHelper.ComputeSafeMountName(@"C:\Personal\my-app", collisionMounts);
+            AssertTrue(disambiguated.StartsWith("my-app-", StringComparison.Ordinal) && disambiguated.Length == "my-app-".Length + 6, "collision should append 6-char hash");
+
+            // Safe host path & Git root detection
+            AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(@"C:\", null, null), "drive root rejected");
+            AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, null), "USERPROFILE rejected");
+            AssertTrue(!WslCliHelper.IsSafeHostAutoMountPath(@"C:\Projects\..\Windows", null, null), "traversal rejected");
+            AssertTrue(WslCliHelper.IsSafeHostAutoMountPath(@"C:\Projects\my-app", @"C:\Users\Test\.claude-fix", @"C:\Users\Test\AppData\Roaming\Claude-Profiles"), "normal project path accepted");
+
+            string tmpRepo = Path.Combine(Path.GetTempPath(), "cf-git-test-" + Guid.NewGuid().ToString("N"));
+            string subDir = Path.Combine(tmpRepo, "src\\nested");
+            Directory.CreateDirectory(Path.Combine(tmpRepo, ".git"));
+            Directory.CreateDirectory(subDir);
+            try
+            {
+                AssertEqual(WslCliHelper.NormalizeWindowsPath(tmpRepo), WslCliHelper.FindGitRepoRoot(subDir), "FindGitRepoRoot should walk up to .git");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRepo)) { Directory.Delete(tmpRepo, true); }
+            }
+
+            // Direct-argv round-trip via Win32 CommandLineToArgvW
+            string cliArgs = WslCliHelper.BuildWslCliArguments(
+                "claude-fix-sandbox",
+                "claude",
+                "work",
+                "/home/claude/.claude-profiles/work/claude-config",
+                "/home/claude/workspace/my-app/sub dir",
+                new string[] { "-p", "fix \"quotes\" & tests" });
+            string[] parsedCli = Win32Argv.Parse("wsl.exe " + cliArgs);
+            AssertEqual("--exec", parsedCli[5], "must use --exec");
+            AssertEqual("/usr/local/bin/claude-fix-cli", parsedCli[6], "must invoke fixed root wrapper");
+            AssertEqual("/home/claude/workspace/my-app/sub dir", parsedCli[12], "guest cwd with space round-trips");
+            AssertEqual("--", parsedCli[13], "passthrough delimiter");
+            AssertEqual("fix \"quotes\" & tests", parsedCli[15], "passthrough quoted arg round-trips");
+
+            // Sideband URL relay FIFO validation & argv builders
+            string generatedFifo = WslCliHelper.CreateWslUrlFifoPath("claude", "work");
+            AssertTrue(WslCliHelper.IsValidWslUrlFifoPath(generatedFifo, "claude", "work"), "generated FIFO path should be valid");
+            AssertTrue(!WslCliHelper.IsValidWslUrlFifoPath(generatedFifo, "claude", "other"), "mismatched slug must fail");
+            AssertTrue(!WslCliHelper.IsValidWslUrlFifoPath("/home/claude/.claude-profiles/work/url-GGGGGGGGGGGGGGGG.fifo", "claude", "work"), "non-hex FIFO must fail");
+            AssertTrue(!WslCliHelper.IsValidWslUrlFifoPath("/tmp/url-0123456789abcdef.fifo", "claude", "work"), "outside profile dir must fail");
+
+            string relayArgs = WslCliHelper.BuildWslUrlRelayArguments("claude-fix-sandbox", "claude", "work", generatedFifo);
+            AssertTrue(relayArgs.IndexOf("/usr/local/bin/claude-fix-url-relay \"" + generatedFifo + "\"", StringComparison.Ordinal) >= 0, "relay args mismatch");
+
+            string cliArgsWithFifo = WslCliHelper.BuildWslCliArguments(
+                "claude-fix-sandbox",
+                "claude",
+                "work",
+                "/home/claude/.claude-profiles/work/claude-config",
+                "/home/claude/workspace",
+                new string[] { "--version" },
+                generatedFifo);
+            AssertTrue(cliArgsWithFifo.IndexOf("--url-fifo \"" + generatedFifo + "\"", StringComparison.Ordinal) >= 0, "CLI args should include --url-fifo");
+
+            // 6-arg BuildWslSandboxArguments with --config-dir
+            string desktopArgs = ProcessLauncher.BuildWslSandboxArguments(
+                "claude-fix-sandbox",
+                "claude",
+                "work",
+                null,
+                true,
+                "/home/claude/.claude-profiles/work/claude-config");
+            AssertTrue(desktopArgs.IndexOf("--config-dir \"/home/claude/.claude-profiles/work/claude-config\"", StringComparison.Ordinal) >= 0, "Desktop WSL args should include --config-dir");
+
+            // Prompt choice parsing
+            AssertEqual(WslAutoMountChoice.SessionReadWrite, WslCliHelper.ParseAutoMountChoice("1").Value, "choice 1");
+            AssertEqual(WslAutoMountChoice.SaveReadWrite, WslCliHelper.ParseAutoMountChoice("2").Value, "choice 2");
+            AssertEqual(WslAutoMountChoice.SessionReadOnly, WslCliHelper.ParseAutoMountChoice("3").Value, "choice 3");
+            AssertEqual(WslAutoMountChoice.NoMount, WslCliHelper.ParseAutoMountChoice("4").Value, "choice 4");
+            AssertEqual(WslAutoMountChoice.Cancel, WslCliHelper.ParseAutoMountChoice("q").Value, "choice q");
+            AssertTrue(!WslCliHelper.ParseAutoMountChoice("invalid").HasValue, "invalid choice returns null");
+
+            // JsonStore round-trip of claudeShimMode and wslClaudeConfigDir
+            string tmpCfgDir = Path.Combine(Path.GetTempPath(), "cf-wslcfg-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpCfgDir);
+            try
+            {
+                string cfgPath = Path.Combine(tmpCfgDir, "config.json");
+                ClaudeFixConfig cfg = new ClaudeFixConfig();
+                cfg.Profiles.Add(new ProfileConfig
+                {
+                    Name = "WorkWsl",
+                    Slug = "work-wsl",
+                    UserDataDir = Path.Combine(tmpCfgDir, "work-wsl"),
+                    SandboxMode = "wsl2",
+                    WslUserDataDir = "/home/claude/.claude-profiles/work-wsl",
+                    ClaudeShimMode = "wsl2",
+                    WslClaudeConfigDir = "/home/claude/.claude-profiles/work-wsl/claude-config"
+                });
+                JsonStore.SaveConfigAtomic(cfgPath, cfg);
+                ClaudeFixConfig loaded = JsonStore.LoadConfig(cfgPath);
+                AssertEqual("wsl2", loaded.Profiles[0].ClaudeShimMode, "ClaudeShimMode round-trip");
+                AssertEqual("/home/claude/.claude-profiles/work-wsl/claude-config", loaded.Profiles[0].WslClaudeConfigDir, "WslClaudeConfigDir round-trip");
+                AssertTrue(loaded.Profiles[0].UsesWslCliShim, "UsesWslCliShim should be true");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpCfgDir)) { Directory.Delete(tmpCfgDir, true); }
             }
         }
     }

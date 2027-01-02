@@ -316,6 +316,7 @@ function Update-InstalledCompiledBinary {
         PickerRebuilt    = $false
         TrayRebuilt      = $false
         TrayRestarted    = $false
+        WslCliRebuilt    = $false
         LaunchersRebuilt = 0
     }
 
@@ -356,6 +357,16 @@ function Update-InstalledCompiledBinary {
                 -CSharpSourceRoot $CSharpSourceRoot
             $result.TrayRestarted = [bool]$trayStart.Started
         }
+    }
+
+    if (Test-Path -LiteralPath $paths.WslCliExePath -PathType Leaf) {
+        Import-Module (Join-Path $ModuleBaseDir 'Shims.psm1') -Force
+        $wslCliBuild = New-ClaudeFixWslCliBinary `
+            -InstallRoot $TargetInstallRoot `
+            -ProfilesRoot $TargetProfilesRoot `
+            -CSharpSourceRoot $CSharpSourceRoot `
+            -Force
+        $result.WslCliRebuilt = [bool]$wslCliBuild.Compiled
     }
 
     if (Test-Path -LiteralPath $paths.ConfigPath -PathType Leaf) {
@@ -530,6 +541,7 @@ function Invoke-ClaudeFixInstall {
         $trayLabel = if ($refreshRes.TrayRestarted) { 'claude-tray.exe (restarted)' } else { 'claude-tray.exe' }
         $rebuiltItems.Add($trayLabel) | Out-Null
     }
+    if ($refreshRes.WslCliRebuilt) { $rebuiltItems.Add('claude-wsl-cli.exe') | Out-Null }
     if ($refreshRes.LaunchersRebuilt -gt 0) {
         $rebuiltItems.Add(('{0} profile launcher(s)' -f $refreshRes.LaunchersRebuilt)) | Out-Null
     }
